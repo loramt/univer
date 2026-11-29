@@ -811,6 +811,68 @@ function _prependLines(
     return moved.length;
 }
 
+/**
+ * Moves the first lines of a column to the end of the column before them, on the page before: the reverse of
+ * `_prependLines`, for lines of the paragraph that ends that column. Returns how many lines moved; nothing moves when
+ * they do not fit there or the notes of the pages do not allow it.
+ */
+function _appendLines(
+    fromColumn: IDocumentSkeletonColumn,
+    toColumn: IDocumentSkeletonColumn,
+    count: number,
+    validateMove?: () => boolean
+): number {
+    const lines = fromColumn.lines.slice(0, count);
+    const last = toColumn.lines[toColumn.lines.length - 1];
+    if (count <= 0 || lines.length !== count || last == null || lines.some((line) => line.paragraphIndex !== last.paragraphIndex)) {
+        return 0;
+    }
+    const top = last.top + last.lineHeight;
+    if (top + _lineSpanHeight(lines, false) > (toColumn.parent?.height ?? Number.POSITIVE_INFINITY)) {
+        return 0;
+    }
+    const fromLines = fromColumn.lines.slice();
+    const toLines = toColumn.lines.slice();
+    const originalTops = new Map([...fromLines, ...toLines].map((line) => [line, line.top]));
+    const fromWasFull = fromColumn.isFull;
+    const fromPage = fromColumn.parent?.parent;
+    const fromTables = [...(fromPage?.skeTables.values() ?? [])].filter((table) => table.tableSource?.textWrap === TableTextWrapType.NONE);
+    const firstTop = lines[0].top;
+    const rest = fromColumn.lines.slice(count);
+    // What stays on the page goes up by the room the lines took there.
+    const shift = rest.length > 0 ? rest[0].top - firstTop : _lineSpanHeight(lines);
+    for (const line of lines) {
+        line.top = top + line.top - firstTop;
+    }
+    for (const line of rest) {
+        line.top -= shift;
+    }
+    for (const table of fromTables) {
+        table.top -= shift;
+    }
+    fromColumn.lines = rest;
+    toColumn.lines.push(...lines);
+    fromColumn.isFull = false;
+    _reindexColumnLines(fromColumn);
+    _reindexColumnLines(toColumn);
+    if (validateMove && !validateMove()) {
+        fromColumn.lines = fromLines;
+        toColumn.lines = toLines;
+        fromColumn.isFull = fromWasFull;
+        originalTops.forEach((value, line) => {
+            line.top = value;
+        });
+        for (const table of fromTables) {
+            table.top += shift;
+        }
+        _reindexColumnLines(fromColumn);
+        _reindexColumnLines(toColumn);
+        validateMove();
+        return 0;
+    }
+    return lines.length;
+}
+
 function _hasExplicitStructuralBreak(
     shapedTextList: IShapedText[],
     viewModel: DocumentViewModel,
@@ -958,7 +1020,8 @@ function _applyWidowControl(
     pages: IDocumentSkeletonPage[],
     paragraphIndex: number,
     metrics: ILayoutContext['paginationMetrics'],
-    validateMove?: () => boolean
+    validateMove?: () => boolean,
+    holdsReference?: (lines: IParagraphLineRef['line'][]) => boolean
 ): number {
     const refs = _getParagraphLineRefs(pages, paragraphIndex);
     if (metrics) {
@@ -975,25 +1038,41 @@ function _applyWidowControl(
     const targetPage = paragraphPages[paragraphPages.length - 1];
     const sourceRefs = refs.filter(({ page }) => page === sourcePage);
     const targetRefs = refs.filter(({ page }) => page === targetPage);
-    if (sourceRefs.length === 1 && targetRefs.length >= 1) {
-        const movedLineCount = _prependLines(sourceRefs[0].column, targetRefs[0].column, [sourceRefs[0].line], validateMove);
+    // The lines that widow control moves to the last page: a first line alone, or the line before a last line alone
+    // (both lines when they are all the page holds: a three-line paragraph moves together, as moving only its second
+    // line would leave its first alone).
+    const moving = sourceRefs.length === 1 && targetRefs.length >= 1
+        ? [sourceRefs[0].line]
+        : targetRefs.length === 1 && sourceRefs.length >= 2 ? sourceRefs.slice(sourceRefs.length === 2 ? 0 : -1).map(({ line }) => line) : [];
+    if (moving.length === 0) {
+        return 0;
+    }
+    const count = (movedLineCount: number) => {
         if (metrics && movedLineCount > 0) {
             metrics.retryCount += 1;
             metrics.movedLineCount += movedLineCount;
         }
         return movedLineCount;
-    }
-    if (targetRefs.length === 1 && sourceRefs.length >= 2) {
-        // A three-line paragraph must move together; moving only its second line creates an orphan.
-        const movedRefs = sourceRefs.slice(sourceRefs.length === 2 ? 0 : -1);
-        const movedLineCount = _prependLines(movedRefs[0].column, targetRefs[0].column, movedRefs.map(({ line }) => line), validateMove);
-        if (metrics && movedLineCount > 0) {
-            metrics.retryCount += 1;
-            metrics.movedLineCount += movedLineCount;
+    };
+    if (holdsReference?.(moving)) {
+        // Word does not move the line of a reference whose note is on the page: it keeps on the page the lines of the
+        // paragraph that widow control needs with it, up to where the paragraph may break (two lines at least on the
+        // page, none or two at least on the next), and the note continues on the next page with what no longer fits.
+        // With the reference in the first line the second stays too, with the reference in the next to last line the
+        // last one too (the verifier's probes v9-r2-par-20-0-60, -20-5-60, -46-0-20, -46-0-60, -46-5-20 and -46-5-60:
+        // N2 of the ninth check, where the paragraph and its note went to the next page, the note started there
+        // whole or continued again, and the document had a page more).
+        const allowed = (kept: number, left: number) => kept >= 2 && (left === 0 || left >= 2);
+        let pulled = 1;
+        while (pulled < targetRefs.length && !allowed(sourceRefs.length + pulled, targetRefs.length - pulled)) {
+            pulled++;
         }
-        return movedLineCount;
+        const movedLineCount = _appendLines(targetRefs[0].column, sourceRefs[sourceRefs.length - 1].column, pulled, validateMove);
+        if (movedLineCount > 0) {
+            return count(movedLineCount);
+        }
     }
-    return 0;
+    return count(_prependLines(sourceRefs[sourceRefs.length - moving.length].column, targetRefs[0].column, moving, validateMove));
 }
 
 interface IPreparedLineBreaking {
@@ -1678,7 +1757,7 @@ function _applyPaginationConstraints({
             tableSkeleton == null && allPages.length > 1 &&
             widowControl
         ) {
-            widowMoved = _applyWidowControl(allPages, endIndex, ctx.paginationMetrics, validateMove);
+            widowMoved = _applyWidowControl(allPages, endIndex, ctx.paginationMetrics, validateMove, ctx.footnoteLayout ? (lines) => ctx.footnoteLayout!.holdsReference(lines) : undefined);
         }
         moved ||= widowMoved > 0;
         // A widow adjustment must not orphan a stronger keep-next predecessor.
