@@ -547,11 +547,17 @@ describe('shaping', () => {
         }
     });
 
-    // Documents that are not Word keep the rules of Unicode: the punctuation stays with the word before the space.
-    it.each(['....', ',...'])('keeps spaced trailing punctuation with its preceding token in a document that is not Word (%s)', (punctuation) => {
+    // Documents that are not Word, and the cells of a sheet (DocumentFlavor.UNSPECIFIED, createDocumentModelWithStyle),
+    // keep the rules of Unicode: the punctuation stays with the word before the space.
+    it.each([
+        ['....', DocumentFlavor.MODERN],
+        [',...', DocumentFlavor.MODERN],
+        ['....', DocumentFlavor.UNSPECIFIED],
+        [',...', DocumentFlavor.UNSPECIFIED],
+    ])('keeps spaced trailing punctuation with its preceding token in a document that is not Word (%s, flavor %s)', (punctuation, documentFlavor) => {
         const content = `Before word ${punctuation} after`;
         const { dataModel, viewModel, ctx, paragraphNode, sectionBreakConfig } = createParagraphLayoutTestBed(content, {
-            documentStyle: { documentFlavor: DocumentFlavor.MODERN },
+            documentStyle: { documentFlavor },
         });
         try {
             const result = shaping(ctx, paragraphNode.content!, viewModel, paragraphNode, sectionBreakConfig);
