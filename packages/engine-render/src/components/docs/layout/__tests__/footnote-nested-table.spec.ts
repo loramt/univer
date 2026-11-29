@@ -44,7 +44,7 @@ const NOTE_LINES = [3, 7, 4, 2, 9];
  * `filler` paragraphs and a table of 60 rows nested in it (the first row cannot split), with references to five notes
  * in its rows 2, 5, 8, 40 and 45.
  */
-function nestedTableWithNotes(filler: number, pageHeight: number) {
+function nestedTableWithNotes(filler: number, pageHeight: number, borderWidth = 1, marginV = 0) {
     Reflect.set(FontCache, '_context', null);
     FontCache.invalidateMetrics(() => true);
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -60,8 +60,8 @@ function nestedTableWithNotes(filler: number, pageHeight: number) {
     const fill = Array.from({ length: filler }, (_, index) => `F${index}${P}`).join('');
     const outer = `${T.TABLE_START}${T.TABLE_ROW_START}${cell(`Etichetta${P}`)}${cell(`${fill}${inner}${P}Z8${P}`)}${T.TABLE_ROW_END}${T.TABLE_END}`;
     const dataStream = `${outer}${P}${T.SECTION_BREAK}`;
-    const margin = { start: { v: 4 }, end: { v: 4 }, top: { v: 0 }, bottom: { v: 0 } };
-    const border = { s: 1, w: 1, cl: { rgb: '#000000' } };
+    const margin = { start: { v: 4 }, end: { v: 4 }, top: { v: marginV }, bottom: { v: marginV } };
+    const border = { s: 1, w: borderWidth, cl: { rgb: '#000000' } };
     const table = (tableId: string, grid: number[], rowCount: number, cantSplitFirst: boolean) => ({
         tableId,
         align: TableAlignmentType.START,
@@ -104,6 +104,68 @@ function noteText(pages: IDocumentSkeletonPage[], noteId: string): string {
     return pages.flatMap((page) => page.notes ?? []).filter((fragment) => fragment.noteId === noteId).flatMap((fragment) => fragment.page.sections.flatMap((section) => section.columns.flatMap((column) =>
         column.lines.flatMap((line) => line.divides.flatMap((divide) => divide.glyphGroup))))).filter((glyph) => glyph.count > 0).map((glyph) => glyph.raw).join('');
 }
+
+/** The ids of the notes whose references are on the page: in its body, its tables and the tables nested in them. */
+function referencesOn(page: IDocumentSkeletonPage): Set<string> {
+    const ids = new Set<string>();
+    const visit = (part: IDocumentSkeletonPage) => {
+        for (const section of part.sections) {
+            for (const column of section.columns) {
+                for (const line of column.lines) {
+                    for (const divide of line.divides) {
+                        for (const glyph of divide.glyphGroup) {
+                            if (glyph.noteId) {
+                                ids.add(glyph.noteId);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (const table of part.skeTables.values()) {
+            for (const row of table.rows) {
+                for (const cell of row.cells) {
+                    visit(cell);
+                }
+            }
+        }
+    };
+    visit(page);
+    return ids;
+}
+
+describe('the parts of a row with a nested table and notes', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    // A part of the outer row laid out for the room its notes leave can come out taller than that room (the borders and
+    // margins of the nested table). It is laid out again in less room, by as much, so that its notes start on the page
+    // of their references, as Word puts them: kept as it came out, the part ran past its room, a note was left to the
+    // next page, and that page held only the note (the verifier's probes v8-c52, -c53, -d52, -d55, v7-annidate-pagine
+    // -c55 and -c56: six pages for Word's five). These layouts do not come out taller than their room; they keep the
+    // rule that every note starts on the page of its reference.
+    it.each([300, 400, 500, 600].flatMap((pageHeight) => [0, 10, 20, 30].flatMap((filler) => [1, 2 / 3].flatMap((width) => [0, 2.5].map((margin) => [pageHeight, filler, width, margin])))))(
+        'on pages %i high, after %i lines, with borders %s wide and cell margins of %s, every note starts on the page of its reference',
+        (pageHeight, filler, width, margin) => {
+            const bed = nestedTableWithNotes(filler, pageHeight, width, margin);
+            const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+            try {
+                skeleton.calculate();
+                const pages = skeleton.getSkeletonData()!.pages;
+                const starts = new Map<string, number>();
+                pages.forEach((page, index) => (page.notes ?? []).forEach((fragment) => {
+                    if (!starts.has(fragment.noteId)) {
+                        starts.set(fragment.noteId, index);
+                    }
+                }));
+                const late = pages.flatMap((page, index) => [...referencesOn(page)].filter((id) => starts.get(id) !== index).map((id) => `${id}: reference on page ${index + 1}, note from page ${(starts.get(id) ?? -1) + 1}`));
+                expect(late).toEqual([]);
+            } finally {
+                bed.viewModel.dispose();
+                bed.dataModel.dispose();
+            }
+        }
+    );
+});
 
 describe('a row that opens its page with a nested table and notes', () => {
     afterEach(() => vi.restoreAllMocks());
