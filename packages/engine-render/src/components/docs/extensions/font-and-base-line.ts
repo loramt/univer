@@ -31,6 +31,7 @@ import { DocumentsSpanAndLineExtensionRegistry } from '../../extension';
 import { getDocCustomGlyphRenderer, getDocCustomGlyphStrokeRenderer } from '../custom-glyph-renderer';
 import { docExtension } from '../doc-extension';
 import { getTextHorizontalScale } from '../layout/model/glyph';
+import { FontCache } from '../layout/shaping-engine/font-cache';
 import { getColorStyleForCanvas } from '../layout/style/color';
 import { getPreloadedDocumentImage } from './document-image-preload';
 
@@ -462,6 +463,16 @@ export class FontAndBaseLine extends docExtension {
                 let leaderEnd = spanPointWithFont.x;
                 if (leader) {
                     const leaderWidth = ctx.measureText(leader).width;
+                    // Where a leader character ends: its advance from the tables of its face, as the layout measures the
+                    // text of a Word document, else from the canvas. The canvas measures it a little differently on the
+                    // Mac and on Linux, and the tab written where the leader ends moved with it (the index of the
+                    // Mosaico of Golden Group, pages 35 and 36: 0.001 pt, so that the two PDFs differed).
+                    const fileMetrics = glyph.fontStyle?.fontString
+                        ? FontCache.getFontFileTextMetrics(leader, glyph.fontStyle.fontString)
+                        : undefined;
+                    const leaderAdvance = fileMetrics && glyph.fontStyle?.fontSize
+                        ? fileMetrics.advance * glyph.fontStyle.fontSize * 4 / 3
+                        : leaderWidth;
                     const { pageLeft } = this.extensionOffset;
                     const fontSize = glyph.fontStyle?.fontSize ?? glyph.ts?.fs;
                     if (pageLeft != null && leaderWidth > 0 && fontSize != null && fontSize > 0) {
@@ -475,13 +486,13 @@ export class FontAndBaseLine extends docExtension {
                         const start = spanPointWithFont.x - pageLeft;
                         for (let x = Math.ceil(start / step - 1e-6) * step; x + step <= start + width + 1e-6; x += step) {
                             this._paintText(ctx, glyph, leader, pageLeft + x, spanPointWithFont.y);
-                            leaderEnd = pageLeft + x + leaderWidth;
+                            leaderEnd = pageLeft + x + leaderAdvance;
                         }
                     } else {
-                        const count = leaderWidth > 0 ? Math.floor(width / leaderWidth) : 0;
+                        const count = leaderAdvance > 0 ? Math.floor(width / leaderAdvance) : 0;
                         if (count > 0) {
                             this._paintText(ctx, glyph, leader.repeat(count), spanPointWithFont.x, spanPointWithFont.y);
-                            leaderEnd = spanPointWithFont.x + count * leaderWidth;
+                            leaderEnd = spanPointWithFont.x + count * leaderAdvance;
                         }
                     }
                 }

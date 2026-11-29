@@ -16,9 +16,10 @@
 
 import type { IScale } from '@univerjs/core';
 import { BaselineOffset, BooleanNumber } from '@univerjs/core';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { IDocumentSkeletonGlyph } from '../../../../basics/i-document-skeleton-cached';
 import type { IExtensionConfig } from '../../../extension';
+import type { IFontGlyphMetrics } from '../../layout/shaping-engine/font-cache';
 import { COLOR_BLACK_RGB } from '../../../../basics/const';
 import { GlyphType } from '../../../../basics/i-document-skeleton-cached';
 import { getFontStyleString } from '../../../../basics/tools';
@@ -26,6 +27,7 @@ import { Vector2 } from '../../../../basics/vector2';
 import { UniverRenderingContext } from '../../../../context';
 import { CheckboxShape } from '../../../../shape/checkbox';
 import { registerDocCustomGlyphRenderer } from '../../custom-glyph-renderer';
+import { FontCache } from '../../layout/shaping-engine/font-cache';
 import { FontAndBaseLine } from '../font-and-base-line';
 
 type MockRenderContext = UniverRenderingContext & {
@@ -387,6 +389,37 @@ describe('docs font and baseline extension', () => {
         expect(tab[0]).toBe('\t');
         expect(Number(tab[1]) - 100).toBeCloseTo(last * step + 10 * 4 / 3 * em);
         expect(tab[2]).toBe(20);
+    });
+
+    it('writes the tab after a leader where the leader character ends by the tables of its face', () => {
+        // The index of the Mosaico of Golden Group, pages 35 and 36: the canvas measured the dot 0.001 pt differently on
+        // the Mac and on Linux, and the tab written where the leader ends moved with it. Where the page has the tables
+        // of the face, the dot ends where they say, on every system.
+        const extension = new FontAndBaseLine();
+        const TestContext = createContext();
+        TestContext.measureText = vi.fn(() => ({ width: Number(/([\d.]+)px/.exec(TestContext.font)?.[1] ?? 0) * 0.2501 })) as any;
+        const face = { unitsPerEm: 1000, advance: () => 250, extent: () => [0, 100] as const, kerning: () => 0 };
+        FontCache.setFontGlyphMetricsResolver((family) => family === 'Arial' ? face as unknown as IFontGlyphMetrics : undefined);
+        onTestFinished(() => FontCache.setFontGlyphMetricsResolver(null));
+        extension.extensionOffset = {
+            spanPointWithFont: Vector2.create(110, 20),
+            spanStartPoint: Vector2.create(110, 10),
+            centerPoint: Vector2.create(25, 8),
+            pageLeft: 100,
+            renderConfig: { vertexAngle: 0, centerAngle: 0 },
+        };
+        extension.draw(TestContext, DEFAULT_SCALE, createGlyph('\t', {
+            glyphType: GlyphType.TAB,
+            width: 50,
+            tabLeader: 2,
+            fontStyle: { fontString: '13.333333333333334px Arial', fontSize: 10, originFontSize: 10, fontFamily: 'Arial', fontCache: '' },
+        } as any));
+        const dots = TestContext.fillText.mock.calls.filter((call: unknown[]) => call[0] === '.');
+        const last = Number(dots.at(-1)![1]);
+        const tab = TestContext.fillText.mock.calls.at(-1) as unknown[];
+        expect(tab[0]).toBe('\t');
+        // a quarter of an em of 10 pt from the tables, not the 0.2501 em of the canvas
+        expect(Number(tab[1]) - last).toBeCloseTo(10 * 4 / 3 * 0.25, 10);
     });
 
     it('paints the picture of a picture bullet on the baseline instead of its character', () => {
