@@ -1100,6 +1100,14 @@ function reconcileTableRowFragments(
     }
 }
 
+/**
+ * The heights of the parts of a row, and of the pages of their cells. A part is at most as high as the room of its page:
+ * the first what is left of the page it starts on, a later one the height its cells were laid out for on its own page
+ * (pageHeights, the heights the row's notes leave or the pages of the cell that holds the table), or the content height
+ * of a page. Cut to the height of the first page, the parts of a row whose later pages are higher (a first page with a
+ * taller header) held more than their height: the rows inside a table nested in them went past it, under the notes, and
+ * were lost (the verifier's probes v15-doppia-prima-alta, B2P of the fifteenth check).
+ */
 function sizeTableRowFragments(
     rowSkeletons: IDocumentSkeletonRow[],
     rowHeights: number[],
@@ -1108,7 +1116,8 @@ function sizeTableRowFragments(
     cache: ICreateTableCache,
     availableHeight: number,
     pageContentHeight: number,
-    traditional: boolean
+    traditional: boolean,
+    pageHeights?: readonly number[]
 ): void {
     const { hRule, val } = table.tableRows[row].trHeight;
     if (hRule === TableRowHeightRule.AT_LEAST && rowHeights.length > 0) {
@@ -1128,7 +1137,7 @@ function sizeTableRowFragments(
             rowHeights[rowIndex] = val.v + getSeparatedRowHeightInset(table, row);
         }
 
-        rowHeights[rowIndex] = Math.min(rowHeights[rowIndex], rowIndex === 0 ? availableHeight : pageContentHeight);
+        rowHeights[rowIndex] = Math.min(rowHeights[rowIndex], rowIndex === 0 ? availableHeight : pageHeights?.[rowIndex] ?? pageContentHeight);
 
         let left = getOmittedGridWidth(table, rowSke.index, 'before');
         // Set row height to cell page height.
@@ -1259,7 +1268,7 @@ function dealWithTableRow(
 
     reconcileTableRowFragments(rowSkeletons, rowHeights, rowSource, viewModel, lastCellPageIndexes, availableHeight, canRowSplit, traditional, precomputedRow);
     // A row that cannot split keeps the height it was measured for, that of the page it goes on (it may be the next).
-    sizeTableRowFragments(rowSkeletons, rowHeights, table, row, cache, canRowSplit ? availableHeight : firstCellPageHeight, pageContentHeight, traditional);
+    sizeTableRowFragments(rowSkeletons, rowHeights, table, row, cache, canRowSplit ? availableHeight : firstCellPageHeight, pageContentHeight, traditional, cellPageHeights ?? nestedCellPageHeights);
 
     if (!isRepeatRow && cache.notes && !keepHeights) {
         let nextHeights: number[] | undefined;

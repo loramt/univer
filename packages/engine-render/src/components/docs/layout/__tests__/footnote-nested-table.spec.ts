@@ -45,9 +45,11 @@ const NOTE_LINES = [3, 7, 4, 2, 9];
  * in its rows 2, 5, 8, 40 and 45, or to the notes of `notes`: the row of each reference, and the lines of its note,
  * `noteLineHeight` high when it is given (the lines of the notes are otherwise those of the mocked canvas, a fraction
  * of a pixel). With `double`, the table of 60 rows is nested in a table of one cell that the outer cell holds, at the
- * top of that cell (the verifier's probes v8-doppia).
+ * top of that cell (the verifier's probes v8-doppia). With `firstHeaderLines`, the first page has a header of that many
+ * lines of 16 px and the others one of a line: the first page is lower than the ones after it (the verifier's probes
+ * v15-doppia-prima-alta).
  */
-function nestedTableWithNotes(filler: number, pageHeight: number, borderWidth = 1, marginV = 0, notes: [number, number][] = [[2, NOTE_LINES[0]], [5, NOTE_LINES[1]], [8, NOTE_LINES[2]], [40, NOTE_LINES[3]], [45, NOTE_LINES[4]]], noteLineHeight?: number, double = false) {
+function nestedTableWithNotes(filler: number, pageHeight: number, borderWidth = 1, marginV = 0, notes: [number, number][] = [[2, NOTE_LINES[0]], [5, NOTE_LINES[1]], [8, NOTE_LINES[2]], [40, NOTE_LINES[3]], [45, NOTE_LINES[4]]], noteLineHeight?: number, double = false, firstHeaderLines?: number) {
     Reflect.set(FontCache, '_context', null);
     FontCache.invalidateMetrics(() => true);
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -98,7 +100,17 @@ function nestedTableWithNotes(filler: number, pageHeight: number, borderWidth = 
             customRanges: marks.map(({ index, id }) => ({ rangeId: `ref-${id}`, rangeType: CustomRangeType.FOOTNOTE, startIndex: index, endIndex: index, wholeEntity: true, properties: { noteId: id } })),
         },
         tableSource: { outer: table('outer', [100, 400], 1, false), middle: table('middle', [392], 1, false), inner: table('inner', [80, 300], 60, true) },
-        documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, textStyle: { ff: 'Arial', fs: 11 }, pageSize: { width: 600, height: pageHeight }, marginLeft: 20, marginRight: 20, marginTop: 20, marginBottom: 20 },
+        documentStyle: {
+            documentFlavor: DocumentFlavor.TRADITIONAL,
+            textStyle: { ff: 'Arial', fs: 11 },
+            pageSize: { width: 600, height: pageHeight },
+            marginLeft: 20,
+            marginRight: 20,
+            marginTop: 20,
+            marginBottom: 20,
+            ...(firstHeaderLines ? { marginHeader: 4, useFirstPageHeaderFooter: BooleanNumber.TRUE, firstPageHeaderId: 'first', defaultHeaderId: 'regular' } : {}),
+        },
+        ...(firstHeaderLines ? { headers: { first: { headerId: 'first', body: headerStory(firstHeaderLines) }, regular: { headerId: 'regular', body: headerStory(1) } } } : {}),
         notes: Object.fromEntries(marks.map(({ id }, index) => [id, { type: 'footnote' as const, noteId: id, body: {
             dataStream: noteStream(notes[index][1]),
             paragraphs: [...noteStream(notes[index][1]).matchAll(/\r/g)].map((match, k) => ({
@@ -110,6 +122,39 @@ function nestedTableWithNotes(filler: number, pageHeight: number, borderWidth = 
         } } as IDocumentNote])),
     });
     return bed;
+}
+
+/** The body of a header of `lines` lines of 16 px. */
+function headerStory(lines: number) {
+    const dataStream = `${Array.from({ length: lines }, (_, i) => `H${i + 1}${P}`).join('')}${T.SECTION_BREAK}`;
+    return {
+        dataStream,
+        paragraphs: [...dataStream.matchAll(/\r/g)].map((match, k) => ({ paragraphId: `h-${lines}-${k}`, startIndex: match.index!, paragraphStyle: { lineSpacing: 16, spacingRule: SpacingRule.EXACT, snapToGrid: BooleanNumber.FALSE } })),
+        sectionBreaks: [{ sectionId: `h-${lines}-section`, startIndex: dataStream.length - 1 }],
+    };
+}
+
+/** The parts of rows, at any depth, whose cells hold more than the part's height: what they hold past it is lost. */
+function partsShorterThanTheirCells(page: IDocumentSkeletonPage): string[] {
+    const out: string[] = [];
+    const visit = (part: IDocumentSkeletonPage, path: string) => {
+        for (const table of part.skeTables.values()) {
+            table.rows.forEach((row, index) => {
+                for (const cell of row.cells) {
+                    if (cell == null) {
+                        continue;
+                    }
+                    const held = cell.height + (cell.marginTop ?? 0) + (cell.marginBottom ?? 0);
+                    if (held > row.height + 0.01) {
+                        out.push(`${path}${table.tableId} row ${row.index} (part ${index}): ${held.toFixed(2)} in ${row.height.toFixed(2)}`);
+                    }
+                    visit(cell, `${path}${table.tableId} > `);
+                }
+            });
+        }
+    };
+    visit(page, '');
+    return out;
 }
 
 function noteText(pages: IDocumentSkeletonPage[], noteId: string): string {
@@ -194,6 +239,38 @@ describe('the notes of the rows of a table inside a table inside a cell', () => 
             try {
                 skeleton.calculate();
                 const pages = skeleton.getSkeletonData()!.pages;
+                const starts = new Map<string, number>();
+                pages.forEach((page, index) => (page.notes ?? []).forEach((fragment) => {
+                    if (!starts.has(fragment.noteId)) {
+                        starts.set(fragment.noteId, index);
+                    }
+                }));
+                const late = pages.flatMap((page, index) => [...referencesOn(page)].filter((id) => starts.get(id) !== index).map((id) => `${id}: reference on page ${index + 1}, note from page ${(starts.get(id) ?? -1) + 1}`));
+                expect(late).toEqual([]);
+            } finally {
+                bed.viewModel.dispose();
+                bed.dataModel.dispose();
+            }
+        }
+    );
+});
+
+describe('a table inside a table inside a cell, on pages higher than the first', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    // The verifier's probes v15-doppia-prima-alta (B2P of the fifteenth check): the first page is lower than the ones
+    // after it (its header has 8 lines, theirs one) and a note is on a page after the first. The parts of the outer
+    // row on the pages after the first were cut to the height of the first page, while their cells took the heights of
+    // their own pages: the rows inside past that height went under the notes, out of the cell, and were lost.
+    it.each([400, 500, 600].flatMap((pageHeight) => [10, 20, 30].flatMap((filler) => [4, 8].map((header) => [pageHeight, filler, header]))))(
+        'on pages %i high, after %i lines, with a first header of %i lines, no part holds more than its height and every note starts on the page of its reference',
+        (pageHeight, filler, header) => {
+            const bed = nestedTableWithNotes(filler, pageHeight, 1, 0, undefined, 20, true, header);
+            const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+            try {
+                skeleton.calculate();
+                const pages = skeleton.getSkeletonData()!.pages;
+                expect(pages.flatMap((page, index) => partsShorterThanTheirCells(page).map((part) => `page ${index + 1}: ${part}`))).toEqual([]);
                 const starts = new Map<string, number>();
                 pages.forEach((page, index) => (page.notes ?? []).forEach((fragment) => {
                     if (!starts.has(fragment.noteId)) {
