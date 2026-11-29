@@ -167,6 +167,17 @@ export function baseAdjustability(content: string, width: number, emWidth = widt
     }
 }
 
+/**
+ * A curly quote of East Asian text, in a pair of punctuation: one the run draws with its East Asian font
+ * (w:hint="eastAsia"), or one beside East Asian punctuation. Word compresses such pairs as East Asian punctuation,
+ * but not the quotes of Latin text: in the probe larghezze of the bench its groups "’’’’’’" keep the advance of the
+ * font (VC of the twelfth check).
+ */
+function isEastAsianQuote(glyph: IDocumentSkeletonGlyph, other: IDocumentSkeletonGlyph): boolean {
+    return /^[“”‘’]$/.test(glyph.content) &&
+        (cjk.hasCJKPunctuation(other.content) || isEastAsianFontCharacter(glyph.content, glyph.ts?.fontHint));
+}
+
 export function adjustAdjacentPunctuationSpacing(glyphs: IDocumentSkeletonGlyph[], includeEastAsianQuotes = false): boolean {
     let changed = false;
     for (let index = 0; index < glyphs.length - 1; index++) {
@@ -174,8 +185,8 @@ export function adjustAdjacentPunctuationSpacing(glyphs: IDocumentSkeletonGlyph[
         const next = glyphs[index + 1];
         const delta = current.width / 2;
         if (
-            (cjk.hasCJKPunctuation(current.content) || (includeEastAsianQuotes && /^[“”‘’]$/.test(current.content))) &&
-            (cjk.hasCJKPunctuation(next.content) || (includeEastAsianQuotes && /^[“”‘’]$/.test(next.content))) &&
+            (cjk.hasCJKPunctuation(current.content) || (includeEastAsianQuotes && isEastAsianQuote(current, next))) &&
+            (cjk.hasCJKPunctuation(next.content) || (includeEastAsianQuotes && isEastAsianQuote(next, current))) &&
             current.ts?.textAdvance === undefined && next.ts?.textAdvance === undefined &&
             delta > 0 && current.adjustability.shrinkability[1] + next.adjustability.shrinkability[0] >= delta
         ) {

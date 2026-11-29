@@ -24,6 +24,7 @@ import { getFontStyleString } from '../../../../../basics/tools';
 import { getDocumentCompatibilityPolicy } from '../../../document-compatibility';
 import { FontCache } from '../../shaping-engine/font-cache';
 import {
+    adjustAdjacentPunctuationSpacing,
     applyGlyphKerning,
     baseAdjustability,
     createSkeletonBulletGlyph,
@@ -192,6 +193,24 @@ describe('Glyph utils test cases', () => {
         expect(glyph.width).toBe(12);
         expect(glyph.xOffset).toBe(0);
         expect(getGlyphGroupShrinkability([glyph])).toBe(0);
+    });
+
+    // VC of the twelfth check: in the probe larghezze of the bench Word keeps the advance of the font for the groups
+    // "’’’’’’" of Latin text; it compresses quotes as East Asian punctuation when the run draws them with its East
+    // Asian font (w:hint="eastAsia") or beside East Asian punctuation.
+    it('compresses side by side only the curly quotes of East Asian text', () => {
+        const glyph = (content: string, fontHint?: 'eastAsia') => ({
+            content,
+            width: 12,
+            xOffset: 0,
+            ts: fontHint ? { fontHint } : {},
+            adjustability: baseAdjustability(content, 12),
+        } as unknown as IDocumentSkeletonGlyph);
+        const latin = [glyph('’'), glyph('’')];
+        expect(adjustAdjacentPunctuationSpacing(latin, true)).toBe(false);
+        expect(latin.map((item) => item.width)).toEqual([12, 12]);
+        expect(adjustAdjacentPunctuationSpacing([glyph('’', 'eastAsia'), glyph('’', 'eastAsia')], true)).toBe(true);
+        expect(adjustAdjacentPunctuationSpacing([glyph('”'), glyph('）')], true)).toBe(true);
     });
 
     it('counts punctuation compression separately from authored and automatic spacing', () => {
