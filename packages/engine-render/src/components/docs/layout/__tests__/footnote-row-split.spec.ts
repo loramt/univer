@@ -81,10 +81,22 @@ describe('findNoteRowCapacity', () => {
         expect(findNoteRowCapacity(lines, 47, pageWithNotes(40, 50), true)).toBe(3);
     });
 
+    // The notes leave the body down to their limit, and a line passes it as soon as it ends below it, as in the rest of
+    // the layout of a Word document: a reference line that ends 0.005 below the limit its note leaves does not stay
+    // with its note (the measure of the notes kept it with a tolerance of a hundredth of a pixel), one that ends
+    // exactly at it stays.
+    it.each([[0, 400], [0.005, 386.005]])('ends the row before a reference line that passes the limit of the notes by %s', (past, capacity) => {
+        // two references, notes of 40: with both, the body may reach 400; the second line ends there, or 0.005 past it,
+        // and then the part ends just before it (its top, 383.005, and the cell's bottom margin)
+        const lines = referenceLines([10, 400 - 17 + past]);
+        const measure = (kept: readonly INoteReferenceLine[]) => ({ limit: 480 - kept.length * 40, deferredIds: new Set<string>() });
+        expect(findNoteRowCapacity(lines, 400 + past, measure)).toBeCloseTo(capacity, 9);
+    });
+
     it('keeps the reference line of a continuing note in a row that can move, also with the limit rounded', () => {
         // the note continues on the next page, so the body ends with its reference line: the limit is the line's bottom,
         // measured back from the page (the verifier's probe v8r-lunga-40: 16.00999999999995 for 16.01). The line stays
-        // and the part ends with it; without the tolerance the part held nothing and the row went to the next page.
+        // and the part ends with it: the comparison allows for the error of floating point, 1e-6, and nothing more.
         const lines = referenceLines([0]).map((line) => ({ ...line, bottom: 16.01 }));
         const capacity = findNoteRowCapacity(lines, 16.01, () => ({ limit: 16.00999999999995, deferredIds: new Set<string>() }), true);
         expect(capacity).toBeCloseTo(16.01, 6);

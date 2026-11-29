@@ -300,7 +300,7 @@ function collectCellReferenceLines(page: IDocumentSkeletonPage, traditional: boo
             return [];
         }
         const top = offset + page.marginTop + section.top + line.top;
-        const opens = opening != null && section.top + line.top <= 0.01;
+        const opens = opening != null && !endsPastRoom(section.top + line.top, 0);
         return [{
             top,
             bottom: top + line.lineHeight + page.marginBottom + below,
@@ -320,7 +320,7 @@ function collectCellReferenceLines(page: IDocumentSkeletonPage, traditional: boo
             const previous = rows[index - 1];
             const rowOpening = previous
                 ? { top: rowTop, below: below + end(previous) + page.marginBottom }
-                : opening != null && table.top <= 0.01 ? opening : { top: tableTop, below: below + page.marginBottom };
+                : opening != null && !endsPastRoom(table.top, 0) ? opening : { top: tableTop, below: below + page.marginBottom };
             lines.push(...row.cells.flatMap((cell) => collectCellReferenceLines(cell, traditional, rowTop, below + end(row) + page.marginBottom, rowOpening)));
         });
     }
@@ -359,7 +359,7 @@ function countCellLinesWithin(page: IDocumentSkeletonPage, height: number, offse
     for (const section of page.sections) {
         for (const column of section.columns) {
             for (const line of column.lines) {
-                if (offset + page.marginTop + section.top + line.top + line.lineHeight <= height + 0.01) {
+                if (!endsPastRoom(offset + page.marginTop + section.top + line.top + line.lineHeight, height)) {
                     count++;
                 }
             }
@@ -417,7 +417,7 @@ export function findNoteRowCapacity(
         const deferred = keptLines.some((line) => (movable || !line.atTop) && line.glyphs.some((glyph) => deferredIds.has(glyph.noteId!)));
         // A note that continues ends the body with its reference line: the limit is that line's bottom, measured back
         // from the page, and rounding must not lose it (the verifier's probe v8r-lunga-40: 16.00999999999995 for 16.01).
-        if (kept === fixed || (!deferred && limit >= bottom - 0.01)) {
+        if (kept === fixed || (!deferred && !endsPastRoom(bottom, limit))) {
             const capacity = Math.min(limit, lines[kept]?.split ?? Number.POSITIVE_INFINITY);
             return Math.max(1, kept === fixed && kept > 0 ? Math.max(capacity, bottom) : capacity);
         }
@@ -543,7 +543,7 @@ export class DocumentFootnoteLayout {
                     this._updateReferenceLabels(target, [...preceding, ...glyphs]);
                     let limit = this.getBodyLimit(target, targetPages, config, offset + row.height, [...preceding, ...glyphs]);
                     const requiresNewPage = row !== rows[0] || remainingHeight <= 0 || endsPastRoom(row.height, remainingHeight);
-                    if (requiresNewPage || offset + row.height > limit + 0.01) {
+                    if (requiresNewPage || endsPastRoom(offset + row.height, limit)) {
                         do {
                             this._pages.set(target, previousPlan);
                             target = createSkeletonPage(this._ctx, config, this._ctx.skeletonResourceReference, getNextSkeletonPageNumber(target, config));
@@ -553,7 +553,7 @@ export class DocumentFootnoteLayout {
                             previousPlan = this._getInherited(target, targetPages, config);
                             this._updateReferenceLabels(target, glyphs);
                             limit = this.getBodyLimit(target, targetPages, config, row.height, glyphs);
-                        } while (row.height > limit + 0.01 && this._getInherited(target, targetPages, config).fragments.length > 0);
+                        } while (endsPastRoom(row.height, limit) && this._getInherited(target, targetPages, config).fragments.length > 0);
                     }
                     changed ||= glyphs.some((glyph) => glyph.content !== this._references.get(glyph.noteId!)?.label);
                     offset += row.height;
@@ -600,12 +600,12 @@ export class DocumentFootnoteLayout {
                         .flatMap((cell) => collectCellReferenceLines(cell, traditional).map((line) => ({
                             ...line,
                             cell,
-                            atTop: line.top <= (cell.marginTop ?? 0) + 0.01,
+                            atTop: !endsPastRoom(line.top, cell.marginTop ?? 0),
                         })))
                         // A part laid out within its room holds all of its lines: the last one of a nested table,
                         // with the margins of its cells, may reach past the part (the verifier's probe v8-c54: 953.76
                         // in a part of 951.79), and its note was left out of the page, which then had no room for it.
-                        .filter((line) => row.height <= available + 0.01 || line.bottom <= available)
+                        .filter((line) => !endsPastRoom(row.height, available) || !endsPastRoom(line.bottom, available))
                         .sort((left, right) => left.bottom - right.bottom);
                     const incoming = lines.flatMap((line) => line.glyphs);
                     if (onCurrentPage) {
@@ -625,7 +625,7 @@ export class DocumentFootnoteLayout {
                                 .map((fragment) => fragment.noteId)));
                             return { limit, deferredIds };
                         },
-                        onCurrentPage && offset > 0.01
+                        onCurrentPage && endsPastRoom(offset, 0)
                     );
                     // Word does not end the first part of a row, below other content of the page, with a single line
                     // of a cell that holds a note reference there: the row goes to the next page (probes
@@ -638,7 +638,7 @@ export class DocumentFootnoteLayout {
                     // v8m-riga and v8m-annidata, R1 of the eighth check: the part of one line went to the page where
                     // the note ends, and the rest of the row to a page more). The table puts the part there, past the
                     // page of the note.
-                    if (!onCurrentPage && heights[index] === undefined && capacity + 0.01 < rowFirstLineHeight(row) &&
+                    if (!onCurrentPage && heights[index] === undefined && endsPastRoom(rowFirstLineHeight(row), capacity) &&
                         this._getInherited(measurePage, measurePages, config).fragments.length > 0 && skippedPages < 8) {
                         skippedPages++;
                         measurePage = createSkeletonPage(this._ctx, config, this._ctx.skeletonResourceReference, getNextSkeletonPageNumber(measurePage, config));
@@ -651,19 +651,19 @@ export class DocumentFootnoteLayout {
                     // nothing: the row goes to the next page whole, as Word moves it (the verifier's probes v8r-prima-40,
                     // -terza-40, -ultima-40: the row after a note's page went there with one line, and the rest to a
                     // page more).
-                    if (onCurrentPage && offset > 0.01 && row.height > capacity + 0.01 && capacity + 0.01 < rowFirstLineHeight(row)) {
+                    if (onCurrentPage && endsPastRoom(offset, 0) && endsPastRoom(row.height, capacity) && endsPastRoom(rowFirstLineHeight(row), capacity)) {
                         return 'next-page';
                     }
-                    if (onCurrentPage && offset > 0.01 && (rows.length > 1 || row.height > capacity + 0.01)) {
-                        const opensEmpty = lines.some((line) => line.atTop && line.bottom > partHeight + 0.01);
-                        const kept = lines.filter((line) => line.bottom <= partHeight + 0.01);
+                    if (onCurrentPage && endsPastRoom(offset, 0) && (rows.length > 1 || endsPastRoom(row.height, capacity))) {
+                        const opensEmpty = lines.some((line) => line.atTop && endsPastRoom(line.bottom, partHeight));
+                        const kept = lines.filter((line) => !endsPastRoom(line.bottom, partHeight));
                         const single = kept.some((line) => countCellLinesWithin(line.cell, partHeight) < 2);
                         if (opensEmpty || (single && !this._partContinuesNote(measurePage, measurePages, config, offset + partHeight + border, [...kept.flatMap((line) => line.glyphs), ...preceding]))) {
                             // Its first part would hold nothing, or a single line with a reference.
                             return 'next-page';
                         }
                     }
-                    if (row.height > capacity + 0.01 && capacity + 0.01 < available) {
+                    if (endsPastRoom(row.height, capacity) && endsPastRoom(available, capacity)) {
                         heights[index] = capacity;
                         changed = true;
                         // The pages after this one were measured with the lines this page now gives them: they are
@@ -689,14 +689,14 @@ export class DocumentFootnoteLayout {
                 const incoming = referenceRows([...table.rows, row]).flatMap((item) => item.cells.flatMap(collectPageReferenceGlyphs));
                 const bottom = top + table.height + row.height;
                 const limit = this.getBodyLimit(current, pages, config, bottom + border, incoming);
-                if (bottom + border <= limit + 0.01) {
+                if (!endsPastRoom(bottom + border, limit)) {
                     return Math.max(0, limit - bottom);
                 }
                 // A part that opens the page stays there, as a paragraph does, and the notes that cannot start on the
                 // page start on the next one: on the next page it would open the page just the same, and the page
                 // before stayed empty (the verifier's probe v8-alte-50, B2 of the eighth check, where a part with a
                 // nested table, laid out for the room its notes leave, came out 0.9 px taller than that room).
-                if (top <= 0.01 && table.rows.length === 0 && this._getInherited(current, pages, config).fragments.length === 0) {
+                if (!endsPastRoom(top, 0) && table.rows.length === 0 && this._getInherited(current, pages, config).fragments.length === 0) {
                     return Math.max(0, this.getBodyLimit(current, pages, config, bottom + border, incoming, true) - bottom);
                 }
                 if (previous) {
@@ -711,7 +711,7 @@ export class DocumentFootnoteLayout {
              * Whether the table's slice opens the page: nothing of the body before it, none of its rows yet, no note
              * continued from the page before. A row there would open the next page just the same.
              */
-            opensPage: (table: IDocumentSkeletonTable) => top <= 0.01 && table.rows.length === 0 &&
+            opensPage: (table: IDocumentSkeletonTable) => !endsPastRoom(top, 0) && table.rows.length === 0 &&
                 this._getInherited(current, pages, config).fragments.length === 0,
             nextPage: () => {
                 current = createSkeletonPage(this._ctx, config, this._ctx.skeletonResourceReference, getNextSkeletonPageNumber(current, config));
