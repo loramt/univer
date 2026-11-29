@@ -97,7 +97,8 @@ export type {
     IDocumentLayoutProtectedRange,
 } from './components/docs/layout/document-layout-types';
 export { formatNoteNumber, resolveNoteReferences } from './components/docs/layout/note-numbering';
-export { FontCache, invalidateDocumentFontMetrics } from './components/docs/layout/shaping-engine/font-cache';
+export { FontCache, getNormalLineHeightAt1000pt, invalidateDocumentFontMetrics } from './components/docs/layout/shaping-engine/font-cache';
+export type { FontLineMetricsResolver, IFontLineMetrics } from './components/docs/layout/shaping-engine/font-cache';
 export {
     compareDocumentSkeletonNestedPagePathOrder,
     documentSkeletonLineIterator,

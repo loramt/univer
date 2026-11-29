@@ -15,7 +15,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FontCache, invalidateDocumentFontMetrics } from '../font-cache';
+import { FontCache, getNormalLineHeightAt1000pt, invalidateDocumentFontMetrics } from '../font-cache';
 
 describe('font cache', () => {
     it('isolates kerning metrics and resets the context for legacy measurements', () => {
@@ -52,6 +52,7 @@ describe('font cache', () => {
     });
 
     afterEach(() => {
+        FontCache.setFontLineMetricsResolver(null);
         invalidateDocumentFontMetrics(() => true);
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
@@ -88,7 +89,9 @@ describe('font cache', () => {
         width = 24;
         height = 40;
         expect(FontCache.getMeasureText('Agent', '14px FontChange')).toBe(first);
-        expect(FontCache.getTextSizeByDom('Agent', '14px FontChange').height).toBe(20);
+        // the height of the ink came from the canvas: the DOM, which rounds it to the pixels of the screen, was not
+        // asked, and measures it now
+        expect(FontCache.getTextSizeByDom('Agent', '14px FontChange').height).toBe(40);
 
         expect(invalidateDocumentFontMetrics((font) => font === '14px FontChange')).toBe(true);
         const next = FontCache.getMeasureText('Agent', '14px FontChange');
@@ -107,10 +110,10 @@ describe('font cache', () => {
     });
 
     it('preserves fractional normal spacing across font sizes and transfers it to a DOM-free Worker', () => {
-        let normalHeight = 3066;
-        const measureRect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({
-            height: normalHeight,
-        } as DOMRect));
+        // the line metrics of the face, in ems: an ascent of 1.15 is 1533 px at 1000 pt, a line of 1.533 px a point
+        let ascent = 1.15;
+        FontCache.setFontLineMetricsResolver((family) => family === 'FixtureFont' ? { ascent, descent: 0, lineGap: 0 } : undefined);
+        const measureRect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
         vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
             font: '',
             measureText: () => ({
@@ -133,7 +136,8 @@ describe('font cache', () => {
         expect(main.normalLineHeight).toBeCloseTo(18.396);
         expect(FontCache.getTextSize('A', style).normalLineHeight).toBe(17);
         expect(FontCache.getNormalLineHeight({ ...style, originFontSize: 10 })).toBeCloseTo(15.33);
-        expect(measureRect).toHaveBeenCalledTimes(1);
+        // computed from the line metrics, never measured in the DOM
+        expect(measureRect).not.toHaveBeenCalled();
         expect(document.body.childElementCount).toBe(originalChildCount);
 
         const transferred = FontCache.getNormalLineHeightCache();
@@ -141,14 +145,58 @@ describe('font cache', () => {
         expect(FontCache.getNormalLineHeight({ ...style, fontSize: 7.2, fontString: '7.2pt FixtureFont' }))
             .toBeCloseTo(main.normalLineHeight!);
         invalidateDocumentFontMetrics((font) => font === style.fontString);
-        normalHeight = 3200;
+        ascent = 1.2;
         expect(FontCache.getTextSize('A', style, true).normalLineHeight).toBeCloseTo(19.2);
 
         vi.stubGlobal('document', undefined);
+        FontCache.setFontLineMetricsResolver(null);
         invalidateDocumentFontMetrics(() => true);
         FontCache.setNormalLineHeightCache(transferred);
         expect(FontCache.getTextSize('A', style, true)).toEqual(main);
-        expect(measureRect).toHaveBeenCalledTimes(2);
+        expect(measureRect).not.toHaveBeenCalled();
+    });
+
+    // Chrome lays the "normal" line height out at the pixels of the screen: at scale 2 Arial at 1000 pt is 1533 px,
+    // at scale 1 1534 (X1 of the ninth check). The DOM mocked here measures as Chrome does at each scale; the font
+    // cache gives the value of scale 1 at every scale, from the line metrics of the face.
+    it.each([1, 1.25, 1.5, 2, 3])('gives the normal line height of scale 1 at scale %s', (scale) => {
+        const size = 1333 + 21 / 64;
+        // Arial as Word lays it out: an ascent with the line gap and a descent, given to the face as overrides
+        const arial = { ascent: 0.938, descent: 0.2119, lineGap: 0 };
+        vi.stubGlobal('devicePixelRatio', scale);
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({
+            height: 2 * (Math.round(scale * size * arial.ascent) + Math.round(scale * size * arial.descent)) / scale,
+        } as DOMRect));
+        FontCache.setFontLineMetricsResolver((family) => family === 'Arial' ? arial : undefined);
+        const style = { fontString: 'normal normal 10pt Arial, sans-serif', fontCache: '10pt Arial', fontFamily: 'Arial', fontSize: 10, originFontSize: 10 };
+        expect(FontCache.getNormalLineHeight(style)).toBeCloseTo(15.34, 10);
+    });
+
+    // As Chrome gives it at scale 1 (the 655 faces of the bench): each of ascent, descent and line gap rounded to the
+    // pixel at 1000 pt, sized in whole 64ths of a pixel, size-adjust applied to the size.
+    it.each([
+        // Arial from Word's metrics, and Arimo from its tables
+        [{ ascent: 0.938, descent: 0.2119, lineGap: 0 }, 1534],
+        [{ ascent: 1854 / 2048, descent: 434 / 2048, lineGap: 67 / 2048 }, 1534],
+        // Calibri Light: Carlito at 98.84%, Word's metrics scaled back by it
+        [{ ascent: 0.9633, descent: 0.2718, lineGap: 0, sizeAdjust: 0.9884 }, 1627],
+        [{ ascent: 0.9633, descent: 0.2718, lineGap: 0, sizeAdjust: 1.25 }, 2058],
+        [{ ascent: 0.9633, descent: 0.2718, lineGap: 0.01, sizeAdjust: 1.25 }, 2075],
+    ])('gives %o a normal line height of %i px at 1000 pt', (metrics, height) => {
+        expect(getNormalLineHeightAt1000pt(metrics)).toBe(height);
+    });
+
+    it('takes the line metrics of the first family of the font that the page has, in its variant', () => {
+        const asked: string[] = [];
+        FontCache.setFontLineMetricsResolver((family, bold, italic) => {
+            asked.push(`${family}:${bold ? 'b' : ''}${italic ? 'i' : ''}`);
+            return family === 'Georgia' ? { ascent: 0.917, descent: 0.2192, lineGap: 0 } : undefined;
+        });
+        const style = { fontString: 'italic bold 11pt "Missing Face", Georgia, serif', fontCache: '', fontFamily: '"Missing Face", Georgia', fontSize: 11, originFontSize: 11 };
+        expect(FontCache.getNormalLineHeight(style)).toBeCloseTo(1.515 * 11, 10);
+        expect(asked).toEqual(['Missing Face:bi', 'Georgia:bi']);
+        FontCache.setFontLineMetricsResolver(() => undefined);
+        expect(FontCache.getNormalLineHeight(style)).toBeUndefined();
     });
 
     it('uses scalable print advances and line metrics without changing native ink or screen measurements', () => {
@@ -236,10 +284,12 @@ describe('font cache', () => {
             height: 18,
         });
 
+        // without font bounding boxes, the height of the ink on the canvas, never the DOM, which rounds it to the
+        // pixels of the screen
         const first = FontCache.getMeasureText('A', '12px Arial');
-        expect(first.fontBoundingBoxAscent).toBe(9);
-        expect(first.fontBoundingBoxDescent).toBe(9);
-        expect(domSpy).toHaveBeenCalled();
+        expect(first.fontBoundingBoxAscent).toBe(7.5);
+        expect(first.fontBoundingBoxDescent).toBe(7.5);
+        expect(domSpy).not.toHaveBeenCalled();
 
         const second = FontCache.getMeasureText('A', '12px Arial');
         expect(second).toEqual(first);

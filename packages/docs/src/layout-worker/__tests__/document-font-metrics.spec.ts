@@ -23,11 +23,13 @@ describe('document font metrics', () => {
     afterEach(() => {
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
+        FontCache.setFontLineMetricsResolver(null);
         FontCache.invalidateMetrics(() => true);
     });
 
     it.each(['Latin Font', undefined])('transfers the composite East Asian font key used in document layout (%s)', (ff) => {
-        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ height: 3000 } as DOMRect);
+        // the line metrics the page gives for every face: an ascent of 1.125 em is 1500 px at 1000 pt, 1.5 px a point
+        FontCache.setFontLineMetricsResolver(() => ({ ascent: 1.125, descent: 0, lineGap: 0 }));
         const families = new Set<string>();
         collectDocumentFontFamilies({ ts: { ff, eastAsiaFontFamily: 'East Asian Font' } }, families);
         const transferred = measureDocumentFontFamilies(families);
@@ -38,6 +40,7 @@ describe('document font metrics', () => {
         ].flatMap((family) => [BooleanNumber.FALSE, BooleanNumber.TRUE].flatMap((bl) =>
             [BooleanNumber.FALSE, BooleanNumber.TRUE].map((it) => getFontStyleString({ ff: family, fs: 12, bl, it }))));
 
+        FontCache.setFontLineMetricsResolver(null);
         FontCache.invalidateMetrics(() => true);
         vi.stubGlobal('document', undefined);
         FontCache.setNormalLineHeightCache(transferred);

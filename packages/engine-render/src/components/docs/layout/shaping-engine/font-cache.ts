@@ -41,6 +41,43 @@ function getNormalFontKey(font: string): string {
     return font.replace(/\d+(?:\.\d+)?(?:pt|px)/, '1000pt').trim();
 }
 
+/** The line metrics of a face as the page draws it: ascent, descent and line gap in ems, and its size-adjust. */
+export interface IFontLineMetrics {
+    ascent: number;
+    descent: number;
+    lineGap: number;
+    sizeAdjust?: number;
+}
+
+/**
+ * The line metrics of the face that a family draws the space with in a variant, as the page has them, or undefined
+ * when the page has no face of the family.
+ */
+export type FontLineMetricsResolver = (family: string, bold: boolean, italic: boolean) => IFontLineMetrics | undefined;
+
+/**
+ * 1000 pt as Chrome sizes a font for its CSS "normal" line height: 1333.328125 px, whole 64ths of a pixel (299 sets of
+ * size-adjust and line metrics measured in Chrome 158 at scale 1, all equal; 1333.33 px misses 6).
+ */
+const NORMAL_LINE_HEIGHT_SIZE = 1333 + 21 / 64;
+
+/**
+ * The CSS "normal" line height of a face at 1000 pt, in pixels, as Chrome gives it at scale 1: its ascent, descent and
+ * line gap at the font size, size-adjust applied, each rounded to the pixel (Blink's SimpleFontData). Equal to the
+ * measure of the DOM at scale 1 for the 655 faces of the bench of the Mosaico of Golden Group (the descriptors of 453,
+ * the tables of 202); the DOM gives other values at other scales and zooms, which the layout must not follow (X1 of
+ * the ninth check: the editor at scale 2 broke lines elsewhere than the PDF).
+ */
+export function getNormalLineHeightAt1000pt(metrics: IFontLineMetrics): number {
+    const size = NORMAL_LINE_HEIGHT_SIZE * (metrics.sizeAdjust ?? 1);
+    return Math.round(size * metrics.ascent) + Math.round(size * metrics.descent) + Math.round(size * metrics.lineGap);
+}
+
+/** The families of a CSS font list, without their quotes. */
+function splitFontFamilies(list: string): string[] {
+    return list.split(',').map((family) => family.trim().replace(/^(["'])(.*)\1$/, '$2')).filter(Boolean);
+}
+
 interface IFontData {
     notDefWidth: number;
     ascender: number;
@@ -69,6 +106,19 @@ export function invalidateDocumentFontMetrics(matches: (fontStyle: string) => bo
 
 export class FontCache {
     private static _normalLineHeightCache = new Map<string, number>();
+
+    private static _lineMetricsResolver: FontLineMetricsResolver | null = null;
+
+    /**
+     * Gives the font cache the line metrics of the faces of the page, from which it computes their CSS "normal" line
+     * height: the descriptors the page gives the faces, or their tables. Measured in the DOM, that height depends on
+     * the scale of the screen and on the zoom of the browser. The measures made so far are forgotten.
+     */
+    static setFontLineMetricsResolver(resolver: FontLineMetricsResolver | null): void {
+        this._lineMetricsResolver = resolver;
+        this._normalLineHeightCache.clear();
+        this._metricsRevision++;
+    }
 
     private static _getTextHeightCache: { [key: string]: { width: number; height: number } } = {};
 
@@ -229,32 +279,44 @@ export class FontCache {
         return result;
     }
 
-    /** CSS normal spacing includes font leading that Canvas bounding boxes omit. */
+    /**
+     * CSS normal spacing includes font leading that Canvas bounding boxes omit. It is computed from the line metrics of
+     * the face the font draws the space with (setFontLineMetricsResolver), never measured in the DOM, which rounds it
+     * to the pixels of the screen: undefined when the page gives no metrics for the font.
+     */
     static getNormalLineHeight(fontStyle: IDocumentSkeletonFontStyle): number | undefined {
         const key = getNormalFontKey(fontStyle.fontString);
         let ratio = this._normalLineHeightCache.get(key);
-        if (ratio == null && typeof document !== 'undefined' && document.body != null) {
-            const element = document.createElement('div');
-            element.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;white-space:pre;margin:0;padding:0;border:0;';
-            element.style.font = key;
-            element.style.lineHeight = 'normal';
-            element.textContent = 'Hg\nHg';
-            document.body.appendChild(element);
-            try {
-                // Measuring large text preserves subpixel font metrics at ordinary document sizes.
-                const height = element.getBoundingClientRect().height / 2000;
-                if (Number.isFinite(height) && height > 0) {
-                    ratio = height;
-                    if (this._normalLineHeightCache.size >= 1024) {
-                        this._normalLineHeightCache.clear();
-                    }
-                    this._normalLineHeightCache.set(key, ratio);
+        if (ratio == null) {
+            const metrics = this._resolveLineMetrics(key);
+            if (metrics) {
+                ratio = getNormalLineHeightAt1000pt(metrics) / 1000;
+                if (this._normalLineHeightCache.size >= 1024) {
+                    this._normalLineHeightCache.clear();
                 }
-            } finally {
-                element.remove();
+                this._normalLineHeightCache.set(key, ratio);
             }
         }
         return ratio == null ? undefined : ratio * fontStyle.originFontSize;
+    }
+
+    /** The line metrics of the first family of the font that the page has, in the font's variant. */
+    private static _resolveLineMetrics(font: string): IFontLineMetrics | undefined {
+        const resolver = this._lineMetricsResolver;
+        // "<style> <weight> <size> <families>", as getFontStyleString writes it, the style and the weight optional
+        const match = resolver && /^(?:(normal|italic|oblique)\s+)?(?:(normal|bold|bolder|lighter|\d+)\s+)?\d+(?:\.\d+)?(?:pt|px)\s+(.+)$/.exec(font);
+        if (!resolver || !match) {
+            return undefined;
+        }
+        const italic = match[1] === 'italic' || match[1] === 'oblique';
+        const bold = match[2] === 'bold' || match[2] === 'bolder' || Number(match[2]) >= 600;
+        for (const family of splitFontFamilies(match[3])) {
+            const metrics = resolver(family, bold, italic);
+            if (metrics) {
+                return metrics;
+            }
+        }
+        return undefined;
     }
 
     /** Transfers browser-only normal spacing measurements to the document layout Worker. */
@@ -362,8 +424,10 @@ export class FontCache {
             Number.isNaN(fontBoundingBoxAscent) ||
             Number.isNaN(fontBoundingBoxDescent)
         ) {
+            // The height of the ink, from the canvas, which does not depend on the scale of the screen; the DOM, which
+            // rounds it to the pixels of the screen, only when the canvas gives none.
             const measuredHeight = actualBoundingBoxAscent + actualBoundingBoxDescent;
-            const oneLineTextHeight = typeof document === 'undefined' && typeof OffscreenCanvas !== 'undefined' && Number.isFinite(measuredHeight) && measuredHeight > 0
+            const oneLineTextHeight = Number.isFinite(measuredHeight) && measuredHeight > 0
                 ? measuredHeight
                 : this.getTextSizeByDom(DEFAULT_MEASURE_TEXT, fontString).height;
 
