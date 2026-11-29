@@ -1591,6 +1591,10 @@ describe('layout-ruler', () => {
         // Each space may narrow by at most half of what each space of the shorter line would widen.
         { content: 'aa bb cc dd e ff', width: 97.61, horizontalAlign: HorizontalAlign.BOTH, hanging: false, first: 'aa bb cc dd e', count: 2 },
         { content: 'aa bb cc dd e ff', width: 97.59, horizontalAlign: HorizontalAlign.BOTH, hanging: false, first: 'aa bb cc dd', count: 2 },
+        // A share just above half: Word keeps the word at 0.5004 (the Mosaico of Golden Group, page 356) and moves it at
+        // 0.5015 (probe giustifica2, page 2).
+        { content: 'aa bb cc dd e ff', width: 97.597, horizontalAlign: HorizontalAlign.BOTH, hanging: false, first: 'aa bb cc dd e', count: 2 },
+        { content: 'aa bb cc dd e ff', width: 97.588, horizontalAlign: HorizontalAlign.BOTH, hanging: false, first: 'aa bb cc dd', count: 2 },
         // ...and by at most a quarter of its width, however much the shorter line would widen.
         { content: 'aa bb cc dd eeee ff', width: 120, horizontalAlign: HorizontalAlign.BOTH, hanging: false, first: 'aa bb cc dd eeee', count: 2 },
         { content: 'aa bb cc dd eeee ff', width: 119.99, horizontalAlign: HorizontalAlign.BOTH, hanging: false, first: 'aa bb cc dd', count: 2 },

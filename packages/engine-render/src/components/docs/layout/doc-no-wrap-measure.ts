@@ -19,7 +19,7 @@ import { BooleanNumber, resolveDocumentParagraphStyle } from '@univerjs/core';
 import type { IDocumentSkeletonFontStyle } from '../../../basics/i-document-skeleton-cached';
 import type { IDocumentCompatibilityPolicy } from '../document-compatibility';
 import { getFirstGrapheme, getTextWithCaps } from '../../../basics/tools';
-import { getDocumentCompatibilityPolicy, getDocumentFontStyle, getSmallCapsFontStyle } from '../document-compatibility';
+import { getDocumentCompatibilityPolicy, getDocumentFontStyle, getSmallCapsFontStyle, isTraditionalDocumentCompatibility } from '../document-compatibility';
 import { BreakPointType } from './line-breaker/break';
 import { createDocumentLineBreaker } from './line-breaker/document-line-breaker';
 import { getPairKerningAdjustment, measureTextWithCharacterSpacing } from './model/glyph';
@@ -49,13 +49,14 @@ function isDocumentNoWrapMeasureLatinText(char: string): boolean {
     return /[a-z\d]/i.test(char);
 }
 
-function measureDocumentNoWrapTextByStyle(text: string, textStyle: ITextStyle | undefined, font: IDocumentSkeletonFontStyle): number {
+function measureDocumentNoWrapTextByStyle(text: string, textStyle: ITextStyle | undefined, font: IDocumentSkeletonFontStyle, fromFontFiles = false): number {
     if (!text) {
         return 0;
     }
 
     const content = getTextWithCaps(text, textStyle?.caps || textStyle?.smallCaps);
-    const measure = (segment: string) => FontCache.getMeasureText(segment, font.fontCache, font.fontKerning).width;
+    // Word documents: from the font files, as their layout measures text, the canvas only for what has no tables.
+    const measure = (segment: string) => FontCache.measureTextWidth(segment, font.fontString, font.fontSize, fromFontFiles, font.fontCache, font.fontKerning);
     return measureTextWithCharacterSpacing(
         content,
         textStyle?.sc == null ? undefined : textStyle.sc / 0.75,
@@ -67,13 +68,14 @@ function measureDocumentNoWrapTextByStyle(text: string, textStyle: ITextStyle | 
 function measureDocumentNoWrapCJKLatinSpacing(
     segment: string,
     font: IDocumentSkeletonFontStyle,
-    previous: { char: string; cjkWidth: number }
+    previous: { char: string; cjkWidth: number },
+    fromFontFiles = false
 ): number {
     let spacing = 0;
 
     for (const char of Array.from(segment)) {
         const isCJK = isDocumentNoWrapMeasureCJKText(char);
-        const cjkWidth = isCJK ? FontCache.getMeasureText(char, font.fontCache).width : 0;
+        const cjkWidth = isCJK ? FontCache.measureTextWidth(char, font.fontString, font.fontSize, fromFontFiles, font.fontCache) : 0;
 
         if (isCJK && isDocumentNoWrapMeasureLatinText(previous.char)) {
             spacing += cjkWidth / 4;
@@ -99,6 +101,7 @@ function measureDocumentNoWrapRunsWidth(
     fontPolicy?: IDocumentData['documentStyle'],
     includeTrailingWhitespace = false
 ): number {
+    const fromFontFiles = isTraditionalDocumentCompatibility(policy);
     let currentLineWidth = 0;
     let maxLineWidth = 0;
     let pendingTrailingWhitespaceWidth = 0;
@@ -113,7 +116,7 @@ function measureDocumentNoWrapRunsWidth(
             : 0;
         previousText = content;
         previousFont = font;
-        return measureDocumentNoWrapTextByStyle(segment, textStyle, font) + adjustment;
+        return measureDocumentNoWrapTextByStyle(segment, textStyle, font, fromFontFiles) + adjustment;
     };
 
     const appendSegment = (segment: string, textStyle: ITextStyle | undefined, font: IDocumentSkeletonFontStyle) => {
@@ -130,14 +133,14 @@ function measureDocumentNoWrapRunsWidth(
             pendingTrailingWhitespaceWidth = 0;
             currentLineWidth += measureSegment(visibleSegment, textStyle, font);
             if (spaceWidthEastAsian) {
-                currentLineWidth += measureDocumentNoWrapCJKLatinSpacing(visibleSegment, font, previous);
+                currentLineWidth += measureDocumentNoWrapCJKLatinSpacing(visibleSegment, font, previous, fromFontFiles);
             }
         }
 
         if (trailingWhitespace) {
             pendingTrailingWhitespaceWidth += measureSegment(trailingWhitespace, textStyle, font);
             if (spaceWidthEastAsian) {
-                measureDocumentNoWrapCJKLatinSpacing(trailingWhitespace, font, previous);
+                measureDocumentNoWrapCJKLatinSpacing(trailingWhitespace, font, previous, fromFontFiles);
             }
         }
     };

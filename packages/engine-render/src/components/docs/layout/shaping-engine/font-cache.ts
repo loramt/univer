@@ -68,6 +68,51 @@ export function getNormalLineHeightAt1000pt(metrics: IFontLineMetrics): number {
     return (4000 / 3) * (metrics.sizeAdjust ?? 1) * (metrics.ascent + metrics.descent + metrics.lineGap);
 }
 
+/**
+ * The glyphs of a face as its font file has them, in font units: the advances Word lays text out with, the lowest and
+ * highest points of the drawings and the pair kerning. The canvas gives other numbers on every system: Chrome on Linux
+ * (FreeType) scales the units of a face of 1000 units per em in fixed point, 1.7e-3 px off at 1024 px, where the Mac
+ * gives the units of the font, and the Mosaico of Golden Group broke two lines on AWS elsewhere than on the Mac; the
+ * drawings it measures at the size of the text are hinted, up to 15.7 px apart at 1024 px.
+ */
+export interface IFontGlyphMetrics {
+    unitsPerEm: number;
+    /** The scale the page draws the face at, its CSS size-adjust: 1 when it has none. */
+    sizeAdjust?: number;
+    /** The advance of the glyph of a code point, or undefined when the face has no glyph for it. */
+    advance(codePoint: number): number | undefined;
+    /** The lowest and the highest point of the drawing of a code point's glyph (yMin, yMax); [0, 0] when it draws nothing. */
+    extent(codePoint: number): readonly [number, number] | undefined;
+    /** The kerning of the face between two code points it has, in font units (its GPOS kerning, else its kern table). */
+    kerning(left: number, right: number): number;
+}
+
+/**
+ * The glyphs of the face a family draws a code point with in a variant, as the page draws it, or undefined when the
+ * page has no tables for it: the canvas measures that text then.
+ */
+export type FontGlyphMetricsResolver = (family: string, bold: boolean, italic: boolean, codePoint: number) => IFontGlyphMetrics | undefined;
+
+/** The advance and the extents of a text from the font files, in ems of the size of its font. */
+interface IFontFileTextMetrics {
+    advance: number;
+    ascent: number;
+    descent: number;
+}
+
+/** The variant and the families of a font string, "<style> <weight> <size> <families>" as getFontStyleString writes it. */
+function parseFontString(font: string): { bold: boolean; italic: boolean; families: string[] } | undefined {
+    const match = /^(?:(normal|italic|oblique)\s+)?(?:(normal|bold|bolder|lighter|\d+)\s+)?\d+(?:\.\d+)?(?:pt|px)\s+(.+)$/.exec(font.trim());
+    if (!match) {
+        return undefined;
+    }
+    return {
+        italic: match[1] === 'italic' || match[1] === 'oblique',
+        bold: match[2] === 'bold' || match[2] === 'bolder' || Number(match[2]) >= 600,
+        families: splitFontFamilies(match[3]),
+    };
+}
+
 /** The families of a CSS font list, without their quotes. */
 function splitFontFamilies(list: string): string[] {
     return list.split(',').map((family) => family.trim().replace(/^(["'])(.*)\1$/, '$2')).filter(Boolean);
@@ -104,6 +149,11 @@ export class FontCache {
 
     private static _lineMetricsResolver: FontLineMetricsResolver | null = null;
 
+    private static _glyphMetricsResolver: FontGlyphMetricsResolver | null = null;
+
+    /** The metrics of texts from the font files, by font at 1000 pt and text: null when a code point has no tables. */
+    private static _fontFileTextCache = new Map<string, Map<string, IFontFileTextMetrics | null>>();
+
     /** The line metrics resolved for each font, by its key at 1000 pt: what a layout Worker, without the page, receives. */
     private static _lineMetricsCache = new Map<string, IFontLineMetrics>();
 
@@ -117,6 +167,124 @@ export class FontCache {
         this._normalLineHeightCache.clear();
         this._lineMetricsCache.clear();
         this._metricsRevision++;
+    }
+
+    /**
+     * Gives the font cache the glyphs of the faces of the page from their font files (IFontGlyphMetrics): the text of
+     * Word documents is measured with them, the same on every system, and on the canvas only where the page has no
+     * tables. A layout Worker, which has no page, measures on its canvas. The measures made so far are forgotten.
+     */
+    static setFontGlyphMetricsResolver(resolver: FontGlyphMetricsResolver | null): void {
+        this._glyphMetricsResolver = resolver;
+        this._fontFileTextCache.clear();
+        this._metricsRevision++;
+    }
+
+    /** Forgets the measures from the font files, for a page whose faces gained tables (a subset that arrived). */
+    static invalidateFontFileMetrics(): void {
+        this._fontFileTextCache.clear();
+        this._metricsRevision++;
+    }
+
+    /**
+     * The face the first family of a font draws a code point with, from the page's tables, or undefined: the browser
+     * takes the next family of the list only when the first has no face for the character, and with the bundled fonts
+     * every family has the fallback faces of the page within it.
+     */
+    private static _glyphFace(font: { bold: boolean; italic: boolean; families: string[] }, codePoint: number): IFontGlyphMetrics | undefined {
+        const resolver = this._glyphMetricsResolver;
+        const family = font.families[0];
+        if (!resolver || family == null) {
+            return undefined;
+        }
+        const face = resolver(family, font.bold, font.italic, codePoint);
+        return face && face.advance(codePoint) != null ? face : undefined;
+    }
+
+    /**
+     * The advance and the vertical extents of a text from the font files, in ems of the size of its font (the
+     * size-adjust of each face applied), or undefined when one of its code points has no tables.
+     */
+    static getFontFileTextMetrics(content: string, fontString: string): IFontFileTextMetrics | undefined {
+        if (!this._glyphMetricsResolver || content.length === 0) {
+            return undefined;
+        }
+        const key = getNormalFontKey(fontString);
+        let byText = this._fontFileTextCache.get(key);
+        const cached = byText?.get(content);
+        if (cached !== undefined) {
+            return cached ?? undefined;
+        }
+        const font = parseFontString(key);
+        let result: IFontFileTextMetrics | null = null;
+        if (font) {
+            let advance = 0;
+            let ascent = 0;
+            let descent = 0;
+            let complete = true;
+            for (const character of content) {
+                const codePoint = character.codePointAt(0)!;
+                const face = this._glyphFace(font, codePoint);
+                if (!face) {
+                    complete = false;
+                    break;
+                }
+                const scale = (face.sizeAdjust ?? 1) / face.unitsPerEm;
+                advance += face.advance(codePoint)! * scale;
+                const [yMin, yMax] = face.extent(codePoint) ?? [0, 0];
+                ascent = Math.max(ascent, yMax * scale);
+                descent = Math.max(descent, -yMin * scale);
+            }
+            result = complete ? { advance, ascent, descent } : null;
+        }
+        if (!byText) {
+            if (this._fontFileTextCache.size >= 1024) {
+                this._fontFileTextCache.clear();
+            }
+            byText = new Map();
+            this._fontFileTextCache.set(key, byText);
+        }
+        byText.set(content, result);
+        return result ?? undefined;
+    }
+
+    /**
+     * The width of a text as the layout of a document measures it, in pixels: from the font files in a Word document
+     * (fromFontFiles) where the page has them, else on the canvas with `canvasFont`, at the size of the font string.
+     */
+    static measureTextWidth(
+        content: string,
+        fontString: string,
+        fontSize: number,
+        fromFontFiles: boolean,
+        canvasFont: string = fontString,
+        kerning?: CanvasFontKerning
+    ): number {
+        const file = fromFontFiles ? this.getFontFileTextMetrics(content, fontString) : undefined;
+        return file ? file.advance * (fontSize / 0.75) : this.getMeasureText(content, canvasFont, kerning).width;
+    }
+
+    /**
+     * The kerning between the last character of a text and the first of the next one from the font files, in ems of
+     * the size of their font, or undefined when the page has no tables for them: 0 when they are drawn with different
+     * faces, between which the browser does not kern either.
+     */
+    static getFontFileKerning(left: string, right: string, fontString: string): number | undefined {
+        if (!this._glyphMetricsResolver || !left || !right) {
+            return undefined;
+        }
+        const font = parseFontString(getNormalFontKey(fontString));
+        const last = [...left].pop()!.codePointAt(0)!;
+        const first = right.codePointAt(0)!;
+        const leftFace = font && this._glyphFace(font, last);
+        const rightFace = font && this._glyphFace(font, first);
+        if (!leftFace || !rightFace) {
+            return undefined;
+        }
+        if (leftFace !== rightFace) {
+            return 0;
+        }
+        return leftFace.kerning(last, first) * (leftFace.sizeAdjust ?? 1) / leftFace.unitsPerEm;
     }
 
     private static _getTextHeightCache: { [key: string]: { width: number; height: number } } = {};
@@ -399,6 +567,14 @@ export class FontCache {
                     const size = (fontStyle.originFontSize / 0.75) * (lineMetrics.sizeAdjust ?? 1);
                     bBox.ba = lineMetrics.ascent * size;
                     bBox.bd = lineMetrics.descent * size;
+                }
+                // The advances and the drawings of the font files, the same on every system, where the page has them.
+                const file = this.getFontFileTextMetrics(content, fontString);
+                if (file) {
+                    const pixels = fontSize / 0.75;
+                    bBox.width = file.advance * pixels;
+                    bBox.aba = file.ascent * pixels;
+                    bBox.abd = file.descent * pixels;
                 }
             }
         }
