@@ -40,7 +40,6 @@ export interface IDocumentCompatibilityPolicy {
     };
     table: {
         currentPageOverflowTolerance: number;
-        rowOverflowTolerance: number;
         allowImportedTableMarginOverflow: boolean;
     };
 }
@@ -54,7 +53,6 @@ const MODERN_DOCUMENT_COMPATIBILITY_POLICY: IDocumentCompatibilityPolicy = {
     },
     table: {
         currentPageOverflowTolerance: 0,
-        rowOverflowTolerance: 0,
         allowImportedTableMarginOverflow: false,
     },
 };
@@ -81,7 +79,6 @@ const TRADITIONAL_DOCUMENT_COMPATIBILITY_POLICY: IDocumentCompatibilityPolicy = 
     },
     table: {
         currentPageOverflowTolerance: 12,
-        rowOverflowTolerance: 4,
         allowImportedTableMarginOverflow: true,
     },
 };
@@ -102,7 +99,6 @@ const UNSPECIFIED_DOCUMENT_COMPATIBILITY_POLICY: IDocumentCompatibilityPolicy = 
     },
     table: {
         currentPageOverflowTolerance: 0,
-        rowOverflowTolerance: 0,
         allowImportedTableMarginOverflow: false,
     },
 };

@@ -173,3 +173,74 @@ describe('the last line of a paragraph in a part of a table row', () => {
         }
     });
 });
+
+/**
+ * A table of three rows that cannot split, each with one line `lineHeight` high and no borders or cell margins, at the
+ * top of a body 60 high, then a line after the table. Returns the rows of the table on the first page.
+ */
+function rowsOnFirstPage(lineHeight: number): number {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        font: '',
+        measureText(this: CanvasRenderingContext2D, value: string) {
+            const match = this.font.match(/([\d.]+)(pt|px)/);
+            const ratio = (match ? Number(match[1]) * (match[2] === 'px' ? 0.75 : 1) : 11) / 11;
+            return { width: value.length * 4 * ratio, fontBoundingBoxAscent: 8 * ratio, fontBoundingBoxDescent: 2 * ratio, actualBoundingBoxAscent: 8 * ratio, actualBoundingBoxDescent: 2 * ratio };
+        },
+    } as unknown as CanvasRenderingContext2D);
+    Reflect.set(FontCache, '_context', null);
+    FontCache.invalidateMetrics(() => true);
+    clearFontCreateConfigCache();
+    const T = DataStreamTreeTokenType;
+    const cell = (text: string) => `${T.TABLE_CELL_START}${text}${T.PARAGRAPH}${T.SECTION_BREAK}${T.TABLE_CELL_END}`;
+    const table = `${T.TABLE_START}${['A', 'B', 'C'].map((text) => `${T.TABLE_ROW_START}${cell(text)}${T.TABLE_ROW_END}`).join('')}${T.TABLE_END}`;
+    const content = `${table}Dopo${T.PARAGRAPH}`;
+    const dataStream = `${content}${T.SECTION_BREAK}`;
+    const margin = { start: { v: 0 }, end: { v: 0 }, top: { v: 0 }, bottom: { v: 0 } };
+    const bed = createParagraphLayoutTestBed(content, {
+        body: {
+            dataStream,
+            paragraphs: Array.from(dataStream).flatMap((token, startIndex) => token === T.PARAGRAPH
+                ? [{ startIndex, paragraphId: `p-${startIndex}`, paragraphStyle: { lineSpacing: startIndex < table.length ? lineHeight : 14, spacingRule: SpacingRule.EXACT, snapToGrid: BooleanNumber.FALSE } }]
+                : []),
+            sectionBreaks: Array.from(dataStream).flatMap((token, startIndex) => token === T.SECTION_BREAK ? [{ startIndex, sectionId: `s-${startIndex}` }] : []),
+            tables: [{ tableId: 'table', startIndex: 0, endIndex: table.length }],
+        },
+        tableSource: {
+            table: {
+                tableId: 'table',
+                align: TableAlignmentType.START,
+                indent: { v: 0 },
+                textWrap: TableTextWrapType.NONE,
+                position: { positionH: { relativeFrom: ObjectRelativeFromH.PAGE }, positionV: { relativeFrom: ObjectRelativeFromV.PAGE } },
+                dist: { distT: 0, distB: 0, distL: 0, distR: 0 },
+                size: { type: TableSizeType.SPECIFIED, width: { v: 160 } },
+                layout: TableLayoutType.FIXED,
+                cellMargin: margin,
+                tableColumns: [{ size: { type: TableSizeType.SPECIFIED, width: { v: 160 } } }],
+                tableRows: Array.from({ length: 3 }, () => ({ cantSplit: BooleanNumber.TRUE, trHeight: { hRule: TableRowHeightRule.AUTO, val: { v: 0 } }, tableCells: [{ margin }] })),
+            } as unknown as ITable,
+        },
+        documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, textStyle: { ff: 'Arial', fs: 11 }, pageSize: { width: 200, height: 100 }, marginTop: 20, marginBottom: 20, marginLeft: 20, marginRight: 20 },
+    });
+    const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+    try {
+        skeleton.calculate();
+        return [...skeleton.getSkeletonData()!.pages[0].skeTables.values()].reduce((sum, part) => sum + part.rows.length, 0);
+    } finally {
+        skeleton.dispose();
+        bed.viewModel.dispose();
+        bed.dataModel.dispose();
+    }
+}
+
+describe('a table row at the foot of a page of a Word document', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    // A row passes what is left of its page as a line passes its room: as soon as it ends below it. Three rows of 20 end
+    // at the end of the body, 60 high, and stay; rows of 20.5 end 1.5 past it, and the third goes to the next page.
+    // Univer let a row of a Word document end up to 4 px past (rowOverflowTolerance), and the last row of a table
+    // nested in a part of a row stayed 3.45 px past the room of the part (the verifier's probe v8-c52).
+    it.each([[20, 3], [20 + 0.1 / 45, 2], [20.5, 2]])('with lines %s high the first page holds %i rows', (lineHeight, rows) => {
+        expect(rowsOnFirstPage(lineHeight)).toBe(rows);
+    });
+});

@@ -56,6 +56,7 @@ import {
 } from '../model/page';
 import { resolveTableAutoFitColumns, resolveWordAutoFitColumns } from '../table-auto-fit';
 import { getCellBorderWidth, getTableCellSpacing, getTableOuterBorder, hasTableCellSpacing, resolveTableCellSpacing } from '../table-cell-spacing';
+import { endsPastRoom } from './paragraph/line-room';
 // Body, header and footer streams can share both table IDs and character offsets.
 const precomputedTableSkeletons = new WeakMap<ILayoutContext, WeakMap<DataStreamTreeNode, IDocumentSkeletonTable>>();
 const precomputedSlicedTableSkeletons = new WeakMap<
@@ -1239,13 +1240,12 @@ function dealWithTableRow(
         const lastRow = curTableSkeleton.rows[curTableSkeleton.rows.length - 1];
         const suppressBottomSpacing = traditional && (rowSkeletons.length > 0 || row < table.tableRows.length - 1);
         const borderHeight = getTableBorderHeight(table, curTableSkeleton.rows[0]?.rowSource ?? rowSource, rowSource, traditional, suppressContinuationTopSpacing && skeTables.length > 1, suppressBottomSpacing);
-        const rowOverflowHeight = rowSkeleton.height + borderHeight - cache.remainHeight;
         const hasTrailingParagraphSpace = rowSkeleton.cells.some((cell) => getCellTrailingParagraphSpacing(cell) > 0);
-        const rowOverflowTolerance = traditional && hasTrailingParagraphSpace ? 1e-6 : documentCompatibilityPolicy.table.rowOverflowTolerance;
+        // The row, with the borders it adds to the slice, passes what is left of the page as a line passes its room.
         const geometryOverflow =
             cache.remainHeight <= 0 ||
             forcedPageBreakRows.has(rowSkeleton) ||
-            rowOverflowHeight > rowOverflowTolerance;
+            endsPastRoom(rowSkeleton.height + borderHeight, cache.remainHeight);
         let remainingWithNotes = geometryOverflow ? undefined : cache.notes?.append(curTableSkeleton, rowSkeleton, borderHeight);
         const shouldOpenNewTable = geometryOverflow || (cache.notes != null && remainingWithNotes == null);
 

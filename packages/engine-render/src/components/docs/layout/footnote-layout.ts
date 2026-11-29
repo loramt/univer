@@ -29,6 +29,7 @@ import type { ILayoutContext } from './tools';
 import { DocumentSkeletonPageType } from '../../../basics/i-document-skeleton-cached';
 import { getDocumentCompatibilityPolicy } from '../document-compatibility';
 import { DocumentViewModel } from '../view-model/document-view-model';
+import { endsPastRoom } from './block/paragraph/line-room';
 import { dealWithSection } from './block/section';
 import { createSkeletonLetterGlyph } from './model/glyph';
 import {
@@ -500,8 +501,7 @@ export class DocumentFootnoteLayout {
                     let previousPlan = this._pages.get(target) ?? this._getInherited(target, targetPages, config);
                     this._updateReferenceLabels(target, [...preceding, ...glyphs]);
                     let limit = this.getBodyLimit(target, targetPages, config, offset + row.height, [...preceding, ...glyphs]);
-                    const tolerance = (config.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy()).table.rowOverflowTolerance;
-                    const requiresNewPage = row !== rows[0] || remainingHeight <= 0 || row.height > remainingHeight + tolerance;
+                    const requiresNewPage = row !== rows[0] || remainingHeight <= 0 || endsPastRoom(row.height, remainingHeight);
                     if (requiresNewPage || offset + row.height > limit + 0.01) {
                         do {
                             this._pages.set(target, previousPlan);
@@ -621,20 +621,6 @@ export class DocumentFootnoteLayout {
                             // Its first part would hold nothing, or a single line with a reference.
                             return 'next-page';
                         }
-                    }
-                    // Laid out again for the room its notes leave, the part came out taller than that room (the borders
-                    // and margins of a table nested in it, at its end): it is laid out again in less room, by as much,
-                    // so that its notes start below it on its page. Kept as it came out, its last note went to the next
-                    // page, which then held only that note (the verifier's probes v8-c52, -c53, -d52, -d55 and
-                    // v7-annidate-pagine-c55 and -c56, with the borders of half a point at 2/3 px: six pages for
-                    // Word's five).
-                    const excess = row.height - available;
-                    if (row.height > capacity + 0.01 && capacity + 0.01 >= available && previousHeights?.[index] != null &&
-                        excess > 0.01 && available - excess > 1) {
-                        heights[index] = available - excess;
-                        changed = true;
-                        heights.length = index + 1;
-                        break;
                     }
                     if (row.height > capacity + 0.01 && capacity + 0.01 < available) {
                         heights[index] = capacity;

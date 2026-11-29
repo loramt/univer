@@ -61,7 +61,7 @@ function nestedTableWithNotes(filler: number, pageHeight: number, borderWidth = 
     const outer = `${T.TABLE_START}${T.TABLE_ROW_START}${cell(`Etichetta${P}`)}${cell(`${fill}${inner}${P}Z8${P}`)}${T.TABLE_ROW_END}${T.TABLE_END}`;
     const dataStream = `${outer}${P}${T.SECTION_BREAK}`;
     const margin = { start: { v: 4 }, end: { v: 4 }, top: { v: marginV }, bottom: { v: marginV } };
-    const border = { s: 1, w: borderWidth, cl: { rgb: '#000000' } };
+    const border = { color: { rgb: '#000000' }, width: { v: borderWidth } };
     const table = (tableId: string, grid: number[], rowCount: number, cantSplitFirst: boolean) => ({
         tableId,
         align: TableAlignmentType.START,
@@ -137,12 +137,12 @@ function referencesOn(page: IDocumentSkeletonPage): Set<string> {
 describe('the parts of a row with a nested table and notes', () => {
     afterEach(() => vi.restoreAllMocks());
 
-    // A part of the outer row laid out for the room its notes leave can come out taller than that room (the borders and
-    // margins of the nested table). It is laid out again in less room, by as much, so that its notes start on the page
-    // of their references, as Word puts them: kept as it came out, the part ran past its room, a note was left to the
-    // next page, and that page held only the note (the verifier's probes v8-c52, -c53, -d52, -d55, v7-annidate-pagine
-    // -c55 and -c56: six pages for Word's five). These layouts do not come out taller than their room; they keep the
-    // rule that every note starts on the page of its reference.
+    // A part of the outer row is laid out in the room its notes leave, and the rows of the nested table in it pass that
+    // room as lines do, exactly: the part never comes out taller than its room, and its notes start on the page of
+    // their references, as Word puts them. With the tolerance of 4 px of Univer, the last nested row stayed 3.45 px
+    // past the room, a note was left to the next page, and that page held only the note (the verifier's probes v8-c52,
+    // -c53, -d52, -d55, v7-annidate-pagine-c55 and -c56: six pages for Word's five), until a part that came out taller
+    // was laid out again in less room (fork d94328c05, now gone).
     it.each([300, 400, 500, 600].flatMap((pageHeight) => [0, 10, 20, 30].flatMap((filler) => [1, 2 / 3].flatMap((width) => [0, 2.5].map((margin) => [pageHeight, filler, width, margin])))))(
         'on pages %i high, after %i lines, with borders %s wide and cell margins of %s, every note starts on the page of its reference',
         (pageHeight, filler, width, margin) => {

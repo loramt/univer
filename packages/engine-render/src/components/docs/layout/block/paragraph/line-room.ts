@@ -22,6 +22,14 @@ import { isTraditionalDocumentCompatibility } from '../../../document-compatibil
 /** How far past its room a line of a document that is not Word's may end, in pixels. */
 export const LINE_LAYOUT_OVERFLOW_TOLERANCE = 2;
 
+/**
+ * Whether what ends at `bottom` passes its room, which ends at `limit`, as Word compares them: exactly, with nothing
+ * but the error of floating point. The one comparison of the lines of Word documents and of every table row.
+ */
+export function endsPastRoom(bottom: number, limit: number): boolean {
+    return bottom - limit > 1e-6;
+}
+
 /** Whether the page compares its lines with their room exactly, as Word does: the body and the cells of Word documents. */
 export function comparesExactly(page: IDocumentSkeletonPage, paragraphConfig: IParagraphConfig): boolean {
     return (page.type === DocumentSkeletonPageType.CELL || page.type === DocumentSkeletonPageType.BODY) &&
@@ -42,11 +50,16 @@ export function comparesExactly(page: IDocumentSkeletonPage, paragraphConfig: IP
  * line stay and another did not, the line was laid out again without end (fork 8b580ea3a, which kept lines less than
  * a twip past their room: the last line of a paragraph in a cell of the Mosaico, 0.24 twip past, until the stack ran
  * out). Each check has its own name, which the tests use to make two checks disagree on purpose.
+ *
+ * A table row, or a part of it, passes what is left of its page by the same comparison (endsPastRoom), in every
+ * document: Univer let a row of a Word document pass it by 4 px (rowOverflowTolerance of the traditional policy, from
+ * 3bb39fc3d), and the last row of a table nested in a part of a row stayed on its page 3.45 px past the room of the
+ * part (the verifier's probe v8-c52): the note of that page then went to the next one, alone.
  */
 export const lineRoom = {
     /** Whether the line passes its room: where the line goes. */
     overflows(page: IDocumentSkeletonPage, paragraphConfig: IParagraphConfig, bottom: number, limit: number): boolean {
-        return bottom - limit > (comparesExactly(page, paragraphConfig) ? 1e-6 : LINE_LAYOUT_OVERFLOW_TOLERANCE);
+        return comparesExactly(page, paragraphConfig) ? endsPastRoom(bottom, limit) : bottom - limit > LINE_LAYOUT_OVERFLOW_TOLERANCE;
     },
 
     /** Whether the last line of a paragraph in a part of a table row, with its spacing after, passes its room. */
