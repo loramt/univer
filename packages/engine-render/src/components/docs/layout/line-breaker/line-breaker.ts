@@ -18,7 +18,7 @@ import type { Nullable } from '@univerjs/core';
 import { BooleanNumber } from '@univerjs/core';
 import type { ILineBreakRule } from './rule';
 import { Break, BreakPointType } from './break';
-import { AI, AL, B2, BA, BK, CB, CJ, CR, H2, H3, HL, HY, ID, JL, JT, JV, LF, NL, NS, OP, QU, RI, SA, SG, SP, SY, WJ, XX, ZW, ZWJ } from './classes';
+import { AI, AL, B2, BA, BK, CB, CJ, CR, GL, H2, H3, HL, HY, ID, JL, JT, JV, LF, NL, NS, OP, QU, RI, SA, SG, SP, SY, WJ, XX, ZW, ZWJ } from './classes';
 import { CI_BRK, CP_BRK, DI_BRK, IN_BRK, pairTable, PR_BRK } from './pairs';
 import { Rule } from './rule';
 import data from './trie-data';
@@ -262,6 +262,8 @@ function noteReferenceClass(charClass: number, codePoint: Nullable<number>): num
 }
 
 const SOLIDUS = 0x2F;
+const NO_BREAK_SPACE = 0xA0;
+const EN_DASH = 0x2013;
 
 export class WordLineBreaker extends LineBreaker {
     /** The character before the last one read. */
@@ -282,7 +284,13 @@ export class WordLineBreaker extends LineBreaker {
      *   "titolarità/rappresentanza" and "input//output" whole. In 176 of its PDFs of the bench no line ends at a slash
      *   followed by anything but a space or the end of the paragraph, while Unicode allows the break there. The
      *   slashes of a scheme ("https://") keep their break, which marks the start of a link (the link enhancer, which
-     *   breaks links at their hyphens).
+     *   breaks links at their hyphens);
+     * - no break before a no-break space, also after a space: Word keeps "il \u00A025,6%" whole and takes "il" to the
+     *   next line (Mosaico of Golden Group, page 11), where Unicode breaks after the space (LB18) and the line began
+     *   with the no-break space;
+     * - a break between two en dashes: Word ends a line inside a series of them, after the first two of "––––––"
+     *   (the probe larghezze, TR of the fifteenth check), where Unicode keeps them together (LB21). A series of
+     *   hyphens stays whole, as in Word.
      */
     constructor(content: string, private readonly _wordBreaks = false) {
         super(content);
@@ -306,6 +314,12 @@ export class WordLineBreaker extends LineBreaker {
         if (this._wordBreaks && curClass === SY && (nextClass === AL || nextClass === HL) && this._lastCodePoint === SOLIDUS &&
             this._codePointBeforeSlashes != null && /[\p{L}\p{N}]/u.test(String.fromCodePoint(this._codePointBeforeSlashes))) {
             return IN_BRK;
+        }
+        if (this._wordBreaks && nextClass === GL && this._codePoint === NO_BREAK_SPACE) {
+            return PR_BRK;
+        }
+        if (this._wordBreaks && curClass === BA && nextClass === BA && this._lastCodePoint === EN_DASH && this._codePoint === EN_DASH) {
+            return DI_BRK;
         }
         const pair = pairTable[curClass][nextClass];
         if (nextClass === B2 && pair === DI_BRK && pairTable[curClass][BA] === IN_BRK) {

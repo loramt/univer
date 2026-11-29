@@ -66,6 +66,23 @@ describe('document word wrapping', () => {
         expect(segments(modern, '999 ... ((( )))')).toEqual(['999 ... ', '((( )))']);
     });
 
+    it('keeps a no-break space with the word before it also after a space in Word documents', () => {
+        const word: IDocumentData = { id: 'doc', documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL } };
+        // Word takes "il" to the next line with "\u00A025,6%" (Mosaico of Golden Group, page 11): no line begins with
+        // the no-break space.
+        expect(segments(word, 'e il \u00A025,6%\u00A0delle')).toEqual(['e ', 'il \u00A025,6%\u00A0delle']);
+        const modern: IDocumentData = { id: 'doc', documentStyle: { documentFlavor: DocumentFlavor.MODERN } };
+        expect(segments(modern, 'e il \u00A025,6%\u00A0delle')).toEqual(['e ', 'il ', '\u00A025,6%\u00A0delle']);
+    });
+
+    it('breaks between two en dashes in Word documents, and keeps a series of hyphens whole', () => {
+        const word: IDocumentData = { id: 'doc', documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL } };
+        // Word ends a line after the first two en dashes of "––––––" (the probe larghezze).
+        expect(segments(word, 'a ------ \u2013\u2013\u2013\u2013 b')).toEqual(['a ', '------ ', '\u2013', '\u2013', '\u2013', '\u2013 ', 'b']);
+        const modern: IDocumentData = { id: 'doc', documentStyle: { documentFlavor: DocumentFlavor.MODERN } };
+        expect(segments(modern, 'a ------ \u2013\u2013\u2013\u2013 b')).toEqual(['a ', '------ ', '\u2013\u2013\u2013\u2013 ', 'b']);
+    });
+
     it('breaks after a dash but not before one that follows a word, as Word does', () => {
         const document: IDocumentData = { id: 'doc', documentStyle: { documentFlavor: DocumentFlavor.MODERN } };
         // Word measured with every dash at the margin: em dash, en dash and hyphen behave the same.
