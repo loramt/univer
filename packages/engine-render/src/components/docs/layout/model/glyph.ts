@@ -324,6 +324,11 @@ export function getPairKerningAdjustment(left: string, right: string, font: IDoc
     if (font.fontKerning !== 'normal' || !left || !right || /[\u0000-\u001F\u2028\u2029]/u.test(left + right)) {
         return 0;
     }
+    // The kerning of the font files (w:kern of Word documents), the same on every system, where the page has them.
+    const fromFiles = FontCache.getFontFileKerning(left, right, font.fontString);
+    if (fromFiles !== undefined) {
+        return fromFiles * (font.fontSize / 0.75);
+    }
     // Subtract unkerned shaping to isolate kerning from ligatures and script shaping.
     const adjustment = (text: string) => FontCache.getMeasureText(text, font.fontString, 'normal').width -
         FontCache.getMeasureText(text, font.fontString, 'none').width;
