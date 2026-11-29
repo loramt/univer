@@ -206,6 +206,11 @@ export function applyFontMetricCompatibility(
  * of the word-fidelity bench, step 08-apici), as Word 365 sizes them (the verifier's probes v7-apici and v7-apici2:
  * Arial, Calibri, Cambria, Courier New, Garamond, Georgia, Segoe UI, Tahoma, Times New Roman, Verdana, Book Antiqua,
  * Calibri Light, Candara, Century Gothic, Constantia and Trebuchet MS), and Times, Franklin Gothic Book and Open Sans.
+ * Century Schoolbook and Gill Sans MT come with Office, which installs them in a folder of its own that the inventory
+ * of Windows did not read: their values are those of the OS/2 tables of the faces Word embeds in its PDFs (the
+ * verifier's probes v9-apici-mezzi and v9-apici-grandi, where Word sizes their scripts as this rule says at every
+ * size from 6.5 to 72 pt; G1b of the ninth check). Of the 91 families Word embedded in the 314 Word PDFs of the
+ * bench, no other one has scripts of 1331/2048 outside this list.
  */
 const WORD_SCRIPT_1331_FAMILIES = new Set([
     'arial',
@@ -222,6 +227,7 @@ const WORD_SCRIPT_1331_FAMILIES = new Set([
     'candara light',
     'century',
     'century gothic',
+    'century schoolbook',
     'comic sans ms',
     'consolas',
     'constantia',
@@ -236,6 +242,7 @@ const WORD_SCRIPT_1331_FAMILIES = new Set([
     'gadugi',
     'garamond',
     'georgia',
+    'gill sans mt',
     'kristen itc',
     'leelawadee',
     'leelawadee ui',
@@ -299,7 +306,9 @@ const WORD_SCRIPT_1331_FAMILIES = new Set([
  * (WORD_LEGACY_SCRIPT_RATIO). The probe apici-corpi of the bench (Word 365, every half point from 6 to 30 pt): Garamond
  * at 12, 14, 16, 18, 18.5, 20 pt… has scripts of three fifths and at 6 to 11.5, 12.5, 13, 15… of 1331/2048, while
  * Arial, Book Antiqua, Calibri Light, Century Gothic, Cambria and Georgia keep 1331/2048 at all 49 sizes, as the rule
- * says (G1 of the eighth check).
+ * says (G1 of the eighth check). Gill Sans MT (424, from the face Word embeds in its PDFs) has in the verifier's probe
+ * v9-apici-mezzi scripts of 1331/2048 at 7.5, 8.5, 9.5, 11.5 and 13.5 pt and of three fifths at 10.5, 12.5 and 14.5 pt
+ * and above, as the rule says (G1b of the ninth check).
  */
 const WORD_SCRIPT_LOW_SUPERSCRIPT_OFFSETS = new Map([
     ['arial black', 439],
@@ -311,6 +320,7 @@ const WORD_SCRIPT_LOW_SUPERSCRIPT_OFFSETS = new Map([
     ['franklin gothic medium', 502],
     ['french script mt', 215],
     ['garamond', 469],
+    ['gill sans mt', 424],
     ['lucida console', 469],
     ['lucida sans unicode', 496],
     ['monotype corsiva', 493],

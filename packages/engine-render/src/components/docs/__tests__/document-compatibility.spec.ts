@@ -303,6 +303,20 @@ describe('Word document script font sizes', () => {
         ['Trebuchet MS', 9, 6],
         ['Constantia', 12, 8.04],
         ['Aptos Display', 11, 6.48],
+        // the verifier's probes v9-apici-mezzi and v9-apici-grandi (G1b of the ninth check): Century Schoolbook and Gill
+        // Sans MT, Office faces with the 1331/2048 of their OS/2 tables, and the superscript offset of Gill Sans MT (424
+        // of 2048) below a quarter of the font size from 10.5 pt, alternating with 1331/2048 up to 13.5 pt
+        ['Century Schoolbook', 7.5, 5.04],
+        ['Century Schoolbook', 12.5, 8.04],
+        ['Century Schoolbook', 22.5, 14.52],
+        ['Century Schoolbook', 40, 26.04],
+        ['Gill Sans MT', 7.5, 5.04],
+        ['Gill Sans MT', 10.5, 6.48],
+        ['Gill Sans MT', 11.5, 7.56],
+        ['Gill Sans MT', 12.5, 7.56],
+        ['Gill Sans MT', 13.5, 9],
+        ['Gill Sans MT', 14.5, 8.52],
+        ['Gill Sans MT', 31, 18.48],
     ])('rounds the superscripts of %s at %s pt as Word (%s pt)', (family, size, word) => {
         const style = { ff: family as string, fs: size as number, va: BaselineOffset.SUPERSCRIPT };
         const actual = getDocumentFontStyle(style, undefined, undefined, getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL));
