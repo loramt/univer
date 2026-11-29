@@ -783,13 +783,53 @@ describe('linebreaking', () => {
             pages = [...pages.slice(0, -1), ...result];
         }
 
-        expect(pages).toHaveLength(2);
+        // Word gives the line of the break the height of a line of its paragraph: on a page that "Before" fills (80
+        // high) the break goes on to the next page, and the heading to the one after it (the Mosaico of Golden Group,
+        // page 32: Word left pages 33 and 34 blank before the index on 35)
+        const full = pageHeight === 80;
+        expect(pages).toHaveLength(full ? 3 : 2);
+        const last = pages[pages.length - 1];
         const heading = sectionNode.children[sectionNode.children.length - 1];
-        const headingLine = paragraphLines(pages[1], heading.endIndex)[0];
+        const headingLine = paragraphLines(last, heading.endIndex)[0];
         expect(headingLine.top > 0).toBe(blankParagraph);
-        expect(pageText(pages[1])).toBe(`${blankParagraph ? '\r' : ''}Title\r`);
-        expect(pageText(pages[0])).toBe('Before\r\r');
+        expect(pageText(last)).toBe(`${blankParagraph ? '\r' : ''}Title\r`);
+        expect(pages.slice(0, -1).map(pageText)).toEqual(full ? ['Before\r', '\r'] : ['Before\r\r']);
     });
+
+    it.each([[30, 1, 3], [21, 1, 3], [20, 1, 2], [10, 1, 2], [30, 2, 4], [10, 2, 3]])(
+        'moves a page break whose line does not fit in what is left of the page to the next page (text %i of 40, %i breaks, %i pages)',
+        (beforeHeight, breaks, pageCount) => {
+            // The Mosaico of Golden Group, page 32: the paragraph of a manual page break 4.7 pt above the foot of the body
+            // went on to page 33 in Word, which left pages 33 and 34 blank before the index on 35. A break whose line fits
+            // stays on its page, and the next paragraph opens the next one.
+            const contents = ['Before', ...Array.from({ length: breaks }, () => DataStreamTreeTokenType.PAGE_BREAK), 'Title'];
+            let endIndex = -1;
+            const paragraphs = contents.map((content, index) => {
+                endIndex += content.length + 1;
+                return {
+                    startIndex: endIndex,
+                    paragraphId: `room-paragraph-${index}`,
+                    paragraphStyle: { lineSpacing: index === 0 ? beforeHeight : 20, spacingRule: SpacingRule.EXACT },
+                };
+            });
+            const { ctx, viewModel, sectionNode, sectionBreakConfig, curPage } = createSectionLayoutTestBed(contents, {
+                documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, pageSize: { width: 400, height: 80 } },
+                body: { paragraphs },
+            });
+            let pages = [curPage];
+            for (const paragraph of sectionNode.children) {
+                const result = lineBreaking(ctx, viewModel, shaping(ctx, paragraph.content!, viewModel, paragraph, sectionBreakConfig), pages[pages.length - 1], paragraph, sectionBreakConfig, null);
+                pages = [...pages.slice(0, -1), ...result];
+            }
+            // the page of the text, then a page for each break that does not fit or comes after another, then the heading
+            const moved = pageCount - 1 - breaks;
+            expect(pages.map(pageText)).toEqual([
+                moved > 0 ? 'Before\r' : 'Before\r\r',
+                ...Array.from({ length: pageCount - 2 }, () => '\r'),
+                'Title\r',
+            ]);
+        }
+    );
 
     it('does not add an empty line for a leading cached pagination marker', () => {
         const content = `${DataStreamTreeTokenType.PAGE_BREAK}Title`;

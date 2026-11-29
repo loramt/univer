@@ -118,8 +118,11 @@ describe('footnote body layout', () => {
         }
     });
 
-    it('keeps a note that continues after a page break, on the page the break opens', () => {
-        // Word continues a note on the next page also when a page break ends the page of its reference.
+    it('keeps a note that continues after a page break, on the page after its reference', () => {
+        // Word continues a note on the next page also when a page break ends the page of its reference. The note fills
+        // the rest of that page: the line of the break has no room left there, and goes to the next page with the rest
+        // of the note (Word gives it the height of a line of its paragraph), and the text after the break to the page
+        // after it.
         const lines = Array.from({ length: 8 }, (_, index) => `Line ${index + 1}\r`).join('');
         const content = `${lines}Reference￼\r\f\rAfter the break`;
         const reference = lines.length + 9;
@@ -147,8 +150,10 @@ describe('footnote body layout', () => {
             const fragments = pages.flatMap((page) => page.notes ?? []);
             expect(fragments.length).toBeGreaterThan(1);
             expect(fragments.flatMap((fragment) => getPageGlyphs(fragment.page)).filter((glyph) => glyph.count > 0).map((glyph) => glyph.raw).join('')).toBe(noteStream);
+            const reference = pages.findIndex((page) => getPageGlyphs(page).some((glyph) => glyph.raw === 'R'));
+            expect(pages[reference + 1].notes?.some((fragment) => fragment.continued)).toBe(true);
             const after = pages.findIndex((page) => getPageGlyphs(page).some((glyph) => glyph.raw === 'A'));
-            expect(pages[after].notes?.some((fragment) => fragment.continued)).toBe(true);
+            expect(after).toBe(reference + 2);
         } finally {
             bed.viewModel.dispose();
             bed.dataModel.dispose();

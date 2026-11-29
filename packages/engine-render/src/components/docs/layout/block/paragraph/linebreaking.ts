@@ -1586,6 +1586,8 @@ function _layoutShapedTexts({
                         ...glyph,
                         width: 0,
                         bBox: { ...glyph.bBox, width: 0, ba: 0, bd: 0, aba: 0, abd: 0, normalLineHeight: 0 },
+                        // the room the line needs to stay on its page (layout-ruler, pageBoundaryHeight)
+                        ...(glyph.streamType === DataStreamTreeTokenType.PARAGRAPH ? { pageBoundaryBBox: glyph.bBox } : {}),
                     }));
                 pushPending(terminalGlyphs ? [...glyphs, ...terminalGlyphs] : glyphs);
             }

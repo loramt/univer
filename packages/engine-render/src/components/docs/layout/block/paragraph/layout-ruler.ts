@@ -1889,6 +1889,27 @@ function _getParagraphLineMetrics(
         sectionBreakConfig.cellHiddenEndMarkIndex === paragraphIndex &&
         paragraphConfig.bulletSkeleton == null &&
         glyphGroup.length > 0 && glyphGroup.every(__isStructuralTerminatorGlyph);
+    // The line of a paragraph that holds only a manual page break, with its paragraph mark (Word 2013 and later keep
+    // the mark with the break: linebreaking, splitPageBreakAndParagraphMark), takes no room where it is laid out, but
+    // Word gives it the height of a line of its mark: where what is left of the page is lower than that, the line goes
+    // to the next page and the break after it opens one more (the Mosaico of Golden Group, page 32: a page break
+    // 4.7 pt above the foot of the body went on to page 33, and Word left pages 33 and 34 blank before the index).
+    const boundaryMetrics = isStandalonePageBoundary && lastPage.type === DocumentSkeletonPageType.BODY &&
+        glyphGroup.some((glyph) => glyph.pageBoundaryBBox != null)
+        ? _getParagraphContentMetrics(
+            ctx,
+            glyphGroup.map((glyph) => glyph.pageBoundaryBBox ? { ...glyph, bBox: glyph.pageBoundaryBBox } : glyph),
+            lastPage,
+            column,
+            sectionBreakConfig,
+            paragraphConfig,
+            isParagraphFirstShapedText,
+            defaultSpanMetrics
+        )
+        : undefined;
+    const pageBoundaryHeight = boundaryMetrics
+        ? marginTop + boundaryMetrics.paddingTop + boundaryMetrics.contentHeight + boundaryMetrics.paddingBottom
+        : 0;
     if (isZeroWidthNonFlowFloatingAnchorLine || isStructuralTableAnchorLine || isEmptyFramedParagraph ||
         isStandalonePageBoundary || isHiddenCellEndMark || isEmptyContinuousSectionParagraph) {
         paddingTop = 0;
@@ -1941,6 +1962,7 @@ function _getParagraphLineMetrics(
         borderBottomSpace,
         minimumLineLeading,
         wordAutoLeading: Math.min(wordAutoLeading, Math.max(0, paddingBottom - borderBottomSpace)),
+        pageBoundaryHeight,
     };
 }
 
@@ -2132,7 +2154,7 @@ function _getLineOverflowHeight(
     metrics: ReturnType<typeof _getParagraphLineMetrics>,
     lineHeight: number
 ): number {
-    const { paragraphStyle, paragraphEnd, spaceBelowApply, borderBottomSpace, wordAutoLeading } = metrics;
+    const { paragraphStyle, paragraphEnd, spaceBelowApply, borderBottomSpace, wordAutoLeading, pageBoundaryHeight } = metrics;
     // Empty paragraphs and a wrapped paragraph's final continuation carry their
     // after-spacing with the mark. Short sibling cells can end at the page edge.
     const cellParagraphEndSpace = lastPage.type === DocumentSkeletonPageType.CELL &&
@@ -2145,7 +2167,8 @@ function _getLineOverflowHeight(
     // Blank multiple-line leading can hang below the last body line. Keep cell
     // height and painted paragraph borders inside their full layout extent.
     const trailingLeading = lastPage.type === DocumentSkeletonPageType.BODY && borderBottomSpace === 0 ? wordAutoLeading : 0;
-    return lineHeight - trailingLeading + cellParagraphEndSpace;
+    // a line that holds only a manual page break needs the room of a line of its paragraph (_getParagraphLineMetrics)
+    return Math.max(lineHeight - trailingLeading, pageBoundaryHeight) + cellParagraphEndSpace;
 }
 
 function _lineOperator(
@@ -2298,18 +2321,20 @@ function _lineOperator(
     // Word keeps an inline drawing below a top-bottom floating drawing from the
     // same paragraph and clips the inline drawing at the physical page bottom.
     const clipsSameParagraphInlineDrawing = hasSameParagraphTopBottomDrawingWithInline && newLineTop < section.height;
+    // the notes leave the room a line needs, the line of a manual page break that of a line of its paragraph
+    const roomHeight = Math.max(lineHeight, lineMetrics.pageBoundaryHeight);
     let footnoteBodyLimit = ctx.footnoteLayout?.getBodyLimit(
         lastPage,
         pages,
         sectionBreakConfig,
-        section.top + newLineTop + lineHeight,
+        section.top + newLineTop + roomHeight,
         glyphGroup
     );
     if (footnoteBodyLimit === -1 && initialFootnoteTop === 0 && _opensBodyPage(ctx, lastPage, pages, sectionBreakConfig)) {
         // A line whose notes cannot start on the page goes to the next one, unless it opens the page: there its notes
         // would have no more room, and the line would open page after page without end. It stays, and the notes that
         // cannot start on its page start on the next one.
-        footnoteBodyLimit = ctx.footnoteLayout!.getBodyLimit(lastPage, pages, sectionBreakConfig, section.top + newLineTop + lineHeight, glyphGroup, true);
+        footnoteBodyLimit = ctx.footnoteLayout!.getBodyLimit(lastPage, pages, sectionBreakConfig, section.top + newLineTop + roomHeight, glyphGroup, true);
     }
     const availableSectionHeight = footnoteBodyLimit == null ? section.height : Math.min(section.height, footnoteBodyLimit - section.top);
     const lineBottom = _getLineOverflowHeight(lastPage, paragraphConfig, glyphGroup, isParagraphFirstShapedText, lineMetrics, lineHeight) + newLineTop;

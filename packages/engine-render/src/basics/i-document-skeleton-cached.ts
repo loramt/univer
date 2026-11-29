@@ -342,6 +342,11 @@ export interface IDocumentSkeletonGlyph {
     endsLine?: boolean;
     width: number; // cum width
     bBox: IDocumentSkeletonBoundingBox; // bBox: size of glyph
+    /**
+     * The size of the paragraph mark of a line that holds only a manual page break, which the line does not take
+     * (linebreaking): Word gives the line the height of a line of that mark (layout-ruler, pageBoundaryHeight).
+     */
+    pageBoundaryBBox?: IDocumentSkeletonBoundingBox;
     xOffset: number; // xOffset, adjust text align in glyph
     /** Automatic CJK/Latin gaps on the left and right; omitted at a wrapped line edge. */
     autoSpacing?: [number, number];
