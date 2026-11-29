@@ -60,6 +60,7 @@ import {
     WrapStrategy,
 } from '@univerjs/core';
 import type {
+    BreakType,
     IDocumentSkeletonCached,
     IDocumentSkeletonColumn,
     IDocumentSkeletonDivide,
@@ -1764,8 +1765,72 @@ interface IFontCreateConfigCache {
 
 let fontCreateConfigCache = new WeakMap<DocumentViewModel, IFontCreateConfigCache>();
 
+/**
+ * The style and the list of a paragraph as getFontCreateConfig resolves them, with what they were resolved from.
+ * They depend only on the document and on the paragraph, but getFontCreateConfig runs for every glyph: resolving
+ * them there for each glyph (deep copies of the style chain) took about half of a Word document's layout.
+ */
+interface IParagraphLayoutStyle {
+    snapshot: ReturnType<DocumentViewModel['getSnapshot']> | undefined;
+    styles: unknown;
+    documentStyle: unknown;
+    lists: unknown;
+    namedStyle: unknown;
+    paragraphStyle: IDocumentLayoutParagraph['paragraphStyle'];
+    styleId: IDocumentLayoutParagraph['styleId'];
+    bullet: IDocumentLayoutParagraph['bullet'];
+    resolvedBullet: ReturnType<typeof resolveDocumentParagraphBullet>;
+    resolvedStyle: ReturnType<typeof resolveDocumentParagraphStyle> | NonNullable<IDocumentLayoutParagraph['paragraphStyle']>;
+}
+
+let paragraphLayoutStyleCache = new WeakMap<IDocumentLayoutParagraph, IParagraphLayoutStyle>();
+
 export function clearFontCreateConfigCache() {
     fontCreateConfigCache = new WeakMap();
+    paragraphLayoutStyleCache = new WeakMap();
+}
+
+/**
+ * The resolved style and list of a paragraph, once per paragraph: kept until the configuration cache is cleared,
+ * which every paragraph layout does, and resolved again when the document, its styles, lists or default style, the
+ * definition of the paragraph's named style, or the paragraph's style, named style or list are other objects than
+ * those they were resolved from.
+ */
+function getParagraphLayoutStyle(
+    snapshot: ReturnType<DocumentViewModel['getSnapshot']> | undefined,
+    paragraph: IDocumentLayoutParagraph
+): IParagraphLayoutStyle {
+    const cached = paragraphLayoutStyleCache.get(paragraph);
+    const namedStyle = paragraph.styleId == null ? undefined : snapshot?.styles?.[paragraph.styleId];
+    if (
+        cached != null &&
+        cached.snapshot === snapshot &&
+        cached.styles === snapshot?.styles &&
+        cached.documentStyle === snapshot?.documentStyle &&
+        cached.lists === snapshot?.lists &&
+        cached.namedStyle === namedStyle &&
+        cached.paragraphStyle === paragraph.paragraphStyle &&
+        cached.styleId === paragraph.styleId &&
+        cached.bullet === paragraph.bullet
+    ) {
+        return cached;
+    }
+    const resolved: IParagraphLayoutStyle = {
+        snapshot,
+        styles: snapshot?.styles,
+        documentStyle: snapshot?.documentStyle,
+        lists: snapshot?.lists,
+        namedStyle,
+        paragraphStyle: paragraph.paragraphStyle,
+        styleId: paragraph.styleId,
+        bullet: paragraph.bullet,
+        resolvedBullet: resolveDocumentParagraphBullet(snapshot ?? {}, paragraph),
+        resolvedStyle: snapshot
+            ? resolveDocumentParagraphStyle(snapshot.documentStyle, paragraph.paragraphStyle, { styles: snapshot.styles, paragraphStyleId: paragraph.styleId })
+            : paragraph.paragraphStyle ?? {},
+    };
+    paragraphLayoutStyleCache.set(paragraph, resolved);
+    return resolved;
 }
 
 export function getFontConfigFromLastGlyph(
@@ -1851,10 +1916,7 @@ export function getFontCreateConfig(
         renderConfig = {},
     } = sectionBreakConfig;
     const snapshot = viewModel.getSnapshot?.();
-    const bullet = resolveDocumentParagraphBullet(snapshot ?? {}, paragraph);
-    const paragraphStyle = snapshot
-        ? resolveDocumentParagraphStyle(snapshot.documentStyle, paragraph.paragraphStyle, { styles: snapshot.styles, paragraphStyleId: paragraph.styleId })
-        : paragraph.paragraphStyle ?? {};
+    const { resolvedBullet: bullet, resolvedStyle: paragraphStyle } = getParagraphLayoutStyle(snapshot, paragraph);
     const { isRenderStyle } = renderConfig;
     const startIndex = paragraphNode.contentStartIndex;
     const originTextRun = viewModel.getTextRun(index + startIndex);
@@ -2084,7 +2146,27 @@ export interface IHeaderFooterFieldPageNumber {
     pageNumberFormat?: string;
 }
 
+/**
+ * A page of the body flow that shows a header or a footer, as createSkeletonPage made it: how to make it again, and
+ * what the body flow can see of its stories (story-relayout.ts).
+ */
+export interface IStoryPageCreation {
+    page: IDocumentSkeletonPage;
+    sectionBreakConfig: ISectionBreakConfig;
+    pageNumber: number;
+    breakType: BreakType;
+    pageContext?: Pick<IDocumentSkeletonPage, 'type' | 'segmentId'>;
+    /** The page's margins and its stories' heights, margins and drawings, as one comparable value. */
+    frame: string;
+}
+
 export interface ILayoutContext {
+    /**
+     * The pages of the body flow that show a header or a footer, in the order they were made, while a pass whose
+     * fields of the stories (PAGE, NUMPAGES) may change lays the document out: the next pass can then lay out only
+     * the stories again when the body cannot change (story-relayout.ts).
+     */
+    storyPageCreations?: IStoryPageCreation[];
     headerFooterReferenceResolver?: DocumentHeaderFooterReferenceResolver;
     headerFooterReferenceBodies?: Map<string, IDocumentBody>;
     headerFooterReferenceCandidates?: Set<string>;

@@ -120,6 +120,7 @@ import { formatNoteNumber, resolveNoteReferences } from './note-numbering';
 import { layoutPagelessDocumentNotes } from './pageless-note-layout';
 import { projectDocumentReferenceLayout } from './reference-layout-projection';
 import { FontCache } from './shaping-engine/font-cache';
+import { layoutStoriesForFieldRetry, StoryRelayout } from './story-relayout';
 import {
     getLastNotFullColumnInfo,
     getLastPage,
@@ -1342,11 +1343,31 @@ export class DocumentSkeleton extends Skeleton {
         this._externalProtectedPages = null;
         this._externalProtectedContinuousLayout = null;
         let ctx = this._prepareLayoutContext();
+        // A pass whose story fields may change records the pages that show a story (story-relayout.ts).
+        const recordStories = (layout: ILayoutContext) => {
+            layout.storyPageCreations = layout.hasPageCountDependentFields && layout.headerFooterReferenceResolver == null
+                ? []
+                : undefined;
+        };
+        recordStories(ctx);
+        let skeleton = this._createSkeleton(ctx, bounds);
         while (true) {
-            this._skeletonData = this._createSkeleton(ctx, bounds);
-            const retry = this._prepareFieldCountRetry(ctx);
+            this._skeletonData = skeleton;
+            let retry = this._prepareFieldCountRetry(ctx);
             if (retry == null) {
                 break;
+            }
+            // When the stories take the same room and keep their drawings on every page, the body of this pass is the
+            // body of the next one: only the stories are laid out again.
+            const stories = layoutStoriesForFieldRetry(ctx, retry);
+            if (stories === StoryRelayout.REUSED) {
+                skeleton = retry.skeleton;
+            } else {
+                if (stories === StoryRelayout.CHANGED) {
+                    retry = this._prepareFieldCountRetry(ctx)!;
+                }
+                recordStories(retry);
+                skeleton = this._createSkeleton(retry, bounds);
             }
             ctx = retry;
         }
