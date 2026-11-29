@@ -49,6 +49,7 @@ import { warnLayout } from '../layout-warnings';
 import {
     createNullCellPage,
     createSkeletonCellPages,
+    createSkeletonPage,
     getRowBorderInset,
     getRowVerticalInset,
     getTableSliceBottomHeight,
@@ -571,6 +572,11 @@ interface ICreateTableCache {
      * of the table fitted is not kept, so the number of slices does not count the pages.
      */
     slicePageOffset?: number;
+    /**
+     * The room of the body of the page of the current slice, for a table of the body in a Word document whose page is
+     * not as high as the one the table started on (getBodyPageRoom); undefined where it is.
+     */
+    sliceRoom?: number;
     /** A row whose first part could not stay with its notes on its page: it is laid out as opening the next page. */
     rowOpensNextPage?: number;
     repeatRows: DataStreamTreeNode[];
@@ -637,6 +643,7 @@ export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): 
     const cellConfig = rowSource.tableCells[state.columnIndex];
     const traditional = isTraditionalDocumentCompatibility(state.sectionBreakConfig.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy());
     const { firstBorderHeight, minimumHeight, firstCellPageHeight, pageContentHeight, nestedCellPageHeights } = getTableRowPageHeights(
+        state.ctx,
         state.curPage,
         state.skeTables,
         state.table,
@@ -906,7 +913,7 @@ function getCurTableSkeleton(skeTables: IDocumentSkeletonTable[]): IDocumentSkel
 function getAvailableHeight(curPage: IDocumentSkeletonPage, cache: ICreateTableCache, hasRepeatHeader: boolean) {
     const { marginTop, marginBottom } = curPage;
     const pageHeight = cache.slicePageHeight ?? curPage.pageHeight;
-    let pageContentHeight = pageHeight - marginTop - marginBottom;
+    let pageContentHeight = cache.sliceRoom ?? pageHeight - marginTop - marginBottom;
 
     if (hasRepeatHeader) {
         pageContentHeight -= cache.repeatRowsHeight;
@@ -970,6 +977,79 @@ function getNestedCellPageHeights(
     return heights;
 }
 
+const bodyPageRooms = new WeakMap<ILayoutContext, Map<string, number>>();
+
+/**
+ * The room of the body of the page `offset` pages after the one a table of the body started on: the height of the page
+ * less its margins, as its header and footer push them (a section with a first page of its own, or with even and odd
+ * pages). The page is laid out as the section lays it out (createSkeletonPage), without being kept.
+ */
+function getBodyPageRoom(ctx: ILayoutContext, curPage: IDocumentSkeletonPage, sectionBreakConfig: ISectionBreakConfig, offset: number): number {
+    if (ctx.skeletonResourceReference == null) {
+        // A table laid out on its own, out of a document, has the room of the page it is on.
+        return curPage.pageHeight - curPage.marginTop - curPage.marginBottom;
+    }
+    let rooms = bodyPageRooms.get(ctx);
+    if (rooms == null) {
+        rooms = new Map();
+        bodyPageRooms.set(ctx, rooms);
+    }
+    const pageNumber = (curPage.pageNumber ?? 1) + offset;
+    const key = `${sectionBreakConfig.sectionId ?? ''}|${pageNumber}`;
+    let room = rooms.get(key);
+    if (room == null) {
+        // A page laid out only to read its room is not a page of the document: it does not record its stories.
+        const creations = ctx.storyPageCreations;
+        ctx.storyPageCreations = undefined;
+        try {
+            const page = createSkeletonPage(ctx, sectionBreakConfig, ctx.skeletonResourceReference, pageNumber);
+            room = page.pageHeight - page.marginTop - page.marginBottom;
+        } finally {
+            ctx.storyPageCreations = creations;
+        }
+        rooms.set(key, room);
+    }
+    return room;
+}
+
+/** How many pages after its first the parts of a row of a table of the body take their heights for (getBodyCellPageHeights). */
+const BODY_CELL_PAGES = 256;
+
+/**
+ * The heights of the pages of the cells of a row of a table of the body, in a Word document whose pages after the
+ * current one are not as high as it: the first what is left for the row, the next ones the room of their own page
+ * (getBodyPageRoom; after the first of them the pages alternate, even and odd), less the header rows the table repeats
+ * and the borders a later part adds. A row that went on to lower pages kept the height of the page it started on and
+ * its parts went past the body (the verifier's probes v15-b2-prima-bassa and v15-b2-pari-dispari, B2M of the fifteenth
+ * check); on higher pages they held less than Word puts there. Undefined where the pages are as high as this one.
+ */
+function getBodyCellPageHeights(
+    ctx: ILayoutContext,
+    curPage: IDocumentSkeletonPage,
+    cache: ICreateTableCache,
+    sectionBreakConfig: ISectionBreakConfig,
+    firstCellPageHeight: number,
+    nextBorderHeight: number,
+    hasRepeatHeader: boolean
+): number[] | undefined {
+    if (curPage.type === DocumentSkeletonPageType.CELL) {
+        return undefined;
+    }
+    const offset = cache.slicePageOffset ?? 0;
+    const repeat = hasRepeatHeader ? cache.repeatRowsHeight : 0;
+    const current = getAvailableHeight(curPage, cache, hasRepeatHeader);
+    const rooms = [getBodyPageRoom(ctx, curPage, sectionBreakConfig, offset + 1), getBodyPageRoom(ctx, curPage, sectionBreakConfig, offset + 2)]
+        .map((room) => room - repeat);
+    if (rooms.every((room) => Math.abs(room - current) < 1e-6)) {
+        return undefined;
+    }
+    const heights = [firstCellPageHeight];
+    for (let page = 1; page <= BODY_CELL_PAGES; page++) {
+        heights.push(rooms[(page - 1) % 2] - nextBorderHeight);
+    }
+    return heights;
+}
+
 interface ITableRowPageHeights {
     /** The row does not fit in what is left of the page and starts the next one. */
     opensNewPage: boolean;
@@ -987,6 +1067,7 @@ interface ITableRowPageHeights {
 }
 
 function getTableRowPageHeights(
+    ctx: ILayoutContext,
     curPage: IDocumentSkeletonPage,
     skeTables: IDocumentSkeletonTable[],
     table: ITable,
@@ -1017,8 +1098,10 @@ function getTableRowPageHeights(
     const firstCellPageHeight = canRowSplit
         ? (needOpenNewTable ? availableHeight : cache.remainHeight - firstBorderHeight)
         : getWholeRowAvailableHeight(curPage, cache, sectionBreakConfig, true) - newRowBorderHeight;
+    const hasRepeatHeader = !isRepeatRow && row >= cache.repeatRows.length;
     const nestedCellPageHeights = traditional
-        ? getNestedCellPageHeights(curPage, cache, sectionBreakConfig, firstCellPageHeight, nextBorderHeight, !isRepeatRow && row >= cache.repeatRows.length)
+        ? getNestedCellPageHeights(curPage, cache, sectionBreakConfig, firstCellPageHeight, nextBorderHeight, hasRepeatHeader) ??
+        getBodyCellPageHeights(ctx, curPage, cache, sectionBreakConfig, firstCellPageHeight, nextBorderHeight, hasRepeatHeader)
         : undefined;
     return { opensNewPage: canRowSplit && needOpenNewTable, firstBorderHeight, nextBorderHeight, minimumHeight, firstCellPageHeight, pageContentHeight, availableHeight, canRowSplit, suppressContinuationTopSpacing, nestedCellPageHeights };
 }
@@ -1185,7 +1268,7 @@ function dealWithTableRow(
     const rowSource = table.tableRows[row];
     const traditional = isTraditionalDocumentCompatibility(documentCompatibilityPolicy);
     const { opensNewPage, firstBorderHeight, nextBorderHeight, minimumHeight, firstCellPageHeight, pageContentHeight, availableHeight, canRowSplit, suppressContinuationTopSpacing, nestedCellPageHeights } =
-        getTableRowPageHeights(curPage, skeTables, table, row, cache, traditional, sectionBreakConfig, isRepeatRow);
+        getTableRowPageHeights(ctx, curPage, skeTables, table, row, cache, traditional, sectionBreakConfig, isRepeatRow);
     const precomputedRowFits = !isRepeatRow && cellPageHeights == null && canReusePrecomputedTableRow(curPage, cache, rowSource, sectionBreakConfig, precomputedRow, firstBorderHeight, minimumHeight);
     const rowSkeletons: IDocumentSkeletonRow[] = precomputedRowFits ? [precomputedRow] : [];
     let curTableSkeleton = getCurTableSkeleton(skeTables);
@@ -1336,6 +1419,12 @@ function dealWithTableRow(
             // row that a note shortens on one page took that height on the page after it too).
             cache.slicePageOffset = (cache.slicePageOffset ?? 0) + 1;
             cache.slicePageHeight = getContinuationPageHeight(curPage, sectionBreakConfig, cache.slicePageOffset);
+            if (traditional && curPage.type !== DocumentSkeletonPageType.CELL) {
+                // A slice of a table of the body has the room of its own page, which a header or a footer of its own
+                // can make lower or higher than the page the table started on (B2M).
+                const room = getBodyPageRoom(ctx, curPage, sectionBreakConfig, cache.slicePageOffset);
+                cache.sliceRoom = Math.abs(room - (curPage.pageHeight - curPage.marginTop - curPage.marginBottom)) < 1e-6 ? undefined : room;
+            }
             cache.notes?.nextPage();
             if ((cache.notes || hasTrailingParagraphSpace) && skeTables.length === 1 && curTableSkeleton.rows.length === 0) {
                 cache.fromCurrentPage = false;
