@@ -22,6 +22,7 @@ import type { IFontCreateConfig } from '../../../../../basics/interfaces';
 import { GlyphType } from '../../../../../basics/i-document-skeleton-cached';
 import { getFontStyleString } from '../../../../../basics/tools';
 import { getDocumentCompatibilityPolicy } from '../../../document-compatibility';
+import { getPreloadedDocumentImage } from '../../../extensions/document-image-preload';
 import { FontCache } from '../../shaping-engine/font-cache';
 import {
     adjustAdjacentPunctuationSpacing,
@@ -812,6 +813,58 @@ describe('Glyph utils test cases', () => {
             expect(square.bBox.ba).toBe(12);
             expect(bullet(30, DocumentFlavor.TRADITIONAL).picture?.width).toBeCloseTo(16 * 4 / 3);
             expect(bullet(15, DocumentFlavor.MODERN).picture).toBeUndefined();
+        });
+
+        it('starts loading the picture of a picture bullet when the layout finds it, for the painter to draw it', () => {
+            // The painter of a PDF drew pages 349 and 350 of the Mosaico before the picture had loaded, and the bullet
+            // stayed empty: the layout starts the loading, and the painter takes the picture once it is there.
+            const sources: string[] = [];
+            vi.stubGlobal('Image', class {
+                complete = true;
+                naturalWidth = 15;
+                set src(value: string) {
+                    sources.push(value);
+                }
+            });
+            onTestFinished(() => vi.unstubAllGlobals());
+            vi.spyOn(FontCache, 'getTextSize').mockReturnValue({
+                width: 6,
+                ba: 14,
+                bd: 3,
+                aba: 14,
+                abd: 3,
+                sp: 0,
+                sbr: 0,
+                sbo: 0,
+                spr: 0,
+                spo: 0,
+            });
+            onTestFinished(() => vi.restoreAllMocks());
+            const source = 'data:image/gif;base64,R0lGODlhAgACAAAAACw=';
+            expect(getPreloadedDocumentImage(source)).toBeNull();
+            createSkeletonBulletGlyph({
+                content: 'I',
+                raw: 'I',
+                ts: { fs: 10 },
+                width: 4,
+                bBox: { width: 4, ba: 12, bd: 3, aba: 12, abd: 3, sp: 0, sbr: 0, sbo: 0, spr: 0, spo: 0 },
+                xOffset: 0,
+                left: 0,
+                glyphType: GlyphType.LETTER,
+                streamType: DataStreamTreeTokenType.LETTER,
+                isJustifiable: false,
+                adjustability: { stretchability: [0, 0], shrinkability: [0, 0] },
+                count: 1,
+            } as IDocumentSkeletonGlyph, {
+                listId: 'preload-list',
+                symbol: '\u2022',
+                ts: { fs: 10 },
+                startIndexItem: 1,
+                imageSource: source,
+                imageSize: { width: 15, height: 15 },
+            }, 10, getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL));
+            expect(sources).toEqual([source]);
+            expect(getPreloadedDocumentImage(source)).not.toBeNull();
         });
 
         it('draws the box of a bullet that is not a check list as a glyph of its font', () => {

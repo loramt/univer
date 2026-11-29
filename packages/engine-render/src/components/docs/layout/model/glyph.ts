@@ -45,6 +45,7 @@ import {
     getSmallCapsFontStyle,
     isTraditionalDocumentCompatibility,
 } from '../../document-compatibility';
+import { preloadDocumentImage } from '../../extensions/document-image-preload';
 import { FontCache } from '../shaping-engine/font-cache';
 import { validationGrid } from '../tools';
 
@@ -694,6 +695,9 @@ export function createSkeletonBulletGlyph(
             return { source: imageSource, width: height * imageSize.width / imageSize.height, height };
         })()
         : undefined;
+    if (picture != null) {
+        preloadDocumentImage(picture.source);
+    }
     const boundingBox = picture != null
         ? { ...measuredBoundingBox, width: picture.width, ba: picture.height, bd: 0, aba: picture.height, abd: 0, lineLeading: 0 }
         : checkboxSize == null

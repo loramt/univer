@@ -32,6 +32,7 @@ import { getDocCustomGlyphRenderer, getDocCustomGlyphStrokeRenderer } from '../c
 import { docExtension } from '../doc-extension';
 import { getTextHorizontalScale } from '../layout/model/glyph';
 import { getColorStyleForCanvas } from '../layout/style/color';
+import { getPreloadedDocumentImage } from './document-image-preload';
 
 const UNIQUE_KEY = 'DefaultDocsFontAndBaseLineExtension';
 
@@ -350,6 +351,11 @@ export class FontAndBaseLine extends docExtension {
     }
 
     private _getTextFillImage(source: string): HTMLImageElement | null {
+        // a picture the layout started loading (a picture bullet) is drawn as soon as it is there
+        const loaded = getPreloadedDocumentImage(source);
+        if (loaded) {
+            return loaded;
+        }
         const onTextFillImageLoaded = (this.parent as { onTextFillImageLoaded?: () => void } | null)
             ?.onTextFillImageLoaded;
         const cached = this._textFillImageCache.get(source);
