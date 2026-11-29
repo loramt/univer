@@ -18,7 +18,7 @@ import type { Nullable } from '@univerjs/core';
 import { BooleanNumber } from '@univerjs/core';
 import type { ILineBreakRule } from './rule';
 import { Break, BreakPointType } from './break';
-import { AI, AL, B2, BA, BK, CB, CJ, CR, H2, H3, HL, HY, ID, JL, JT, JV, LF, NL, NS, OP, QU, RI, SA, SG, SP, SY, WJ, XX, ZWJ } from './classes';
+import { AI, AL, B2, BA, BK, CB, CJ, CR, H2, H3, HL, HY, ID, JL, JT, JV, LF, NL, NS, OP, QU, RI, SA, SG, SP, SY, WJ, XX, ZW, ZWJ } from './classes';
 import { CI_BRK, CP_BRK, DI_BRK, IN_BRK, pairTable, PR_BRK } from './pairs';
 import { Rule } from './rule';
 import data from './trie-data';
@@ -261,28 +261,50 @@ function noteReferenceClass(charClass: number, codePoint: Nullable<number>): num
     return charClass === CB && codePoint === 0xFFFC ? AL : charClass;
 }
 
+const SOLIDUS = 0x2F;
+
 export class WordLineBreaker extends LineBreaker {
-    /** The character before the last one read: before a slash, whether the slash joins two words. */
+    /** The character before the last one read. */
     protected _codePointBeforeLast: Nullable<number> = null;
+    /** The character before the slashes the last one read follows: whether they join two words. */
+    protected _codePointBeforeSlashes: Nullable<number> = null;
 
     /**
-     * @param keepsSlashedWords Word documents: no break after a slash between a letter or a digit and a letter. Word
-     * keeps "6/A" and "titolarità/rappresentanza" whole: in 176 of its PDFs of the bench no line ends at one of 1681
-     * slashes between words, while Unicode allows the break there. The slashes of a scheme ("https://") keep their
-     * break, which marks the start of a link (the link enhancer, which breaks links at their hyphens).
+     * @param content The text to break.
+     * @param _wordBreaks Word documents, which break lines as Word does where Unicode does not:
+     * - every space gives a break, also before a slash, a closing bracket or a punctuation mark and after an opening
+     *   bracket, which Unicode keeps with the word before or after across spaces (LB13, LB14, LB16, LB17). Word breaks
+     *   "personale / consulenza" before the slash when "personale /" does not fit (the verifier's probe v9-barra, B9
+     *   of the ninth check), and "999999 ...... ,,,,,, ;;;;;; :::::: (((((( ))))))" at every space (the probe
+     *   larghezze); no line of the 176 PDFs of Word of the bench ends where Unicode would break across a space and
+     *   Word does not;
+     * - no break after a slash, or slashes, between a letter or a digit and a letter: Word keeps "6/A",
+     *   "titolarità/rappresentanza" and "input//output" whole. In 176 of its PDFs of the bench no line ends at a slash
+     *   followed by anything but a space or the end of the paragraph, while Unicode allows the break there. The
+     *   slashes of a scheme ("https://") keep their break, which marks the start of a link (the link enhancer, which
+     *   breaks links at their hyphens).
      */
-    constructor(content: string, private readonly _keepsSlashedWords = false) {
+    constructor(content: string, private readonly _wordBreaks = false) {
         super(content);
     }
 
     protected override _nextCharClass() {
         this._codePointBeforeLast = this._lastCodePoint;
-        return noteReferenceClass(super._nextCharClass(), this._codePoint);
+        const charClass = noteReferenceClass(super._nextCharClass(), this._codePoint);
+        this._trackSlashes();
+        return charClass;
+    }
+
+    /** Records the character before the slashes that the character just read begins. */
+    protected _trackSlashes() {
+        if (this._codePoint === SOLIDUS && this._lastCodePoint !== SOLIDUS) {
+            this._codePointBeforeSlashes = this._lastCodePoint;
+        }
     }
 
     protected override _pairBreak(curClass: number, nextClass: number): number {
-        if (this._keepsSlashedWords && curClass === SY && (nextClass === AL || nextClass === HL) &&
-            this._codePointBeforeLast != null && /[\p{L}\p{N}]/u.test(String.fromCodePoint(this._codePointBeforeLast))) {
+        if (this._wordBreaks && curClass === SY && (nextClass === AL || nextClass === HL) && this._lastCodePoint === SOLIDUS &&
+            this._codePointBeforeSlashes != null && /[\p{L}\p{N}]/u.test(String.fromCodePoint(this._codePointBeforeSlashes))) {
             return IN_BRK;
         }
         const pair = pairTable[curClass][nextClass];
@@ -295,6 +317,11 @@ export class WordLineBreaker extends LineBreaker {
         if (curClass === QU && nextClass === OP) {
             return IN_BRK;
         }
+        // Word breaks at every space: what Unicode forbids across spaces becomes a break at the space. A zero width space
+        // and a word joiner keep their own rules, which are about the character and not about the space before it.
+        if (this._wordBreaks && pair === PR_BRK && nextClass !== ZW && nextClass !== WJ) {
+            return IN_BRK;
+        }
         return pair;
     }
 }
@@ -305,9 +332,9 @@ export class DocumentLineBreaker extends WordLineBreaker {
         private readonly _wordWrap: BooleanNumber,
         private readonly _languageAt?: (offset: number) => string | undefined,
         private readonly _inferKorean = true,
-        keepsSlashedWords = false
+        wordBreaks = false
     ) {
-        super(content, keepsSlashedWords);
+        super(content, wordBreaks);
     }
 
     protected override _nextCharClass() {
@@ -317,6 +344,7 @@ export class DocumentLineBreaker extends WordLineBreaker {
         this._codePointBeforeLast = this._lastCodePoint;
         this._lastCodePoint = this._codePoint;
         this._codePoint = nextCodePoint;
+        this._trackSlashes();
 
         if (this._wordWrap === BooleanNumber.FALSE) {
             if ((rawClass === H2 || rawClass === H3 || rawClass === JL || rawClass === JV || rawClass === JT)

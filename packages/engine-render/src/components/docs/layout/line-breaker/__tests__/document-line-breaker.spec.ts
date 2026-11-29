@@ -43,8 +43,27 @@ describe('document word wrapping', () => {
         // Word never ends a line at a slash between letters: "6/A" and "titolarità/rappresentanza" move whole.
         expect(segments(word, 'allegato 6/A e titolarità/rappresentanza')).toEqual(['allegato ', '6/A ', 'e ', 'titolarità/rappresentanza']);
         expect(segments(word, 'teleriscaldamento/ teleraffrescamento')).toEqual(['teleriscaldamento/ ', 'teleraffrescamento']);
+        // Nor at slashes between letters ("input//output", the verifier's probe v9-barra), while the slashes of a
+        // scheme keep the break that marks the start of a link.
+        expect(segments(word, 'input//output e a/b/c/d')).toEqual(['input//output ', 'e ', 'a/b/c/d']);
+        expect(segments(word, 'https://example.com')).toEqual(['https://', 'example.com']);
         const modern: IDocumentData = { id: 'doc', documentStyle: { documentFlavor: DocumentFlavor.MODERN } };
         expect(segments(modern, 'titolarità/rappresentanza')).toEqual(['titolarità/', 'rappresentanza']);
+        expect(segments(modern, 'input//output')).toEqual(['input//', 'output']);
+    });
+
+    it('breaks at every space in Word documents', () => {
+        const word: IDocumentData = { id: 'doc', documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL } };
+        // Word breaks before a slash, a closing bracket or a punctuation mark that follows a space, and after an
+        // opening bracket and a space, where Unicode keeps them with the word before or after: "personale / consulenza"
+        // (the verifier's probe v9-barra) and the probe larghezze.
+        expect(segments(word, 'personale / consulenza')).toEqual(['personale ', '/ ', 'consulenza']);
+        expect(segments(word, '999 ... ,,, ;;; ::: ((( )))')).toEqual(['999 ', '... ', ',,, ', ';;; ', '::: ', '((( ', ')))']);
+        // Without a space the punctuation stays with its word.
+        expect(segments(word, 'parola, (altra) e/o fine.')).toEqual(['parola, ', '(altra) ', 'e/o ', 'fine.']);
+        const modern: IDocumentData = { id: 'doc', documentStyle: { documentFlavor: DocumentFlavor.MODERN } };
+        expect(segments(modern, 'personale / consulenza')).toEqual(['personale / ', 'consulenza']);
+        expect(segments(modern, '999 ... ((( )))')).toEqual(['999 ... ', '((( )))']);
     });
 
     it('breaks after a dash but not before one that follows a word, as Word does', () => {
