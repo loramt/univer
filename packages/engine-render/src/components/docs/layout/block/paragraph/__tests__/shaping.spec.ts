@@ -547,6 +547,21 @@ describe('shaping', () => {
         }
     });
 
+    // Documents that are not Word keep the rules of Unicode: the punctuation stays with the word before the space.
+    it.each(['....', ',...'])('keeps spaced trailing punctuation with its preceding token in a document that is not Word (%s)', (punctuation) => {
+        const content = `Before word ${punctuation} after`;
+        const { dataModel, viewModel, ctx, paragraphNode, sectionBreakConfig } = createParagraphLayoutTestBed(content, {
+            documentStyle: { documentFlavor: DocumentFlavor.MODERN },
+        });
+        try {
+            const result = shaping(ctx, paragraphNode.content!, viewModel, paragraphNode, sectionBreakConfig);
+            expect(result.map((item) => item.text)).toContain(`word ${punctuation} `);
+        } finally {
+            viewModel.dispose();
+            dataModel.dispose();
+        }
+    });
+
     // Word breaks at every space, also before periods and commas after one: in the probe larghezze of the bench its lines
     // start with "......" and ",,,,,," after "999999 ". Only the ellipsis character stays with the word before it.
     it.each(['....', ',...'])('breaks before spaced periods in a Word document as at any space (%s)', (punctuation) => {
