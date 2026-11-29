@@ -25,6 +25,7 @@ import {
     TableAlignmentType,
     TableRowHeightRule,
     TableSizeType,
+    TableTextWrapType,
     VerticalAlignmentType,
 } from '@univerjs/core';
 import type {
@@ -635,7 +636,7 @@ export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): 
     const rowNode = state.tableNode.children[state.rowIndex];
     if (rowNode == null) {
         _finishTableSkeletonsBuild(state);
-        return true;
+        return state.complete;
     }
 
     const cellNode = rowNode.children[state.columnIndex];
@@ -748,9 +749,20 @@ function _finishTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): void
     updateTableSkeletonsPosition(state.createCache, state.curPage, state.skeTables, state.table, state.sectionBreakConfig);
     state.skeTables.forEach((table, index) => applyTableOuterBorderSpacing(table, state.sectionBreakConfig, index > 0, index < state.skeTables.length - 1));
     // The first slice starts on this page when it fits in what is left of it, compared as a row is (endsPastRoom).
+    const fromCurrentPage = state.createCache.fromCurrentPage !== false && !endsPastRoom(state.skeTables[0].height, state.availableHeight);
+    if (fromCurrentPage && leavesHeadingRowsAlone(state.table, state.skeTables, state.curPage, state.availableHeight, state.sectionBreakConfig)) {
+        // The table starts on the next page with its heading rows: it is laid out again from its first row, as when no
+        // row of it fits on this page, and keeps the height it was asked for (the key of its precomputed slices).
+        const restart = startTableSkeletonsBuild(state.ctx, state.curPage, state.viewModel, state.tableNode, state.sectionBreakConfig, 0);
+        if (restart != null) {
+            restart.createCache.fromCurrentPage = false;
+            Object.assign(state, { ...restart, availableHeight: state.availableHeight });
+            return;
+        }
+    }
     state.result = {
         skeTables: state.skeTables,
-        fromCurrentPage: state.createCache.fromCurrentPage !== false && !endsPastRoom(state.skeTables[0].height, state.availableHeight),
+        fromCurrentPage,
     };
     state.complete = true;
 }
@@ -805,55 +817,96 @@ export function createTableSkeletons(
     const repeatRows = getLeadingRepeatHeaderRows(table, rowNodes, curPage, sectionBreakConfig);
     const precomputedTable = precomputedTableSkeletons.get(ctx)?.get(tableNode);
     precomputedTableSkeletons.get(ctx)?.delete(tableNode);
-    const curTableSkeleton = getNullTableSkeleton(startIndex, endIndex, table);
 
-    const createCache: ICreateTableCache = {
-        rowTop: 0,
-        tableWidth: Math.max(0, (precomputedTable?.width ?? 0) - getTableHorizontalBorderInset(table)),
-        remainHeight: availableHeight,
-        repeatRows,
-        repeatRowsHeight: 0,
-        notes: ctx.footnoteLayout?.createTablePagination(curPage, sectionBreakConfig, availableHeight),
+    // The slices of the table for the room left on this page: none at all lays the table out from the next page.
+    const slice = (room: number) => {
+        const slices = [getNullTableSkeleton(startIndex, endIndex, table)];
+        const createCache: ICreateTableCache = {
+            rowTop: 0,
+            tableWidth: Math.max(0, (precomputedTable?.width ?? 0) - getTableHorizontalBorderInset(table)),
+            remainHeight: room,
+            repeatRows,
+            repeatRowsHeight: 0,
+            notes: ctx.footnoteLayout?.createTablePagination(curPage, sectionBreakConfig, room),
+        };
+
+        for (const rowNode of rowNodes) {
+            const row = rowNodes.indexOf(rowNode);
+
+            let cellPageHeights: number[] | undefined;
+            let measures = 0;
+            do {
+                cellPageHeights = dealWithTableRow(
+                    ctx,
+                    curPage,
+                    slices,
+                    viewModel,
+                    sectionBreakConfig,
+                    rowNode,
+                    row,
+                    table,
+                    createCache,
+                    false,
+                    precomputedTable?.rows[row],
+                    undefined,
+                    cellPageHeights,
+                    isLastRowNoteMeasure(++measures, row)
+                );
+            } while (cellPageHeights);
+        }
+
+        updateTableSkeletonsPosition(createCache, curPage, slices, table, sectionBreakConfig);
+        slices.forEach((table, index) => applyTableOuterBorderSpacing(table, sectionBreakConfig, index > 0, index < slices.length - 1));
+        return { slices, createCache };
     };
 
-    skeTables.push(curTableSkeleton);
-
-    for (const rowNode of rowNodes) {
-        const row = rowNodes.indexOf(rowNode);
-
-        let cellPageHeights: number[] | undefined;
-        let measures = 0;
-        do {
-            cellPageHeights = dealWithTableRow(
-                ctx,
-                curPage,
-                skeTables,
-                viewModel,
-                sectionBreakConfig,
-                rowNode,
-                row,
-                table,
-                createCache,
-                false,
-                precomputedTable?.rows[row],
-                undefined,
-                cellPageHeights,
-                isLastRowNoteMeasure(++measures, row)
-            );
-        } while (cellPageHeights);
-    }
-
-    updateTableSkeletonsPosition(createCache, curPage, skeTables, table, sectionBreakConfig);
-    skeTables.forEach((table, index) => applyTableOuterBorderSpacing(table, sectionBreakConfig, index > 0, index < skeTables.length - 1));
-
+    const { slices, createCache } = slice(availableHeight);
     // The first slice starts on this page when it fits in what is left of it, compared as a row is (endsPastRoom):
     // Univer kept on the page a first slice of a Word document up to 12 px past it (currentPageOverflowTolerance).
-    const fromCurrentPage = createCache.fromCurrentPage !== false && !endsPastRoom(skeTables[0].height, availableHeight);
+    const fromCurrentPage = createCache.fromCurrentPage !== false && !endsPastRoom(slices[0].height, availableHeight);
+    if (fromCurrentPage && leavesHeadingRowsAlone(table, slices, curPage, availableHeight, sectionBreakConfig)) {
+        return {
+            skeTables: slice(0).slices,
+            fromCurrentPage: false,
+        };
+    }
 
     return {
-        skeTables,
+        skeTables: slices,
         fromCurrentPage,
     };
+}
+
+/**
+ * Whether the first slice of a table of a Word document would hold nothing but the heading rows the table starts with
+ * (w:tblHeader): Word keeps them with the row after them, and starts the table on the next page, its heading rows
+ * with it (the verifier's probe v8-intestazione-58: the heading row of a table inside a cell, with a note, stayed alone
+ * at the foot of page 1, and Word puts it at the top of page 2). So with any number of heading rows, and whatever the
+ * row after them: one that can split keeps them on this page with a line of it, one that cannot only whole. A table
+ * that opens its page stays there, as it would on the next one, and so does a table in a frame of its own (floating),
+ * which no case decides.
+ */
+function leavesHeadingRowsAlone(
+    table: ITable,
+    slices: IDocumentSkeletonTable[],
+    curPage: IDocumentSkeletonPage,
+    availableHeight: number,
+    sectionBreakConfig: ISectionBreakConfig
+): boolean {
+    if (slices.length < 2 || table.textWrap === TableTextWrapType.WRAP ||
+        !isTraditionalDocumentCompatibility(sectionBreakConfig.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy())) {
+        return false;
+    }
+    let headings = 0;
+    while (table.tableRows[headings]?.repeatHeaderRow === BooleanNumber.TRUE) {
+        headings++;
+    }
+    const rows = slices[0].rows;
+    if (headings === 0 || rows.length === 0 || rows.some((row) => row.isRepeatRow || row.index >= headings)) {
+        return false;
+    }
+    // A table that opens its page (or its cell's page) has the whole room of it.
+    return availableHeight < curPage.pageHeight - curPage.marginTop - curPage.marginBottom - 1;
 }
 
 function updateTableSkeletonsPosition(

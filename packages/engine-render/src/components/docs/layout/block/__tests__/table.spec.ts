@@ -395,6 +395,8 @@ describe('docs table layout', () => {
         curPage.pageWidth = 100;
         tableSource.align = align;
         tableSource.size = { type: TableSizeType.SPECIFIED, width: { v: 120 } };
+        // An ordinary first row, alone on the first slice: a heading row would take a Word table to the next page.
+        tableSource.tableRows[0].repeatHeaderRow = BooleanNumber.FALSE;
         if (flavor != null) {
             sectionBreakConfig.documentCompatibilityPolicy = getDocumentCompatibilityPolicy(flavor);
         }
@@ -491,6 +493,46 @@ describe('docs table layout', () => {
         }
         expect(state).toMatchObject({ rowIndex: 2, complete: true });
         expect(state?.tableSkeleton.rows).toHaveLength(2);
+    });
+
+    it.each([false, true])('starts a Word table on the next page when only its heading row fits (incremental: %s)', (incremental) => {
+        // The verifier's probe v8-intestazione-58: Word keeps the heading rows with the row after them. The heading
+        // row fits in 35 px, the row after it cannot split and does not.
+        const slice = (flavor: DocumentFlavor, availableHeight: number) => {
+            const { ctx, curPage, viewModel, tableNode, sectionBreakConfig } = createContextAndTable();
+            useDocumentFlavor(sectionBreakConfig, flavor);
+            if (!incremental) {
+                return createTableSkeletons(ctx, curPage, viewModel, tableNode, sectionBreakConfig, availableHeight);
+            }
+            const state = startTableSkeletonsBuild(ctx, curPage, viewModel, tableNode, sectionBreakConfig, availableHeight)!;
+            while (!stepTableSkeletonsBuild(state)) {
+                // Complete the resumable pagination path.
+            }
+            // the height it was asked for stays the key of the precomputed slices
+            expect(state.availableHeight).toBe(availableHeight);
+            return state.result!;
+        };
+        const rows = (result: { skeTables: { rows: { index: number }[] }[] }) => result.skeTables.map((table) => table.rows.map((row) => row.index));
+
+        const word = slice(DocumentFlavor.TRADITIONAL, 35);
+        expect(word.fromCurrentPage).toBe(false);
+        expect(rows(word)).toEqual([[0, 1]]);
+        // other documents keep the heading row alone on this page
+        const modern = slice(DocumentFlavor.MODERN, 35);
+        expect(modern.fromCurrentPage).toBe(true);
+        expect(rows(modern)[0]).toEqual([0]);
+    });
+
+    it('keeps on its page a Word table that opens it when only its heading row fits', () => {
+        // A heading row of 250 px leaves 10 of the page's 260, and the row after it cannot split: on the next page the
+        // heading row would be alone again.
+        const { ctx, curPage, viewModel, tableNode, sectionBreakConfig, tableSource } = createContextAndTable();
+        useDocumentFlavor(sectionBreakConfig, DocumentFlavor.TRADITIONAL);
+        tableSource.tableRows[0].trHeight = { hRule: TableRowHeightRule.AT_LEAST, val: { v: 250 } };
+        const result = createTableSkeletons(ctx, curPage, viewModel, tableNode, sectionBreakConfig, 260);
+        expect(result.fromCurrentPage).toBe(true);
+        expect(result.skeTables.length).toBeGreaterThan(1);
+        expect(result.skeTables[0].rows.map((row) => row.index)).toEqual([0]);
     });
 
     it('reuses incrementally precomputed rows when a table is split', () => {

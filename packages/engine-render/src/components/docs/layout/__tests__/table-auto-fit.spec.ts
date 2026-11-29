@@ -30,6 +30,7 @@ import {
     TableTextWrapType,
 } from '@univerjs/core';
 import { describe, expect, it, vi } from 'vitest';
+import type { IDocumentSkeletonTable } from '../../../../basics/i-document-skeleton-cached';
 import type { IWordAutoFit } from '../table-auto-fit';
 import { createParagraphLayoutTestBed } from '../block/paragraph/__tests__/create-paragraph-layout-test-bed';
 import { resolveTableLayoutColumns } from '../block/table';
@@ -193,6 +194,18 @@ describe('autofit tables of Word', () => {
      * cell, with `rows` rows of a line: the slices of the nested table on each page of the cell.
      */
     function continuedNestedSlices(rows: number, headerRow = false) {
+        return layoutContinuedNested(rows, headerRow, 1, (pages) => pages.flat());
+    }
+
+    /**
+     * The same, after `linesBefore` lines of 16 px in the cell, on pages with 260 px of room: the indices of the rows of
+     * the nested table on each page.
+     */
+    function nestedRowsByPage(rows: number, headerRow: boolean, linesBefore: number) {
+        return layoutContinuedNested(rows, headerRow, linesBefore, (pages) => pages.map((slices) => slices.flatMap((slice) => slice.rows.map((row) => row.index))));
+    }
+
+    function layoutContinuedNested<T>(rows: number, headerRow: boolean, linesBefore: number, read: (pages: IDocumentSkeletonTable[][]) => T): T {
         const previousContext = Reflect.get(FontCache, '_context');
         Reflect.set(FontCache, '_context', null);
         FontCache.invalidateMetrics(() => true);
@@ -206,7 +219,8 @@ describe('autofit tables of Word', () => {
         const T = DataStreamTreeTokenType;
         const cell = (content: string) => `${T.TABLE_CELL_START}${content}${T.PARAGRAPH}${T.SECTION_BREAK}${T.TABLE_CELL_END}`;
         const inner = `${T.TABLE_START}${Array.from({ length: rows }, (_, r) => `${T.TABLE_ROW_START}${cell(`a${r}`)}${cell(`b${r}`)}${T.TABLE_ROW_END}`).join('')}${T.TABLE_END}`;
-        const outer = `${T.TABLE_START}${T.TABLE_ROW_START}${cell('esterna')}${cell(`Titolo${T.PARAGRAPH}${inner}`)}${T.TABLE_ROW_END}${T.TABLE_END}`;
+        const before = Array.from({ length: linesBefore }, (_, line) => `${line === 0 ? 'Titolo' : `riga${line}`}${T.PARAGRAPH}`).join('');
+        const outer = `${T.TABLE_START}${T.TABLE_ROW_START}${cell('esterna')}${cell(`${before}${inner}`)}${T.TABLE_ROW_END}${T.TABLE_END}`;
         const dataStream = `${outer}${T.PARAGRAPH}${T.SECTION_BREAK}`;
         const zero = { start: { v: 0 }, end: { v: 0 }, top: { v: 0 }, bottom: { v: 0 } };
         const table = (tableId: string, grid: number[], count: number) => ({
@@ -238,9 +252,9 @@ describe('autofit tables of Word', () => {
         const skeleton = DocumentSkeleton.create(bed.viewModel, bed.sectionBreakConfig.localeService);
         try {
             skeleton.calculate();
-            return skeleton.getSkeletonData()!.pages.flatMap((page) => [...page.skeTables.values()]
+            return read(skeleton.getSkeletonData()!.pages.map((page) => [...page.skeTables.values()]
                 .filter((slice) => slice.tableId.startsWith('outer'))
-                .flatMap((slice) => slice.rows.flatMap((row) => [...row.cells[1].skeTables.values()])));
+                .flatMap((slice) => slice.rows.flatMap((row) => [...row.cells[1].skeTables.values()]))));
         } finally {
             skeleton.dispose();
             bed.viewModel.dispose();
@@ -262,6 +276,17 @@ describe('autofit tables of Word', () => {
             expect(slice.rows.some((row) => row.isRepeatRow)).toBe(false);
             expect(slice.rows[0].index).toBeGreaterThan(0);
         }
+    });
+
+    it('starts a table on the next page with its heading rows when not a row after them fits, as Word', () => {
+        // The verifier's probe v8-intestazione-58: the heading row of a table inside a cell, at the foot of page 1 with
+        // no room for the row after it, is at the top of page 2 in Word, the table's first row there.
+        // 15 lines of 16 px leave 20 px of the page's 260: room for the heading row, not for the row after it
+        expect(nestedRowsByPage(4, true, 15)).toEqual([[], [0, 1, 2, 3]]);
+        // with a line less, the row after the heading row fits with it
+        expect(nestedRowsByPage(4, true, 14)[0]).toEqual([0, 1]);
+        // a first row that is not a heading row stays alone at the foot of the page
+        expect(nestedRowsByPage(4, false, 15)).toEqual([[0], [1, 2, 3]]);
     });
 
     it('marks the part of a nested table that goes on to a later page of its cell, which Word draws whole there', () => {
