@@ -206,11 +206,7 @@ export function applyFontMetricCompatibility(
  * of the word-fidelity bench, step 08-apici), as Word 365 sizes them (the verifier's probes v7-apici and v7-apici2:
  * Arial, Calibri, Cambria, Courier New, Garamond, Georgia, Segoe UI, Tahoma, Times New Roman, Verdana, Book Antiqua,
  * Calibri Light, Candara, Century Gothic, Constantia and Trebuchet MS), and Times, Franklin Gothic Book and Open Sans.
- * Century Schoolbook and Gill Sans MT come with Office, which installs them in a folder of its own that the inventory
- * of Windows did not read: their values are those of the OS/2 tables of the faces Word embeds in its PDFs (the
- * verifier's probes v9-apici-mezzi and v9-apici-grandi, where Word sizes their scripts as this rule says at every
- * size from 6.5 to 72 pt; G1b of the ninth check). Of the 91 families Word embedded in the 314 Word PDFs of the
- * bench, no other one has scripts of 1331/2048 outside this list.
+ * Documents that are not Word but take the scripts of Word (the modern policy) size them with this list too.
  */
 const WORD_SCRIPT_1331_FAMILIES = new Set([
     'arial',
@@ -227,7 +223,6 @@ const WORD_SCRIPT_1331_FAMILIES = new Set([
     'candara light',
     'century',
     'century gothic',
-    'century schoolbook',
     'comic sans ms',
     'consolas',
     'constantia',
@@ -242,7 +237,6 @@ const WORD_SCRIPT_1331_FAMILIES = new Set([
     'gadugi',
     'garamond',
     'georgia',
-    'gill sans mt',
     'kristen itc',
     'leelawadee',
     'leelawadee ui',
@@ -300,7 +294,20 @@ const WORD_SCRIPT_1331_FAMILIES = new Set([
 ]);
 
 /**
- * The faces of WORD_SCRIPT_1331_FAMILIES whose OS/2 ySuperscriptYOffset is below a quarter of the em, in units of
+ * The families of Office whose scripts Word documents size at 1331/2048, as WORD_SCRIPT_1331_FAMILIES. Office installs
+ * them in a folder of its own that the inventory of Windows did not read: their values are those of the OS/2 tables of
+ * the faces Word embeds in its PDFs (the verifier's probes v9-apici-mezzi and v9-apici-grandi, where Word sizes their
+ * scripts as this rule says at every size from 6.5 to 72 pt; G1b of the ninth check). Of the 91 families Word embedded
+ * in the 314 Word PDFs of the bench, no other one has scripts of 1331/2048 outside the two lists. Only Word documents
+ * take them: documents of the modern policy keep three fifths for these faces, as before (MS of the thirteenth check).
+ */
+const WORD_OFFICE_SCRIPT_1331_FAMILIES = new Set([
+    'century schoolbook',
+    'gill sans mt',
+]);
+
+/**
+ * The faces of WORD_SCRIPT_1331_FAMILIES and WORD_OFFICE_SCRIPT_1331_FAMILIES whose OS/2 ySuperscriptYOffset is below a quarter of the em, in units of
  * 2048 (step 08-apici of the bench). Word keeps the OS/2 script size of a face only while that offset, rounded to half
  * points, is at least a quarter of the font size, floored to half points; below, it sizes the scripts at three fifths
  * (WORD_LEGACY_SCRIPT_RATIO). The probe apici-corpi of the bench (Word 365, every half point from 6 to 30 pt): Garamond
@@ -355,7 +362,8 @@ export function getDocumentFontStyle(
         const family = (textStyle.ff || DEFAULT_STYLES.ff).split(',')[0].trim().replace(/^['"]|['"]$/g, '');
         if (/^(?:SimSun|宋体|DengXian|等线|PMingLiU)$/i.test(family)) {
             wordScriptSizeRatio = 0.5;
-        } else if (WORD_SCRIPT_1331_FAMILIES.has(family.toLowerCase())) {
+        } else if (WORD_SCRIPT_1331_FAMILIES.has(family.toLowerCase()) ||
+            (policy?.mode === 'traditional' && WORD_OFFICE_SCRIPT_1331_FAMILIES.has(family.toLowerCase()))) {
             wordScriptSizeRatio = getWord1331ScriptRatio(family.toLowerCase(), textStyle.fs ?? DEFAULT_STYLES.fs);
         } else if (/^Aptos(?: Display| Narrow)?$/i.test(family)) {
             wordScriptSizeRatio = 1229 / 2048;
