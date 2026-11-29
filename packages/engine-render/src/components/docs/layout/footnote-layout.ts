@@ -548,7 +548,11 @@ export class DocumentFootnoteLayout {
                     const offset = onCurrentPage ? top + table.height : 0;
                     const border = index === 0 ? borders[0] : borders[1];
                     const contentHeight = measurePage.pageHeight - measurePage.marginTop - measurePage.marginBottom;
-                    const available = heights[index] ?? contentHeight - offset;
+                    // The room of the part is what is left of the body less the borders the part adds, as the table
+                    // gives it: the limit of its notes leaves them out too. With them, a part on a page before the
+                    // page of a note was laid out again in a room as high as the body, and held a line more than its
+                    // part has room for (the Mosaico of Golden Group, page 112).
+                    const available = heights[index] ?? contentHeight - offset - border;
                     const lines = row.cells
                         // A fragment that ends before a line also keeps the bottom margin of the line's cell.
                         .flatMap((cell) => collectCellReferenceLines(cell).map((line) => ({
