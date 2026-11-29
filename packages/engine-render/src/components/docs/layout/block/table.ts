@@ -636,7 +636,7 @@ export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): 
     const rowSource = state.table.tableRows[state.rowIndex];
     const cellConfig = rowSource.tableCells[state.columnIndex];
     const traditional = isTraditionalDocumentCompatibility(state.sectionBreakConfig.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy());
-    const { firstBorderHeight, minimumHeight, firstCellPageHeight, pageContentHeight } = getTableRowPageHeights(
+    const { firstBorderHeight, minimumHeight, firstCellPageHeight, pageContentHeight, nestedCellPageHeights } = getTableRowPageHeights(
         state.curPage,
         state.skeTables,
         state.table,
@@ -660,7 +660,7 @@ export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): 
             state.columnIndex,
             firstCellPageHeight,
             pageContentHeight,
-            state.cellPageHeights
+            state.cellPageHeights ?? nestedCellPageHeights
         );
         if (!stepSkeletonCellPagesBuild(state.pendingCellBuild)) {
             return false;
@@ -676,7 +676,7 @@ export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): 
                 state.columnIndex,
                 firstCellPageHeight,
                 pageContentHeight,
-                state.cellPageHeights
+                state.cellPageHeights ?? nestedCellPageHeights
             )
             : state.pendingCellBuild.pages;
         state.pendingCellBuild = null;
@@ -937,6 +937,39 @@ function getWholeRowAvailableHeight(
     return Math.max(current, getAvailableHeight(curPage, { ...cache, slicePageHeight }, hasRepeatHeader));
 }
 
+/**
+ * The heights of the pages of the cells of a row of a table inside a cell, in a Word document: the first one that
+ * left for the row, the next ones those of the cell's following pages that the row holding the cell measured for
+ * them (sectionBreakConfig.cellPageHeights: the body left by the notes of each page), not the full height of a page.
+ * Only the table of the body measures its rows against their notes page by page: a table inside it filled every page
+ * of its cells to the full height, and the notes of its rows went to the page after their references (the verifier's
+ * probe v8-doppia-60, B2 of the seventh and eighth checks). Undefined where the cell has no such heights.
+ */
+function getNestedCellPageHeights(
+    curPage: IDocumentSkeletonPage,
+    cache: ICreateTableCache,
+    sectionBreakConfig: ISectionBreakConfig,
+    firstCellPageHeight: number,
+    nextBorderHeight: number,
+    hasRepeatHeader: boolean
+): number[] | undefined {
+    const enclosing = sectionBreakConfig.cellPageHeights;
+    if (curPage.type !== DocumentSkeletonPageType.CELL || !enclosing?.length) {
+        return undefined;
+    }
+    const offset = cache.slicePageOffset ?? 0;
+    const following = enclosing.length - ((curPage.pageNumber ?? 1) + offset);
+    if (following <= 0) {
+        return undefined;
+    }
+    const heights = [firstCellPageHeight];
+    for (let page = 1; page <= following; page++) {
+        const slicePageHeight = getContinuationPageHeight(curPage, sectionBreakConfig, offset + page);
+        heights.push(getAvailableHeight(curPage, { ...cache, slicePageHeight }, hasRepeatHeader) - nextBorderHeight);
+    }
+    return heights;
+}
+
 interface ITableRowPageHeights {
     /** The row does not fit in what is left of the page and starts the next one. */
     opensNewPage: boolean;
@@ -949,6 +982,8 @@ interface ITableRowPageHeights {
     availableHeight: number;
     canRowSplit: boolean;
     suppressContinuationTopSpacing: boolean;
+    /** The heights of the pages of the row's cells inside a cell (getNestedCellPageHeights). */
+    nestedCellPageHeights?: number[];
 }
 
 function getTableRowPageHeights(
@@ -982,7 +1017,10 @@ function getTableRowPageHeights(
     const firstCellPageHeight = canRowSplit
         ? (needOpenNewTable ? availableHeight : cache.remainHeight - firstBorderHeight)
         : getWholeRowAvailableHeight(curPage, cache, sectionBreakConfig, true) - newRowBorderHeight;
-    return { opensNewPage: canRowSplit && needOpenNewTable, firstBorderHeight, nextBorderHeight, minimumHeight, firstCellPageHeight, pageContentHeight, availableHeight, canRowSplit, suppressContinuationTopSpacing };
+    const nestedCellPageHeights = traditional
+        ? getNestedCellPageHeights(curPage, cache, sectionBreakConfig, firstCellPageHeight, nextBorderHeight, !isRepeatRow && row >= cache.repeatRows.length)
+        : undefined;
+    return { opensNewPage: canRowSplit && needOpenNewTable, firstBorderHeight, nextBorderHeight, minimumHeight, firstCellPageHeight, pageContentHeight, availableHeight, canRowSplit, suppressContinuationTopSpacing, nestedCellPageHeights };
 }
 
 function canReusePrecomputedTableRow(
@@ -1137,7 +1175,7 @@ function dealWithTableRow(
     const { children: cellNodes, startIndex, endIndex } = rowNode;
     const rowSource = table.tableRows[row];
     const traditional = isTraditionalDocumentCompatibility(documentCompatibilityPolicy);
-    const { opensNewPage, firstBorderHeight, nextBorderHeight, minimumHeight, firstCellPageHeight, pageContentHeight, availableHeight, canRowSplit, suppressContinuationTopSpacing } =
+    const { opensNewPage, firstBorderHeight, nextBorderHeight, minimumHeight, firstCellPageHeight, pageContentHeight, availableHeight, canRowSplit, suppressContinuationTopSpacing, nestedCellPageHeights } =
         getTableRowPageHeights(curPage, skeTables, table, row, cache, traditional, sectionBreakConfig, isRepeatRow);
     const precomputedRowFits = !isRepeatRow && cellPageHeights == null && canReusePrecomputedTableRow(curPage, cache, rowSource, sectionBreakConfig, precomputedRow, firstBorderHeight, minimumHeight);
     const rowSkeletons: IDocumentSkeletonRow[] = precomputedRowFits ? [precomputedRow] : [];
@@ -1177,7 +1215,7 @@ function dealWithTableRow(
                 col,
                 firstCellPageHeight,
                 pageContentHeight,
-                cellPageHeights
+                cellPageHeights ?? nestedCellPageHeights
             );
         lastCellPageIndexes.set(col, cellPageSkeletons.length - 1);
         while (rowSkeletons.length < cellPageSkeletons.length) {

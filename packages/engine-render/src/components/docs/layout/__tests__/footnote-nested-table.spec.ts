@@ -179,6 +179,37 @@ describe('the parts of a row with a nested table and notes', () => {
     );
 });
 
+describe('the notes of the rows of a table inside a table inside a cell', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    // The verifier's probes v8-doppia (B2 of the seventh and eighth checks): only the table of the body measures its
+    // rows against their notes page by page; the table in the middle gave the pages of its cell after the first the
+    // full height, its nested rows filled them, and the notes went to the page after their references, alone. The rows
+    // inside take the heights of the pages of the cell that holds them.
+    it.each([300, 400, 500].flatMap((pageHeight) => [10, 20, 30].map((filler) => [pageHeight, filler])))(
+        'on pages %i high, after %i lines, every note starts on the page of its reference',
+        (pageHeight, filler) => {
+            const bed = nestedTableWithNotes(filler, pageHeight, 1, 0, undefined, 20, true);
+            const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+            try {
+                skeleton.calculate();
+                const pages = skeleton.getSkeletonData()!.pages;
+                const starts = new Map<string, number>();
+                pages.forEach((page, index) => (page.notes ?? []).forEach((fragment) => {
+                    if (!starts.has(fragment.noteId)) {
+                        starts.set(fragment.noteId, index);
+                    }
+                }));
+                const late = pages.flatMap((page, index) => [...referencesOn(page)].filter((id) => starts.get(id) !== index).map((id) => `${id}: reference on page ${index + 1}, note from page ${(starts.get(id) ?? -1) + 1}`));
+                expect(late).toEqual([]);
+            } finally {
+                bed.viewModel.dispose();
+                bed.dataModel.dispose();
+            }
+        }
+    );
+});
+
 describe('a row that opens its page with a nested table and notes', () => {
     afterEach(() => vi.restoreAllMocks());
 
