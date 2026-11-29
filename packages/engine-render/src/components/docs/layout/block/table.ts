@@ -642,12 +642,13 @@ export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): 
         state.table,
         state.rowIndex,
         state.createCache,
-        traditional
+        traditional,
+        state.sectionBreakConfig
     );
     const precomputedRow = precomputedTableSkeletons.get(state.ctx)?.get(state.tableNode)?.rows[state.rowIndex];
     // Pagination uses the same current-generation measurements as the synchronous
     // path. Only cells in rows that actually need splitting must be laid out again.
-    const reusePrecomputedRow = state.cellPageHeights == null && canReusePrecomputedTableRow(state.curPage, state.createCache, rowSource, precomputedRow, firstBorderHeight, minimumHeight);
+    const reusePrecomputedRow = state.cellPageHeights == null && canReusePrecomputedTableRow(state.curPage, state.createCache, rowSource, state.sectionBreakConfig, precomputedRow, firstBorderHeight, minimumHeight);
     if (!reusePrecomputedRow && cellNode != null && !isCoveredTableCell(cellConfig)) {
         state.pendingCellBuild ??= startSkeletonCellPagesBuild(
             state.ctx,
@@ -914,6 +915,28 @@ function getAvailableHeight(curPage: IDocumentSkeletonPage, cache: ICreateTableC
     return pageContentHeight;
 }
 
+/**
+ * The height of the page a row that cannot split goes on whole: the current one or, when it does not fit what is left
+ * of it, the next. A table inside a cell starts on the cell's page, which can be much shorter than the pages after it
+ * (the rest of a page at its foot): a row that cannot split, measured against it, took one line of each page and left
+ * the rest of five pages empty (the verifier's probe v8-doppia-60, B2 of the seventh and eighth checks). Documents that
+ * are not Word keep the height of the current page.
+ */
+function getWholeRowAvailableHeight(
+    curPage: IDocumentSkeletonPage,
+    cache: ICreateTableCache,
+    sectionBreakConfig: ISectionBreakConfig,
+    hasRepeatHeader: boolean
+): number {
+    const current = getAvailableHeight(curPage, cache, hasRepeatHeader);
+    if (curPage.type !== DocumentSkeletonPageType.CELL ||
+        !isTraditionalDocumentCompatibility(sectionBreakConfig.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy())) {
+        return current;
+    }
+    const slicePageHeight = getContinuationPageHeight(curPage, sectionBreakConfig, (cache.slicePageOffset ?? 0) + 1);
+    return Math.max(current, getAvailableHeight(curPage, { ...cache, slicePageHeight }, hasRepeatHeader));
+}
+
 interface ITableRowPageHeights {
     /** The row does not fit in what is left of the page and starts the next one. */
     opensNewPage: boolean;
@@ -935,6 +958,7 @@ function getTableRowPageHeights(
     row: number,
     cache: ICreateTableCache,
     traditional: boolean,
+    sectionBreakConfig: ISectionBreakConfig,
     isRepeatRow = false
 ): ITableRowPageHeights {
     const rowSource = table.tableRows[row];
@@ -955,7 +979,9 @@ function getTableRowPageHeights(
     // An oversized minimum must not prevent a row from splitting across pages.
     const needOpenNewTable = cache.remainHeight <= firstBorderHeight || cache.rowOpensNextPage === row ||
         (minimumHeight <= availableHeight && minimumHeight + firstBorderHeight > cache.remainHeight);
-    const firstCellPageHeight = canRowSplit && !needOpenNewTable ? cache.remainHeight - firstBorderHeight : availableHeight;
+    const firstCellPageHeight = canRowSplit
+        ? (needOpenNewTable ? availableHeight : cache.remainHeight - firstBorderHeight)
+        : getWholeRowAvailableHeight(curPage, cache, sectionBreakConfig, true) - newRowBorderHeight;
     return { opensNewPage: canRowSplit && needOpenNewTable, firstBorderHeight, nextBorderHeight, minimumHeight, firstCellPageHeight, pageContentHeight, availableHeight, canRowSplit, suppressContinuationTopSpacing };
 }
 
@@ -963,14 +989,16 @@ function canReusePrecomputedTableRow(
     curPage: IDocumentSkeletonPage,
     cache: ICreateTableCache,
     rowSource: ITableRow,
+    sectionBreakConfig: ISectionBreakConfig,
     precomputedRow?: IDocumentSkeletonRow,
     borderHeight = 0,
     minimumHeight = 0
 ): precomputedRow is IDocumentSkeletonRow {
     const canRowSplit = rowSource.cantSplit !== BooleanNumber.TRUE && rowSource.trHeight.hRule !== TableRowHeightRule.EXACT;
+    const pageHeight = canRowSplit ? getAvailableHeight(curPage, cache, false) : getWholeRowAvailableHeight(curPage, cache, sectionBreakConfig, false);
     return precomputedRow != null &&
         precomputedRow.parent?.hasPageBreak !== true &&
-        precomputedRow.height + borderHeight <= getAvailableHeight(curPage, cache, false) &&
+        precomputedRow.height + borderHeight <= pageHeight &&
         (cache.remainHeight <= 0 || !canRowSplit || precomputedRow.height + borderHeight <= cache.remainHeight ||
             Math.max(minimumHeight, getRowFirstLineHeight(precomputedRow)) + borderHeight > cache.remainHeight);
 }
@@ -1110,8 +1138,8 @@ function dealWithTableRow(
     const rowSource = table.tableRows[row];
     const traditional = isTraditionalDocumentCompatibility(documentCompatibilityPolicy);
     const { opensNewPage, firstBorderHeight, nextBorderHeight, minimumHeight, firstCellPageHeight, pageContentHeight, availableHeight, canRowSplit, suppressContinuationTopSpacing } =
-        getTableRowPageHeights(curPage, skeTables, table, row, cache, traditional, isRepeatRow);
-    const precomputedRowFits = !isRepeatRow && cellPageHeights == null && canReusePrecomputedTableRow(curPage, cache, rowSource, precomputedRow, firstBorderHeight, minimumHeight);
+        getTableRowPageHeights(curPage, skeTables, table, row, cache, traditional, sectionBreakConfig, isRepeatRow);
+    const precomputedRowFits = !isRepeatRow && cellPageHeights == null && canReusePrecomputedTableRow(curPage, cache, rowSource, sectionBreakConfig, precomputedRow, firstBorderHeight, minimumHeight);
     const rowSkeletons: IDocumentSkeletonRow[] = precomputedRowFits ? [precomputedRow] : [];
     let curTableSkeleton = getCurTableSkeleton(skeTables);
 
@@ -1192,7 +1220,8 @@ function dealWithTableRow(
     }
 
     reconcileTableRowFragments(rowSkeletons, rowHeights, rowSource, viewModel, lastCellPageIndexes, availableHeight, canRowSplit, traditional, precomputedRow);
-    sizeTableRowFragments(rowSkeletons, rowHeights, table, row, cache, availableHeight, pageContentHeight, traditional);
+    // A row that cannot split keeps the height it was measured for, that of the page it goes on (it may be the next).
+    sizeTableRowFragments(rowSkeletons, rowHeights, table, row, cache, canRowSplit ? availableHeight : firstCellPageHeight, pageContentHeight, traditional);
 
     if (!isRepeatRow && cache.notes && !keepHeights) {
         let nextHeights: number[] | undefined;
