@@ -698,11 +698,17 @@ export function createSkeletonBulletGlyph(
     if (picture != null) {
         preloadDocumentImage(picture.source);
     }
+    // An empty number of a Word list (a level whose text is empty) draws nothing and has no height of its own: its line
+    // is as high as its text (sonda autospaziatura of the bench: the items 11.76 pt apart in Word, as their lines of text
+    // are, and 12.84 pt with a bullet of Symbol).
+    const emptyNumber = content === '' && picture == null && isTraditionalDocumentCompatibility(documentCompatibilityPolicy);
     const boundingBox = picture != null
         ? { ...measuredBoundingBox, width: picture.width, ba: picture.height, bd: 0, aba: picture.height, abd: 0, lineLeading: 0 }
-        : checkboxSize == null
-            ? measuredBoundingBox
-            : _getCheckboxBoundingBox(measuredBoundingBox, checkboxSize);
+        : emptyNumber
+            ? { ...measuredBoundingBox, width: 0, ba: 0, bd: 0, aba: 0, abd: 0 }
+            : checkboxSize == null
+                ? measuredBoundingBox
+                : _getCheckboxBoundingBox(measuredBoundingBox, checkboxSize);
     const contentWidth = boundingBox.width;
     // When text also needs to align to the grid, process it. LINES default reference is the global font size of the doc
 

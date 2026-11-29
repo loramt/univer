@@ -4603,6 +4603,54 @@ describe('layout-ruler', () => {
         }
     });
 
+    it.each([
+        ['with a hanging indent', { indentStart: { v: 48 }, hanging: { v: 24 } }],
+        ['without one', { indentStart: { v: 48 } }],
+    ])('puts the text after an empty Word number at the left indent, %s', (_label, paragraphStyle) => {
+        // Sonda autospaziatura of the bench: the items of a level whose text is empty begin at the left indent, the
+        // tab after the empty number taking them there from the hanging indent, and are as high as their text (11.76
+        // pt apart in Word, 12.84 with a bullet of Symbol). Page 174 of the Mosaico of Golden Group: without a
+        // hanging indent the text stays where it is.
+        const layout = (bullet: boolean) => {
+            const bed = createParagraphLayoutTestBed('Item');
+            try {
+                const { ctx, paragraphNode, sectionBreakConfig, curPage } = bed;
+                sectionBreakConfig.documentCompatibilityPolicy = getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL);
+                sectionBreakConfig.defaultTabStop = 36;
+                const shaped = shaping(ctx, paragraphNode.content!, ctx.viewModel, paragraphNode, sectionBreakConfig);
+                const level = { startNumber: 0, glyphFormat: '', followNumberWith: FollowNumberWithType.TAB, paragraphProperties: {} };
+                const paragraphConfig = {
+                    paragraphIndex: paragraphNode.endIndex,
+                    paragraphStyle,
+                    ...(bullet
+                        ? {
+                            bulletSkeleton: {
+                                listId: 'word-empty-number',
+                                symbol: '',
+                                // a font much larger than the text's: an empty number does not raise its line
+                                ts: { ff: 'Arial', fs: 40 },
+                                startIndexItem: 1,
+                                paragraphProperties: {},
+                                nestingLevel: level,
+                            },
+                        }
+                        : {}),
+                } as IParagraphConfig;
+                const pages = layoutParagraph(ctx, shaped[0].glyphs, [curPage], sectionBreakConfig, paragraphConfig, true);
+                const line = pages[0].sections[0].columns[0].lines[0];
+                const divide = line.divides[0];
+                const text = divide.glyphGroup.find((glyph) => glyph.content === 'I')!;
+                return { textStart: divide.left + divide.paddingLeft + text.left, lineHeight: line.lineHeight };
+            } finally {
+                bed.viewModel.dispose();
+                bed.dataModel.dispose();
+            }
+        };
+        const item = layout(true);
+        expect(item.textStart).toBeCloseTo(48);
+        expect(item.lineHeight).toBeCloseTo(layout(false).lineHeight);
+    });
+
     it.each([0, 40, 100].flatMap((indentEnd) =>
         [false, true].flatMap((field) => [0, 1 / 15].map((roundoff) => ({ indentEnd, field, roundoff })))
     ))('honors a right tab beyond the paragraph right indent ($indentEnd, field: $field, roundoff: $roundoff)', ({ indentEnd, field, roundoff }) => {

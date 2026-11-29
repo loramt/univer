@@ -370,8 +370,17 @@ export function layoutParagraph(
                 ).paddingLeft;
                 let end = origin + (bulletGlyph.xOffset ?? 0) + bulletGlyph.bBox.width;
                 if (followNumberWith === FollowNumberWithType.TAB && charSpaceApply > 0) {
-                    const stop = getParagraphTabStops(ctx, sectionBreakConfig, paragraphConfig)
-                        ?.filter((stop) => !stop.clear && stop.offset > end)
+                    // An empty number (a level whose text is empty) ends where it starts: its tab stops at the left
+                    // indent when that is not before it, which takes the text there with a hanging indent and leaves it
+                    // where it is without one (sonda autospaziatura of the bench; the Mosaico of Golden Group, page 174).
+                    const emptyNumber = bulletGlyph.content === '' && bulletGlyph.picture == null;
+                    const indentStart = getNumberUnitValue(style.indentStart, charSpaceApply);
+                    const stops = [
+                        ...(getParagraphTabStops(ctx, sectionBreakConfig, paragraphConfig) ?? []),
+                        ...(emptyNumber && Number.isFinite(indentStart) ? [{ offset: indentStart, alignment: TabStopAlignment.START }] : []),
+                    ];
+                    const stop = stops
+                        .filter((stop) => !stop.clear && (stop.offset > end || (emptyNumber && stop.offset > end - 1e-6)))
                         .sort((left, right) => left.offset - right.offset)[0];
                     end = stop?.offset ?? (Math.floor(end / charSpaceApply) + 1) * charSpaceApply;
                 } else if (followNumberWith === FollowNumberWithType.SPACE) {
