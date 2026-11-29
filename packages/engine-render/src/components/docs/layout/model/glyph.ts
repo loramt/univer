@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-import type { ITextStyle } from '@univerjs/core';
 import { BooleanNumber, BulletAlignment, DataStreamTreeTokenType, DEFAULT_STYLES, GridType } from '@univerjs/core';
 import type {
     IAdjustability,
@@ -175,8 +174,7 @@ export function baseAdjustability(content: string, width: number, emWidth = widt
  * font (VC of the twelfth check).
  */
 function isEastAsianQuote(glyph: IDocumentSkeletonGlyph, other: IDocumentSkeletonGlyph): boolean {
-    return /^[“”‘’]$/.test(glyph.content) &&
-        (cjk.hasCJKPunctuation(other.content) || isEastAsianFontCharacter(glyph.content, glyph.ts?.fontHint));
+    return /^[“”‘’]$/.test(glyph.content) && (cjk.hasCJKPunctuation(other.content) || glyph.eastAsianFont === true);
 }
 
 export function adjustAdjacentPunctuationSpacing(glyphs: IDocumentSkeletonGlyph[], includeEastAsianQuotes = false): boolean {
@@ -426,9 +424,52 @@ export function measureTextWithCharacterSpacing(
     return { content, width, inkWidth, segments };
 }
 
-export function isEastAsianFontCharacter(content: string, fontHint?: ITextStyle['fontHint']): boolean {
-    return cjk.hasCJK(content) || (fontHint === 'eastAsia'
-        && /^[\u00A1\u00A4\u00A7\u00A8\u00AA\u00AD\u00AF-\u00B4\u00B6-\u00BA\u00BC-\u00BF\u00D7\u00F7\u02B0-\u03CF\u0400-\u04FF\u2000-\u27BF\u2E80-\u2EFF\uE000-\uF8FF\uFB00-\uFB1C]+$/.test(content));
+/** The characters every script shares that a run with w:hint="eastAsia" draws with its East Asian font in Word. */
+const EAST_ASIAN_HINT_CHARACTERS = /^[\u00A1\u00A4\u00A7\u00A8\u00AA\u00AD\u00AF-\u00B4\u00B6-\u00BA\u00BC-\u00BF\u00D7\u00F7\u02B0-\u03CF\u0400-\u04FF\u2000-\u27BF\u2E80-\u2EFF\uE000-\uF8FF\uFB00-\uFB1C]+$/;
+
+/**
+ * The East Asian font a text of a run is drawn with: for CJK text, and in a run with w:hint="eastAsia" for the characters
+ * every script shares, the run's East Asian font, or its theme's. Undefined for any other text, and for the shared
+ * characters where the page has no face of that font for them: the PDF draws them with the run's own font, and so they
+ * are measured and spaced, the same on every system (VC3 of the seventeenth check: without the font, they were measured
+ * with the system's sans-serif that came next in the font list, drawn with the run's Latin font, and overlapped).
+ */
+export function resolveEastAsianFontFamily(
+    content: string,
+    config: Pick<IFontCreateConfig, 'textStyle' | 'eastAsiaFontScheme'>
+): string | undefined {
+    const { textStyle } = config;
+    const hinted = !cjk.hasCJK(content) && textStyle.fontHint === 'eastAsia' && EAST_ASIAN_HINT_CHARACTERS.test(content);
+    if (!hinted && !cjk.hasCJK(content)) {
+        return undefined;
+    }
+    const fallback = config.eastAsiaFontScheme
+        ? resolveTextStyleEastAsiaFont({
+            ...textStyle,
+            eastAsiaFontTheme: textStyle.eastAsiaFontTheme ?? 'minor',
+        }, config.eastAsiaFontScheme, content).eastAsiaFontFamily
+        : undefined;
+    const family = [textStyle.eastAsiaFontFamily?.trim(), fallback !== textStyle.eastAsiaFontFamily ? fallback : undefined]
+        .filter(Boolean)
+        .join(', ');
+    if (!family) {
+        return undefined;
+    }
+    if (hinted) {
+        const first = family.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
+        if (FontCache.hasFontFileGlyphs(first, textStyle.bl === BooleanNumber.TRUE, textStyle.it === BooleanNumber.TRUE, content) === false) {
+            return undefined;
+        }
+    }
+    return family;
+}
+
+/**
+ * Whether a text is East Asian for the spacing of its run: CJK text, and the characters every script shares in a run
+ * with w:hint="eastAsia" where the page draws them with its East Asian font (resolveEastAsianFontFamily).
+ */
+export function isEastAsianFontCharacter(content: string, config: Pick<IFontCreateConfig, 'textStyle' | 'eastAsiaFontScheme'>): boolean {
+    return cjk.hasCJK(content) || resolveEastAsianFontFamily(content, config) != null;
 }
 
 export function _createSkeletonWordOrLetter(
@@ -440,20 +481,11 @@ export function _createSkeletonWordOrLetter(
     const { textStyle, charSpace = 1, gridType = GridType.LINES, snapToGrid = BooleanNumber.FALSE } = config;
     const documentCompatibilityPolicy = config.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy();
     const content = getTextWithCaps(raw, textStyle.caps || textStyle.smallCaps);
-    const eastAsian = isEastAsianFontCharacter(content, textStyle.fontHint);
-    const fallback = eastAsian && config.eastAsiaFontScheme
-        ? resolveTextStyleEastAsiaFont({
-            ...textStyle,
-            eastAsiaFontTheme: textStyle.eastAsiaFontTheme ?? 'minor',
-        }, config.eastAsiaFontScheme, content).eastAsiaFontFamily
-        : undefined;
-    const eastAsiaFontFamily = [textStyle.eastAsiaFontFamily?.trim(), fallback !== textStyle.eastAsiaFontFamily ? fallback : undefined]
-        .filter(Boolean)
-        .join(', ');
+    const eastAsiaFontFamily = resolveEastAsianFontFamily(content, config);
     // A fallback font can paint CJK glyphs while Canvas still reports the Latin font's line metrics.
     // Word uses the East Asian font for ambiguous punctuation/symbols only when the run requests it.
     // Language/charset-dependent Latin extensions are not covered by the font-type hint alone.
-    const baseFontStyle = eastAsiaFontFamily && eastAsian
+    const baseFontStyle = eastAsiaFontFamily
         ? getDocumentFontStyle({ ...textStyle, ff: `${eastAsiaFontFamily}, ${config.fontStyle.fontFamily}` }, undefined, undefined, documentCompatibilityPolicy)
         : config.fontStyle;
 
@@ -652,6 +684,7 @@ export function _createSkeletonWordOrLetter(
             ? { kerningAdjustment: 0 }
             : {}),
         ...(spacing && spacing.segments.length > 1 ? { textSpacing: spacing } : {}),
+        ...(eastAsiaFontFamily ? { eastAsianFont: true } : {}),
     };
 }
 

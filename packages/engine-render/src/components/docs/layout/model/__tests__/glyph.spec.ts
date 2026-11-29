@@ -19,6 +19,7 @@ import { BooleanNumber, DataStreamTreeTokenType, DocumentFlavor, GridType } from
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { IDocumentSkeletonGlyph } from '../../../../../basics/i-document-skeleton-cached';
 import type { IFontCreateConfig } from '../../../../../basics/interfaces';
+import type { IFontGlyphMetrics } from '../../shaping-engine/font-cache';
 import { GlyphType } from '../../../../../basics/i-document-skeleton-cached';
 import { getFontStyleString } from '../../../../../basics/tools';
 import { getDocumentCompatibilityPolicy } from '../../../document-compatibility';
@@ -200,11 +201,13 @@ describe('Glyph utils test cases', () => {
     // "’’’’’’" of Latin text; it compresses quotes as East Asian punctuation when the run draws them with its East
     // Asian font (w:hint="eastAsia") or beside East Asian punctuation.
     it('compresses side by side only the curly quotes of East Asian text', () => {
+        // a quote of a run with the hint is East Asian where the run draws it with its East Asian font (eastAsianFont)
         const glyph = (content: string, fontHint?: 'eastAsia') => ({
             content,
             width: 12,
             xOffset: 0,
             ts: fontHint ? { fontHint } : {},
+            ...(fontHint ? { eastAsianFont: true } : {}),
             adjustability: baseAdjustability(content, 12),
         } as unknown as IDocumentSkeletonGlyph);
         const latin = [glyph('’'), glyph('’')];
@@ -212,6 +215,43 @@ describe('Glyph utils test cases', () => {
         expect(latin.map((item) => item.width)).toEqual([12, 12]);
         expect(adjustAdjacentPunctuationSpacing([glyph('’', 'eastAsia'), glyph('’', 'eastAsia')], true)).toBe(true);
         expect(adjustAdjacentPunctuationSpacing([glyph('”'), glyph('）')], true)).toBe(true);
+        // the quotes of a run with the hint that the run draws with its own font, the East Asian one missing (VC3)
+        const drawnLatin = [glyph('’'), glyph('’')].map((item) => ({ ...item, ts: { fontHint: 'eastAsia' } }) as IDocumentSkeletonGlyph);
+        expect(adjustAdjacentPunctuationSpacing(drawnLatin, true)).toBe(false);
+    });
+
+    it('draws the characters a hint makes East Asian with the run\'s own font where the page has no East Asian face', () => {
+        // VC3 of the seventeenth check: in a run with w:hint="eastAsia" whose East Asian font the page lacks, the quotes
+        // were measured with the system's sans-serif that came next in the font list, and the PDF drew them with the
+        // run's Latin font: they overlapped. Where the page has no face of the East Asian font for them they are the
+        // run's own characters, measured and drawn with its font; where it has one, East Asian.
+        const textStyle: ITextStyle = { ff: 'Courier New', eastAsiaFontFamily: 'SimHei, sans-serif', fontHint: 'eastAsia', fs: 11 };
+        const fontStyle = getFontStyleString(textStyle);
+        const eastAsiaFontStyle = getFontStyleString({ ...textStyle, ff: `SimHei, sans-serif, ${fontStyle.fontFamily}` });
+        const config = { textStyle, fontStyle, charSpace: 0, snapToGrid: BooleanNumber.FALSE };
+        const metrics = { width: 6, fontBoundingBoxAscent: 9, fontBoundingBoxDescent: 2, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 1 };
+        FontCache.setFontMeasureCache(fontStyle.fontString, '“', metrics);
+        FontCache.setFontMeasureCache(eastAsiaFontStyle.fontString, '“', { ...metrics, width: 11 });
+        const face = { unitsPerEm: 1000, advance: () => 600, extent: () => [-200, 800] as const, kerning: () => 0 };
+        const pageFaces = (families: string[]) => FontCache.setFontGlyphMetricsResolver((family) =>
+            families.includes(family) ? face as unknown as IFontGlyphMetrics : undefined);
+        onTestFinished(() => {
+            FontCache.setFontGlyphMetricsResolver(null);
+            FontCache.clearFontMeasureCache(fontStyle.fontString);
+            FontCache.clearFontMeasureCache(eastAsiaFontStyle.fontString);
+        });
+
+        pageFaces(['Courier New']);
+        const latin = createSkeletonLetterGlyph('“', config);
+        expect(latin.fontStyle).toBe(fontStyle);
+        expect(latin.width).toBe(6);
+        expect(latin.eastAsianFont).toBeUndefined();
+
+        pageFaces(['Courier New', 'SimHei']);
+        const eastAsian = createSkeletonLetterGlyph('“', config);
+        expect(eastAsian.fontStyle).toEqual(eastAsiaFontStyle);
+        expect(eastAsian.width).toBe(11);
+        expect(eastAsian.eastAsianFont).toBe(true);
     });
 
     it('counts punctuation compression separately from authored and automatic spacing', () => {

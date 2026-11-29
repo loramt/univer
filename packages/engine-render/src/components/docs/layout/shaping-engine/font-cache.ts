@@ -228,6 +228,25 @@ export class FontCache {
     }
 
     /**
+     * Whether the page draws every character of a text with a face of a family, from the tables of its faces: false when
+     * one has none, undefined where the layout has no tables (a Worker, which measures and draws on its canvas alike).
+     */
+    static hasFontFileGlyphs(family: string, bold: boolean, italic: boolean, content: string): boolean | undefined {
+        const resolver = this._glyphMetricsResolver;
+        if (!resolver || content.length === 0) {
+            return undefined;
+        }
+        for (const character of content) {
+            const codePoint = character.codePointAt(0)!;
+            const face = resolver(family, bold, italic, codePoint);
+            if (!face || face.advance(codePoint) == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * The advance and the vertical extents of a text from the font files, in ems of the size of its font (the
      * size-adjust of each face applied), or undefined when one of its code points has no tables.
      */

@@ -344,6 +344,8 @@ export interface IDocumentSkeletonGlyph {
     bBox: IDocumentSkeletonBoundingBox; // bBox: size of glyph
     /** The picture a bullet draws instead of its character (a picture bullet of Word: `w:numPicBullet`), in px. */
     picture?: { source: string; width: number; height: number };
+    /** The glyph is drawn with the East Asian font of its run (resolveEastAsianFontFamily). */
+    eastAsianFont?: boolean;
     /**
      * The size of the paragraph mark of a line that holds only a manual page break, which the line does not take
      * (linebreaking): Word gives the line the height of a line of that mark (layout-ruler, pageBoundaryHeight).

@@ -309,7 +309,7 @@ function createWhitespaceGlyph(
             const previousIndex = i > 1 && previous >= 0xDC00 && previous <= 0xDFFF ? i - 2 : i - 1;
             balanceSpaceWidth = i === 0 || i + 1 === content.length || /\s/.test(content[i - 1]) || /\s/.test(content[i + 1]) ||
                 [previousIndex, i + 1].some((index) => index >= 0 && index < content.length &&
-                    isEastAsianFontCharacter(String.fromCodePoint(content.codePointAt(index)!), getFontCreateConfig(index, viewModel, paragraphNode, sectionBreakConfig, paragraph).textStyle.fontHint));
+                    isEastAsianFontCharacter(String.fromCodePoint(content.codePointAt(index)!), getFontCreateConfig(index, viewModel, paragraphNode, sectionBreakConfig, paragraph)));
         }
         newGlyph = createSkeletonLetterGlyph(char, balanceSpaceWidth ? { ...config, balanceSpaceWidth } : config);
     }
