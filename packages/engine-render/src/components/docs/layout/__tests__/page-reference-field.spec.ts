@@ -110,6 +110,20 @@ describe('PAGEREF fields of the body', () => {
         expect(toc).toEqual(headings.map(String));
     });
 
+    // The values of the same width in its font take the place of the saved ones in the layout just done; a value of
+    // another width lays the document out again.
+    it('lays the document out again only when a value changes width', () => {
+        const passes = vi.spyOn(DocumentSkeleton.prototype as unknown as { _createSkeleton: () => void }, '_createSkeleton');
+        // the headings are on pages 2, 3 and 4: a saved value of one digit has their width, one of two does not
+        const inPlace = layout(3, 12, '7');
+        expect(passes).toHaveBeenCalledTimes(1);
+        passes.mockClear();
+        const again = layout(3, 12, '77');
+        expect(passes).toHaveBeenCalledTimes(2);
+        expect(inPlace.toc).toEqual(inPlace.headings.map(String));
+        expect(again.toc).toEqual(again.headings.map(String));
+    });
+
     it('keeps the saved value for a switch it does not know and for a bookmark that is not there', () => {
         expect(layout(1, 12, '99', () => 'PAGEREF _Toc1 \\p').toc).toEqual(['99']);
         expect(layout(1, 12, '99', () => 'PAGEREF _Altro').toc).toEqual(['99']);

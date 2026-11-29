@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { ColumnSeparatorType, IDocumentBody, IDocumentData, ISectionColumnProperties, LocaleService, Nullable } from '@univerjs/core';
+import type { ColumnSeparatorType, ICustomRange, IDocumentBody, IDocumentData, ISectionColumnProperties, LocaleService, Nullable } from '@univerjs/core';
 import {
     BaselineOffset,
     BooleanNumber,
@@ -86,7 +86,7 @@ import {
     PageLayoutType,
 } from '../../../basics/i-document-skeleton-cached';
 import { getDocsCustomBlockRenderViewport } from '../custom-block-render-viewport';
-import { getDocumentCompatibilityPolicy } from '../document-compatibility';
+import { getDocumentCompatibilityPolicy, isTraditionalDocumentCompatibility } from '../document-compatibility';
 import { getDocumentReferenceLayoutResolver, hasDocumentReferenceLayout } from '../document-reference-layout';
 import { getDocumentHeaderFooterReferenceResolver, getHeaderFooterReferencePageKey, hasDocumentHeaderFooterReferenceLayout, registerDocumentHeaderFooterReferenceResolver } from '../header-footer-reference';
 import { Liquid } from '../liquid';
@@ -111,7 +111,7 @@ import {
 } from './document-layout-page-patch';
 import { DocumentEndnoteLayout, getEndnoteFlowBottom } from './endnote-layout';
 import { DocumentFootnoteLayout } from './footnote-layout';
-import { getPageReferenceBookmark } from './header-footer-field';
+import { formatFieldNumber, getPageReferenceBookmark } from './header-footer-field';
 import { getHeaderFooterReferenceOffsetMap } from './header-footer-reference-projection';
 import { Hyphen } from './hyphenation/hyphen';
 import { Lang } from './hyphenation/lang';
@@ -5407,6 +5407,91 @@ export class DocumentSkeleton extends Skeleton {
         return pages;
     }
 
+    /**
+     * Shows the pages of the PAGEREF fields of the body in the layout just done, without doing it again, when every
+     * character a field shows changes for one of the same width in its font: no line can change (the 43 pages of the
+     * table of contents of the Mosaico of Golden Group keep their digits, and Queens Park has digits of one width: a
+     * second layout of its 374 pages doubled the time). False when a field changes length or width, or a page has no
+     * text for it: the document is laid out again.
+     */
+    private _applyPageReferencesInPlace(ctx: ILayoutContext, references: Map<string, IPageReference>): boolean {
+        const ranges = (ctx.viewModel.getBody()?.customRanges ?? []).filter((range) =>
+            range.rangeType === CustomRangeType.FIELD && String(range.properties?.fieldType ?? '').toUpperCase() === 'PAGEREF');
+        if (ranges.length === 0) {
+            return true;
+        }
+        const fromFiles = isTraditionalDocumentCompatibility(getDocumentCompatibilityPolicy(ctx.dataModel.documentStyle.documentFlavor));
+        // the glyphs of each field, in the order of the text, with the arrays that hold them
+        const fields = new Map<ICustomRange, Array<{ group: IDocumentSkeletonGlyph[]; position: number }>>();
+        const visit = (page: IDocumentSkeletonPage) => {
+            for (const section of page.sections) {
+                for (const column of section.columns) {
+                    for (const line of column.lines) {
+                        let index = line.st;
+                        for (const divide of line.divides) {
+                            divide.glyphGroup.forEach((glyph, position) => {
+                                const range = glyph.count > 0
+                                    ? ranges.find((candidate) => candidate.startIndex < index && index < candidate.endIndex)
+                                    : undefined;
+                                if (range) {
+                                    const glyphs = fields.get(range) ?? [];
+                                    glyphs.push({ group: divide.glyphGroup, position });
+                                    fields.set(range, glyphs);
+                                }
+                                index += glyph.count;
+                            });
+                        }
+                    }
+                }
+            }
+            for (const table of page.skeTables.values()) {
+                for (const row of table.rows) {
+                    for (const cell of row.cells) {
+                        if (cell) {
+                            visit(cell);
+                        }
+                    }
+                }
+            }
+        };
+        ctx.skeleton.pages.forEach(visit);
+        const updates: Array<{ group: IDocumentSkeletonGlyph[]; position: number; content: string }> = [];
+        for (const range of ranges) {
+            const instruction = String(range.properties?.instruction ?? '');
+            const bookmark = getPageReferenceBookmark(instruction);
+            const page = bookmark == null ? undefined : references.get(bookmark);
+            if (page == null || /\\[pP]\b/.test(instruction)) {
+                continue;
+            }
+            const content = formatFieldNumber(page.pageNumber, page.pageNumberFormat, instruction);
+            const glyphs = fields.get(range) ?? [];
+            const shown = glyphs.map(({ group, position }) => group[position]);
+            if (content == null || shown.length === 0 || shown.map((glyph) => glyph.content).join('') === content) {
+                if (content != null && shown.length === 0) {
+                    return false;
+                }
+                continue;
+            }
+            const characters = Array.from(content);
+            if (characters.length !== shown.length || shown.some((glyph) => glyph.count !== 1 || Array.from(glyph.content).length !== 1)) {
+                return false;
+            }
+            for (let k = 0; k < shown.length; k++) {
+                const glyph = shown[k];
+                const font = glyph.fontStyle?.fontString;
+                const size = glyph.fontStyle?.fontSize ?? 0;
+                if (!font || Math.abs(FontCache.measureTextWidth(characters[k], font, size, fromFiles) - FontCache.measureTextWidth(glyph.content, font, size, fromFiles)) > 1e-9) {
+                    return false;
+                }
+                updates.push({ ...glyphs[k], content: characters[k] });
+            }
+        }
+        for (const { group, position, content } of updates) {
+            group[position] = { ...group[position], content };
+        }
+        return true;
+    }
+
     private _prepareFieldCountRetry(ctx: ILayoutContext): ILayoutContext | null {
         // The PAGEREF fields of the body show the pages of their bookmarks: the layout is done again while they change,
         // and stops when they come back to those of a pass before.
@@ -5422,7 +5507,12 @@ export class DocumentSkeleton extends Skeleton {
         if (referencesCycle) {
             warnLayout(`the pages of the PAGEREF fields did not settle in ${(ctx.fieldReferenceCandidates?.size ?? 0) + 1} layouts: they keep those of the last one`);
         }
-        const referencesStable = !referencesChanged || referencesCycle;
+        let referencesStable = !referencesChanged || referencesCycle;
+        if (!referencesStable && references && this._applyPageReferencesInPlace(ctx, references)) {
+            // the layout just done shows them: it is kept
+            ctx.fieldReferencePages = references;
+            referencesStable = true;
+        }
         if (!ctx.hasPageCountDependentFields && !ctx.headerFooterReferenceResolver && referencesStable) {
             return null;
         }
