@@ -22,6 +22,7 @@ import type {
     IDocumentData,
     IDocumentStyle,
     IDrawings,
+    IListData,
     ILists,
     IParagraph,
     IParagraphBorder,
@@ -1110,10 +1111,18 @@ function _applyAutomaticParagraphSpacing(
 
     // Word's HTML automatic paragraph spacing is independent of the text's font size. Between two items of the
     // same list, as between two <li> of a web page, Word leaves it out on both sides; fixed spacing stays
-    // (measured in Word 365: corpus/mosaico/autospaziatura).
+    // (measured in Word 365: corpus/mosaico/autospaziatura). The lists of one Word definition (w:abstractNum) are one
+    // list here, also where one of them restarts its numbering: no spacing between M7 of numId 4 and M8 of numId 2,
+    // both of abstractNum 1, in the verifier's probe vi-autospazio; lists of two definitions keep it (C1 and C2 of
+    // autospaziatura2).
     const automaticSpacing = { v: ptToPixel(14) };
     const listId = paragraph?.bullet?.listId;
-    const sameList = (neighbour: IParagraph | undefined) => listId != null && neighbour?.bullet?.listId === listId;
+    const lists = viewModel?.getDataModel?.()?.lists;
+    const definitionOf = (bullet: IBullet | undefined) =>
+        bullet == null ? undefined : (lists?.[bullet.listType] as (IListData & { definitionId?: string }) | undefined)?.definitionId;
+    const definition = definitionOf(paragraph?.bullet);
+    const sameList = (neighbour: IParagraph | undefined) => listId != null && neighbour?.bullet != null &&
+        (neighbour.bullet.listId === listId || (definition != null && definitionOf(neighbour.bullet) === definition));
     if (paragraphStyle.beforeAutoSpacing === BooleanNumber.TRUE) {
         const previous = paragraphNode && viewModel ? viewModel.getParagraph(paragraphNode.startIndex - 1) : undefined;
         paragraphStyle.spaceAbove = sameList(previous) ? { v: 0 } : automaticSpacing;

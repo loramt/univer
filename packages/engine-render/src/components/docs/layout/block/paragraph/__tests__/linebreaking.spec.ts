@@ -2364,6 +2364,43 @@ describe('linebreaking', () => {
         }
     });
 
+    it('leaves automatic spacing out between items of two lists of one Word definition, as Word does', () => {
+        // The verifier's probe vi-autospazio: M7 of numId 4 and M8 of numId 2, which restarts the numbering of the same
+        // abstractNum 1, have no spacing between them in Word; a list of another definition keeps it.
+        const auto = { lineSpacing: 1, beforeAutoSpacing: BooleanNumber.TRUE, afterAutoSpacing: BooleanNumber.TRUE };
+        const item = (listType: string, listId: string) => ({ listType, listId, nestingLevel: 0 });
+        const level = { glyphFormat: '%1.', startNumber: 0, paragraphProperties: {} };
+        const bed = createSectionLayoutTestBed(['A', 'B', 'C', 'D'], {
+            body: {
+                paragraphs: [1, 3, 5, 7].map((startIndex, index) => ({
+                    startIndex,
+                    paragraphStyle: auto,
+                    bullet: [item('docx-4', 'docx-abs-1'), item('docx-2', 'docx-num-2'), item('docx-3', 'docx-abs-2'), item('docx-3', 'docx-abs-2')][index],
+                })),
+            },
+            lists: {
+                'docx-4': { listType: 'docx-4', nestingLevel: [level], definitionId: 'docx-abs-1' },
+                'docx-2': { listType: 'docx-2', nestingLevel: [level], definitionId: 'docx-abs-1' },
+                'docx-3': { listType: 'docx-3', nestingLevel: [level], definitionId: 'docx-abs-2' },
+            },
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL },
+        });
+        try {
+            for (const [index, node] of bed.sectionNode.children.entries()) {
+                lineBreaking(bed.ctx, bed.viewModel, shaping(bed.ctx, node.content!, bed.viewModel, node, bed.sectionBreakConfig), bed.curPage, node, bed.sectionBreakConfig, null, false, bed.sectionNode.children[index + 1]);
+            }
+            const lines = bed.curPage.sections[0].columns[0].lines;
+            const tops = lines.map((line) => line.top + line.marginTop);
+            const gaps = tops.slice(1).map((top, index) => top - tops[index] - lines[index].lineHeight + lines[index].marginTop);
+            const auto14 = 14 * 4 / 3;
+            // same definition, another definition, the same list
+            expect(gaps.map((gap) => Math.round(gap) || 0)).toEqual([0, Math.round(auto14), 0]);
+        } finally {
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+
     it('starts a new border box where the indents change, as Word does', () => {
         // Word 365, the Mosaico: a body paragraph and a list item below it with the same border take its distance
         // twice, because Word groups bordered paragraphs only when their left and right indents are the same.
