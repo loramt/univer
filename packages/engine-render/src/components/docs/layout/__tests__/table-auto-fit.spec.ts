@@ -188,6 +188,80 @@ describe('autofit tables of Word', () => {
         return nestedTableOf(texts).tableSource.tableColumns.map((column) => Math.round(column.size.width.v * 100) / 100);
     }
 
+    /**
+     * A fixed table of 150 + 400 px nested in the second cell of a fixed table of 200 + 300 px, after a paragraph of the
+     * cell, with `rows` rows of a line: the slices of the nested table on each page of the cell.
+     */
+    function continuedNestedSlices(rows: number) {
+        const previousContext = Reflect.get(FontCache, '_context');
+        Reflect.set(FontCache, '_context', null);
+        FontCache.invalidateMetrics(() => true);
+        const context = {
+            font: '',
+            measureText(this: CanvasRenderingContext2D, value: string) {
+                return { width: value.length * 4, fontBoundingBoxAscent: 8, fontBoundingBoxDescent: 2, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 };
+            },
+        } as unknown as CanvasRenderingContext2D;
+        const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
+        const T = DataStreamTreeTokenType;
+        const cell = (content: string) => `${T.TABLE_CELL_START}${content}${T.PARAGRAPH}${T.SECTION_BREAK}${T.TABLE_CELL_END}`;
+        const inner = `${T.TABLE_START}${Array.from({ length: rows }, (_, r) => `${T.TABLE_ROW_START}${cell(`a${r}`)}${cell(`b${r}`)}${T.TABLE_ROW_END}`).join('')}${T.TABLE_END}`;
+        const outer = `${T.TABLE_START}${T.TABLE_ROW_START}${cell('esterna')}${cell(`Titolo${T.PARAGRAPH}${inner}`)}${T.TABLE_ROW_END}${T.TABLE_END}`;
+        const dataStream = `${outer}${T.PARAGRAPH}${T.SECTION_BREAK}`;
+        const zero = { start: { v: 0 }, end: { v: 0 }, top: { v: 0 }, bottom: { v: 0 } };
+        const table = (tableId: string, grid: number[], count: number) => ({
+            tableId,
+            align: TableAlignmentType.START,
+            indent: { v: 0 },
+            textWrap: TableTextWrapType.NONE,
+            position: { positionH: { relativeFrom: ObjectRelativeFromH.PAGE }, positionV: { relativeFrom: ObjectRelativeFromV.PAGE } },
+            dist: { distT: 0, distB: 0, distL: 0, distR: 0 },
+            size: { type: TableSizeType.SPECIFIED, width: { v: grid.reduce((sum, width) => sum + width, 0) } },
+            layout: TableLayoutType.FIXED,
+            cellMargin: zero,
+            tableColumns: grid.map((width) => ({ size: { type: TableSizeType.SPECIFIED, width: { v: width } } })),
+            tableRows: Array.from({ length: count }, () => ({
+                trHeight: { hRule: TableRowHeightRule.AUTO, val: { v: 0 } },
+                tableCells: grid.map(() => ({ margin: zero })),
+            })),
+        } as ITable);
+        const bed = createParagraphLayoutTestBed(outer, {
+            body: {
+                paragraphs: Array.from(dataStream).flatMap((token, startIndex) => token === T.PARAGRAPH ? [{ startIndex, paragraphId: `p-${startIndex}`, paragraphStyle: { lineSpacing: 16, spacingRule: SpacingRule.EXACT, snapToGrid: BooleanNumber.FALSE } }] : []),
+                sectionBreaks: Array.from(dataStream).flatMap((token, startIndex) => token === T.SECTION_BREAK ? [{ startIndex, sectionId: `s-${startIndex}` }] : []),
+                tables: [{ tableId: 'outer', startIndex: 0, endIndex: outer.length }, { tableId: 'inner', startIndex: outer.indexOf(inner), endIndex: outer.indexOf(inner) + inner.length }],
+            },
+            tableSource: { outer: table('outer', [200, 300], 1), inner: table('inner', [150, 400], rows) },
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, textStyle: { ff: 'Arial', fs: 11 }, pageSize: { width: 600, height: 300 }, marginLeft: 0, marginRight: 0, marginTop: 20, marginBottom: 20 },
+        });
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.sectionBreakConfig.localeService);
+        try {
+            skeleton.calculate();
+            return skeleton.getSkeletonData()!.pages.flatMap((page) => [...page.skeTables.values()]
+                .filter((slice) => slice.tableId.startsWith('outer'))
+                .flatMap((slice) => slice.rows.flatMap((row) => [...row.cells[1].skeTables.values()])));
+        } finally {
+            skeleton.dispose();
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+            canvas.mockRestore();
+            Reflect.set(FontCache, '_context', previousContext);
+            FontCache.invalidateMetrics(() => true);
+            clearFontCreateConfigCache();
+        }
+    }
+
+    it('marks the part of a nested table that goes on to a later page of its cell, which Word draws whole there', () => {
+        // The Mosaico of Golden Group, pages 333 and 334: a table wider than its cell, under a title in the cell, is
+        // clipped at the cell's edges on its first page and drawn whole on the next one, which it opens.
+        const slices = continuedNestedSlices(30);
+        expect(slices.length).toBeGreaterThan(1);
+        expect(slices[0].opensCell).toBeUndefined();
+        expect(slices.slice(1).every((slice) => slice.opensCell === true)).toBe(true);
+        // a nested table that ends on the page where it begins has a single part, clipped
+        expect(continuedNestedSlices(3).map((slice) => slice.opensCell)).toEqual([undefined]);
+    });
+
     it('marks a nested table that opens its cell, which Word draws past the cell\'s edges', () => {
         // The verifier's probes v7-annidate-larghe: Word clips a nested table wider than its cell only when a paragraph,
         // even an empty one, comes before it in the cell (18 cases out of 18); the cell's first block it draws whole.

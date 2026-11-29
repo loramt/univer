@@ -1051,10 +1051,11 @@ export function createSkeletonCellPages(
 
 /**
  * Marks the table that is the first block of a cell (its paragraph holds it before any text, and no paragraph comes
- * before that one), on every page of the cell: Word draws it whole, past the cell's edges when it is wider (the
- * verifier's probes v7-annidate-larghe: 19 cases out of 19), and clips at the cell's edges a table with a paragraph
- * before it, even an empty one (18 out of 18). A row of exact height clips all of its cells' content, the table that
- * opens a cell too, across and down (probe v8-larghe-esatta), so its tables are not marked.
+ * before that one), on every page of the cell, and the part of a table that goes on to a later page of the cell:
+ * Word draws them whole, past the cell's edges when they are wider (the verifier's probes v7-annidate-larghe: 19 cases
+ * out of 19), and clips at the cell's edges a table with a paragraph before it on its page, even an empty one (18 out
+ * of 18). A row of exact height clips all of its cells' content, the table that opens a cell too, across and down
+ * (probe v8-larghe-esatta), so its tables are not marked.
  */
 function markCellOpeningTable(
     viewModel: DocumentViewModel,
@@ -1064,6 +1065,21 @@ function markCellOpeningTable(
 ): void {
     if (row?.trHeight?.hRule === TableRowHeightRule.EXACT) {
         return;
+    }
+    // A table that goes on to a later page of the cell opens the cell's part there, before which nothing of the cell
+    // comes: Word draws it whole on that page, past the cell's edges, although a paragraph came before it on its first
+    // page (the Mosaico of Golden Group, page 334: the summary table that begins on page 333 under its title, wider than
+    // its cell, Word clips there and draws whole on the next page).
+    for (let index = 1; index < pages.length; index++) {
+        const before = new Set([...pages[index - 1].skeTables.keys()].map((id) => id.split('#-#')[0]));
+        const page = pages[index];
+        const lineTops = page.sections.flatMap((section) => section.columns.flatMap((column) =>
+            column.lines.filter((line) => line.lineHeight > 0).map((line) => section.top + line.top)));
+        for (const [id, slice] of page.skeTables) {
+            if (before.has(id.split('#-#')[0]) && !lineTops.some((top) => top < slice.top - 0.01)) {
+                slice.opensCell = true;
+            }
+        }
     }
     const tableNode = sectionNode?.children?.[0]?.children?.[0];
     if (tableNode?.nodeType !== DataStreamTreeNodeType.TABLE) {
