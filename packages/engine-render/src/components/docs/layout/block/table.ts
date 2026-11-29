@@ -739,14 +739,10 @@ export function cachePrecomputedSlicedTableSkeletons(
 function _finishTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): void {
     updateTableSkeletonsPosition(state.createCache, state.curPage, state.skeTables, state.table, state.sectionBreakConfig);
     state.skeTables.forEach((table, index) => applyTableOuterBorderSpacing(table, state.sectionBreakConfig, index > 0, index < state.skeTables.length - 1));
-    const policy =
-        state.sectionBreakConfig.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy();
+    // The first slice starts on this page when it fits in what is left of it, compared as a row is (endsPastRoom).
     state.result = {
         skeTables: state.skeTables,
-        fromCurrentPage:
-            state.createCache.fromCurrentPage !== false &&
-            state.skeTables[0].height <=
-            state.availableHeight + policy.table.currentPageOverflowTolerance,
+        fromCurrentPage: state.createCache.fromCurrentPage !== false && !endsPastRoom(state.skeTables[0].height, state.availableHeight),
     };
     state.complete = true;
 }
@@ -842,10 +838,9 @@ export function createTableSkeletons(
     updateTableSkeletonsPosition(createCache, curPage, skeTables, table, sectionBreakConfig);
     skeTables.forEach((table, index) => applyTableOuterBorderSpacing(table, sectionBreakConfig, index > 0, index < skeTables.length - 1));
 
-    const documentCompatibilityPolicy = sectionBreakConfig.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy();
-    const fromCurrentPage =
-        createCache.fromCurrentPage !== false &&
-        skeTables[0].height <= availableHeight + documentCompatibilityPolicy.table.currentPageOverflowTolerance;
+    // The first slice starts on this page when it fits in what is left of it, compared as a row is (endsPastRoom):
+    // Univer kept on the page a first slice of a Word document up to 12 px past it (currentPageOverflowTolerance).
+    const fromCurrentPage = createCache.fromCurrentPage !== false && !endsPastRoom(skeTables[0].height, availableHeight);
 
     return {
         skeTables,

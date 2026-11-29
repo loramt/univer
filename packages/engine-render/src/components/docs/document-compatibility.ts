@@ -39,7 +39,6 @@ export interface IDocumentCompatibilityPolicy {
         metricScaleRules: IFontMetricScaleRule[];
     };
     table: {
-        currentPageOverflowTolerance: number;
         allowImportedTableMarginOverflow: boolean;
     };
 }
@@ -52,7 +51,6 @@ const MODERN_DOCUMENT_COMPATIBILITY_POLICY: IDocumentCompatibilityPolicy = {
         metricScaleRules: [],
     },
     table: {
-        currentPageOverflowTolerance: 0,
         allowImportedTableMarginOverflow: false,
     },
 };
@@ -78,7 +76,6 @@ const TRADITIONAL_DOCUMENT_COMPATIBILITY_POLICY: IDocumentCompatibilityPolicy = 
         ],
     },
     table: {
-        currentPageOverflowTolerance: 12,
         allowImportedTableMarginOverflow: true,
     },
 };
@@ -98,7 +95,6 @@ const UNSPECIFIED_DOCUMENT_COMPATIBILITY_POLICY: IDocumentCompatibilityPolicy = 
         metricScaleRules: [],
     },
     table: {
-        currentPageOverflowTolerance: 0,
         allowImportedTableMarginOverflow: false,
     },
 };

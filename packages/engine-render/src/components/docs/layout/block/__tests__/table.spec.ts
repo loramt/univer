@@ -760,7 +760,10 @@ describe('docs table layout', () => {
         }
     });
 
-    it('keeps a table on the current page when it only slightly overflows available height', () => {
+    // The first slice of a table starts on the page when it fits in what is left of it, compared exactly, as a row and a
+    // line are: a slice of 109 in 109 stays, one 0.01 past it goes to the next page. Univer kept the first slice of a
+    // Word document on the page up to 12 px past it (currentPageOverflowTolerance).
+    it.each([[107, true], [107.01, false], [115, false]])('starts a Word table whose first slice is %s high on the current page: %s', (cellHeight, fromCurrentPage) => {
         const { ctx, curPage, viewModel, tableNode, sectionBreakConfig, tableSource } = createContextAndTable();
         useDocumentFlavor(sectionBreakConfig, DocumentFlavor.TRADITIONAL);
         tableSource.tableRows = [
@@ -778,12 +781,12 @@ describe('docs table layout', () => {
             },
         ];
         tableNode.children = [createRowNode(1, 20, 2) as any];
-        createSkeletonCellPagesMock.mockImplementation(() => [makeCellPage(60, 115)]);
+        createSkeletonCellPagesMock.mockImplementation(() => [makeCellPage(60, cellHeight)]);
 
         const result = createTableSkeletons(ctx, curPage, viewModel, tableNode, sectionBreakConfig, 109);
 
-        expect(result.skeTables[0].height).toBe(117);
-        expect(result.fromCurrentPage).toBe(true);
+        expect(result.skeTables[0].height).toBeCloseTo(cellHeight + 2);
+        expect(result.fromCurrentPage).toBe(fromCurrentPage);
     });
 
     it('opens a new table slice in modern documents when it overflows available height', () => {
