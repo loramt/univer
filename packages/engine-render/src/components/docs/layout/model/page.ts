@@ -15,7 +15,7 @@
  */
 
 import type { IDocumentBody, ITable, ITableRow, Nullable } from '@univerjs/core';
-import { BooleanNumber, CustomRangeType, DataStreamTreeNodeType, DocumentDataModel, DocumentFlavor, GridType, ObjectRelativeFromV, PageOrientType, PositionedObjectLayoutType, TableAlignmentType, TableRowHeightRule, TableTextWrapType } from '@univerjs/core';
+import { BooleanNumber, CustomRangeType, DataStreamTreeNodeType, DataStreamTreeTokenType, DocumentDataModel, DocumentFlavor, GridType, ObjectRelativeFromV, PageOrientType, PositionedObjectLayoutType, TableAlignmentType, TableRowHeightRule, TableTextWrapType } from '@univerjs/core';
 import type {
     IDocumentSkeletonDrawing,
     IDocumentSkeletonHeaderFooter,
@@ -923,6 +923,35 @@ function resetCellDrawingAnchors(ctx: ILayoutContext, cellNode: DataStreamTreeNo
     }
 }
 
+/**
+ * The paragraph mark of a cell that takes no room: that of a cell whose end mark is hidden (w:hideMark) and, in a Word
+ * document, the mark that closes a cell right after a table in it. Word ends the row with the inner table there, and
+ * the paragraph every cell must end with gets no height (the verifier's probes v9-ad-tre and v9-ad-fine, C1b of the
+ * ninth check: the row was 0.75 pt taller than in Word with the line one pixel high that the converter gives it).
+ */
+function getCellHiddenEndMarkIndex(
+    viewModel: DocumentViewModel,
+    sectionNode: DataStreamTreeNode | undefined,
+    cell: ITableRow['tableCells'][number] | undefined,
+    sectionBreakConfig: ISectionBreakConfig
+): number | undefined {
+    const children = sectionNode?.children ?? [];
+    const last = children[children.length - 1];
+    if (last == null) {
+        return undefined;
+    }
+    if (cell?.tcHideMark === BooleanNumber.TRUE) {
+        return last.endIndex;
+    }
+    const dataStream = viewModel?.getBody?.()?.dataStream;
+    if (isTraditionalDocumentCompatibility(sectionBreakConfig.documentCompatibilityPolicy) &&
+        dataStream?.[last.endIndex - 1] === DataStreamTreeTokenType.TABLE_END &&
+        last.children.some((child) => child.nodeType === DataStreamTreeNodeType.TABLE)) {
+        return last.endIndex;
+    }
+    return undefined;
+}
+
 export function createSkeletonCellPages(
     parentContext: ILayoutContext,
     viewModel: DocumentViewModel,
@@ -958,8 +987,9 @@ export function createSkeletonCellPages(
         cellPageHeights
     );
 
-    if (tableConfig.tableRows[row].tableCells[col].tcHideMark === BooleanNumber.TRUE) {
-        cellSectionBreakConfig.cellHiddenEndMarkIndex = sectionNode.children[sectionNode.children.length - 1]?.endIndex;
+    const hiddenEndMarkIndex = getCellHiddenEndMarkIndex(viewModel, sectionNode, tableConfig.tableRows[row].tableCells[col], sectionBreakConfig);
+    if (hiddenEndMarkIndex != null) {
+        cellSectionBreakConfig.cellHiddenEndMarkIndex = hiddenEndMarkIndex;
     }
     const segmentId = tableConfig.tableId;
     resetCellDrawingAnchors(ctx, cellNode, segmentId);
@@ -1098,8 +1128,9 @@ export function startSkeletonCellPagesBuild(
         enableDocumentTableLineGrid,
         cellPageHeights
     );
-    if (tableConfig.tableRows[row].tableCells[col].tcHideMark === BooleanNumber.TRUE) {
-        cellSectionBreakConfig.cellHiddenEndMarkIndex = sectionNode.children[sectionNode.children.length - 1]?.endIndex;
+    const hiddenEndMarkIndex = getCellHiddenEndMarkIndex(viewModel, sectionNode, tableConfig.tableRows[row].tableCells[col], sectionBreakConfig);
+    if (hiddenEndMarkIndex != null) {
+        cellSectionBreakConfig.cellHiddenEndMarkIndex = hiddenEndMarkIndex;
     }
     page.type = DocumentSkeletonPageType.CELL;
     page.segmentId = tableConfig.tableId;

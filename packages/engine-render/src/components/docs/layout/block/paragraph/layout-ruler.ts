@@ -86,9 +86,10 @@ import {
     TRADITIONAL_TABLE_WRAP_MIN_WIDTH,
     updateDivideInfo,
 } from '../../model/line';
-import { createSkeletonPage, getNextSkeletonPageNumber } from '../../model/page';
+import { createSkeletonPage, getNextSkeletonPageNumber, getRowBorderInset } from '../../model/page';
 import { setColumnFullState } from '../../model/section';
 import { FontCache } from '../../shaping-engine/font-cache';
+import { getTableCellSpacing } from '../../table-cell-spacing';
 import {
     FloatObjectType,
     getCharSpaceApply,
@@ -2729,6 +2730,41 @@ function __avoidNonOverlappingFloatingTables(
     }
 }
 
+/**
+ * How much of its top border a table shares with the table right before it, in a Word document. Word lays two tables
+ * with nothing between them (only the structural mark of the converter, UniverBody::startTable) out as rows of one
+ * table, with one border between them, the wider of the two: in the verifier's probes v9-ad-tre, -fine, -testata,
+ * -nota and -casella (C1b of the ninth check) its rows follow each other every 12 pt, and with both borders of 0.5 pt
+ * they did every 12.5. The table moves up by the narrower border, which both tables reserve otherwise.
+ */
+function __getBorderSharedWithPreviousTable(
+    page: IDocumentSkeletonPage,
+    table: IDocumentSkeletonTable,
+    top: number,
+    sectionBreakConfig: ISectionBreakConfig
+): number {
+    const firstRow = table.rows?.[0]?.rowSource;
+    if (!isTraditionalDocumentCompatibility(sectionBreakConfig.documentCompatibilityPolicy) || firstRow == null || page.skeTables == null) {
+        return 0;
+    }
+    if (getTableCellSpacing(table.tableSource, firstRow) != null) {
+        return 0;
+    }
+    for (const previous of page.skeTables.values()) {
+        // the previous table ends with its last row where this one starts, and only its paragraph mark is between them
+        const lastRow = previous.rows?.[previous.rows.length - 1]?.rowSource;
+        if (previous === table || lastRow == null || previous.tableSource?.textWrap !== TableTextWrapType.NONE ||
+            table.st !== previous.ed + 2 || Math.abs(previous.top + previous.height - top) > 1e-6) {
+            continue;
+        }
+        if (getTableCellSpacing(previous.tableSource, lastRow) != null) {
+            return 0;
+        }
+        return 2 * Math.min(getRowBorderInset(lastRow, 'borderBottom', true), getRowBorderInset(firstRow, 'borderTop', true));
+    }
+    return 0;
+}
+
 function _updateAndPositionTable(
     ctx: ILayoutContext,
     lineTop: number,
@@ -2759,7 +2795,7 @@ function _updateAndPositionTable(
     if (firstUnPositionedTable.isSlideTable === false || tableSource.textWrap === TableTextWrapType.NONE) {
         switch (tableSource.textWrap) {
             case TableTextWrapType.NONE: {
-                table.top = section.top + lineTop;
+                table.top = section.top + lineTop - __getBorderSharedWithPreviousTable(page, table, section.top + lineTop, sectionBreakConfig);
                 table.left = column.left + getTableLeft(
                     column.width,
                     table.width,
