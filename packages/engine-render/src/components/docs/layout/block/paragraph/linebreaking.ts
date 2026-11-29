@@ -1118,8 +1118,8 @@ function _applyAutomaticParagraphSpacing(
     const automaticSpacing = { v: ptToPixel(14) };
     const listId = paragraph?.bullet?.listId;
     const lists = viewModel?.getDataModel?.()?.lists;
-    const definitionOf = (bullet: IBullet | undefined) =>
-        bullet == null ? undefined : (lists?.[bullet.listType] as (IListData & { definitionId?: string }) | undefined)?.definitionId;
+    const definitionOf = (bullet: Nullable<Partial<IBullet>>) =>
+        bullet?.listType == null ? undefined : (lists?.[bullet.listType] as (IListData & { definitionId?: string }) | undefined)?.definitionId;
     const definition = definitionOf(paragraph?.bullet);
     const sameList = (neighbour: IParagraph | undefined) => listId != null && neighbour?.bullet != null &&
         (neighbour.bullet.listId === listId || (definition != null && definitionOf(neighbour.bullet) === definition));
