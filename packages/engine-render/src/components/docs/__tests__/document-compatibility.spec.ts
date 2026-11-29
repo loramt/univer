@@ -323,6 +323,18 @@ describe('Word document script font sizes', () => {
         expect(Math.abs(actual.fontSize - (word as number))).toBeLessThan(0.061);
     });
 
+    // MS of the thirteenth check: the Office faces read from Word's PDFs size the scripts of Word documents only; a
+    // document of the modern policy keeps three fifths for them, as before.
+    it.each([
+        ['Century Schoolbook', 7.5, 4.5],
+        ['Century Schoolbook', 40, 24],
+        ['Gill Sans MT', 7.5, 4.5],
+        ['Gill Sans MT', 13.5, 8],
+    ])('keeps three fifths for the superscripts of %s at %s pt in a modern document (%s pt)', (family, size, expected) => {
+        const style = { ff: family as string, fs: size as number, va: BaselineOffset.SUPERSCRIPT };
+        expect(getDocumentFontStyle(style, undefined, undefined, getDocumentCompatibilityPolicy(DocumentFlavor.MODERN)).fontSize).toBe(expected);
+    });
+
     it.each([DocumentFlavor.MODERN, DocumentFlavor.TRADITIONAL])('uses inherited script sizing through Latin and East Asian glyph shaping (%s)', (flavor) => {
         const bed = createParagraphLayoutTestBed('3中', {
             documentStyle: { documentFlavor: flavor, textStyle: { ff: 'Arial', fs: 10 } },
