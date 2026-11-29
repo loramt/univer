@@ -205,6 +205,8 @@ interface IPageFootnoteLayout {
      * nothing of the body below the line that holds its reference, even when the note leaves room there.
      */
     bodyEnd?: number;
+    /** The bottom of the body the notes were laid out below. */
+    measuredBottom?: number;
 }
 
 /** Whether a note that starts in the plan's notes continues on the next page. */
@@ -749,7 +751,14 @@ export class DocumentFootnoteLayout {
         const referenceIds = [...ids].filter((id) => this._references.has(id)).sort((left, right) =>
             (this._references.get(left)?.referenceIndex ?? 0) - (this._references.get(right)?.referenceIndex ?? 0));
         const previous = this._pages.get(page);
-        if (previous && previous.referenceIds.length === referenceIds.length &&
+        // The notes of the same references keep their plan, unless a note continues on the next page and the body now
+        // ends higher than when they were laid out: the note fills the room the body leaves, as in Word, which starts
+        // it below the body. Kept as it was, a long note laid out below a whole table kept that height after the row of
+        // its reference split there, and started 190 pt below the body (the verifier's probes v9-r2-riga-20-0-60,
+        // -20-2-60 and -20-5-60: R2b of the ninth check).
+        const moreRoomForContinuingNote = previous != null && previous.following.length > 0 && previous.measuredBottom != null &&
+            endsPastRoom(previous.measuredBottom, bodyBottom);
+        if (previous && !moreRoomForContinuingNote && previous.referenceIds.length === referenceIds.length &&
             previous.referenceIds.every((id, index) => id === referenceIds[index])) {
             this._position(page, previous, bodyBottom);
             return planBodyLimit(contentHeight, previous);
@@ -785,6 +794,7 @@ export class DocumentFootnoteLayout {
         if (continuesOwnNote(plan)) {
             plan.bodyEnd = bodyBottom;
         }
+        plan.measuredBottom = bodyBottom;
         this._pages.set(page, plan);
         this._position(page, plan, bodyBottom);
         return planBodyLimit(contentHeight, plan);
