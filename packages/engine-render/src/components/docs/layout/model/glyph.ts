@@ -546,7 +546,7 @@ export function _createSkeletonWordOrLetter(
             textStyle.sc == null ? undefined : textStyle.sc / 0.75,
             (text) => text === content
                 ? unspacedWidth
-                : applyFontMetricCompatibility(text, fontStyle, FontCache.getTextSize(text, fontStyle), documentCompatibilityPolicy).width * horizontalScale,
+                : applyFontMetricCompatibility(text, fontStyle, FontCache.getTextSize(text, fontStyle, isTraditionalDocumentCompatibility(documentCompatibilityPolicy)), documentCompatibilityPolicy).width * horizontalScale,
             (left, right) => getPairKerningAdjustment(left, right, fontStyle) * horizontalScale
         )
         : undefined;

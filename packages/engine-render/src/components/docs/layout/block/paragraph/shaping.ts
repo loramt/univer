@@ -838,11 +838,15 @@ export function shaping(
                 );
                 let layoutContent = resolved.content;
                 const font = glyph.fontStyle?.fontString;
+                // The values of the fields are measured as the text around them: from the font files in a Word document.
+                const fromFiles = isTraditionalDocumentCompatibility(getDocumentCompatibilityPolicy(ctx.dataModel.documentStyle.documentFlavor));
+                const size = glyph.fontStyle?.fontSize ?? 0;
+                const widthOf = (text: string) => FontCache.measureTextWidth(text, font!, size, fromFiles);
                 // Word fits shared stories against their widest printed page label.
                 if (Number(ctx.dataModel.documentStyle.compatibilitySettings?.compatibilityMode) >= 11 &&
                     font && glyph.content && ctx.headerFooterFieldContext.pageNumbers?.length &&
                     viewModel.getBody()?.customRanges?.some((range) => range.properties?.fieldType === 'PAGE' && range.startIndex + 1 === index)) {
-                    let width = FontCache.getMeasureText(layoutContent, font).width;
+                    let width = widthOf(layoutContent);
                     for (const number of ctx.headerFooterFieldContext.pageNumbers) {
                         const candidate = resolveHeaderFooterFieldGlyph(
                             glyph,
@@ -853,7 +857,7 @@ export function shaping(
                             ctx.headerFooterFieldContext.pageCount,
                             number.pageNumberFormat
                         ).content;
-                        const candidateWidth = FontCache.getMeasureText(candidate, font).width;
+                        const candidateWidth = widthOf(candidate);
                         if (candidateWidth > width) {
                             layoutContent = candidate;
                             width = candidateWidth;
@@ -865,7 +869,7 @@ export function shaping(
                     continue;
                 }
                 const widthDelta = layoutContent && font
-                    ? (FontCache.getMeasureText(layoutContent, font).width - FontCache.getMeasureText(glyph.content, font).width) * getTextHorizontalScale(glyph.ts?.sa)
+                    ? (widthOf(layoutContent) - widthOf(glyph.content)) * getTextHorizontalScale(glyph.ts?.sa)
                     : -glyph.width;
                 shapedGlyphs[glyphIndex] = {
                     ...resolved,

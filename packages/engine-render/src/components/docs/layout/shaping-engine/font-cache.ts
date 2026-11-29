@@ -249,6 +249,22 @@ export class FontCache {
     }
 
     /**
+     * The width of a text as the layout of a document measures it, in pixels: from the font files in a Word document
+     * (fromFontFiles) where the page has them, else on the canvas with `canvasFont`, at the size of the font string.
+     */
+    static measureTextWidth(
+        content: string,
+        fontString: string,
+        fontSize: number,
+        fromFontFiles: boolean,
+        canvasFont: string = fontString,
+        kerning?: CanvasFontKerning
+    ): number {
+        const file = fromFontFiles ? this.getFontFileTextMetrics(content, fontString) : undefined;
+        return file ? file.advance * (fontSize / 0.75) : this.getMeasureText(content, canvasFont, kerning).width;
+    }
+
+    /**
      * The kerning between the last character of a text and the first of the next one from the font files, in ems of
      * the size of their font, or undefined when the page has no tables for them: 0 when they are drawn with different
      * faces, between which the browser does not kern either.

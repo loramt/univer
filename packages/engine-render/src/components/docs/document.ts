@@ -191,8 +191,12 @@ function resolveHeaderFooterFieldGlyphGroup(
         const font = glyph.fontStyle?.fontString;
         let widthDelta = -glyph.width;
         if (result.content) {
+            // The value of the field is measured as the layout measured the text it laid out: from the font files in
+            // a Word document, on the canvas otherwise (a page number in a footer moved 0.00036 pt between systems).
+            const size = glyph.fontStyle?.fontSize ?? 0;
+            const fromFiles = context.viewModel?.getDataModel()?.documentStyle?.documentFlavor === DocumentFlavor.TRADITIONAL;
             widthDelta = font
-                ? (FontCache.getMeasureText(result.content, font).width - FontCache.getMeasureText(glyph.fieldLayoutContent ?? glyph.content, font).width)
+                ? (FontCache.measureTextWidth(result.content, font, size, fromFiles) - FontCache.measureTextWidth(glyph.fieldLayoutContent ?? glyph.content, font, size, fromFiles))
                 * getTextHorizontalScale(glyph.ts?.sa)
                 : 0;
         }
