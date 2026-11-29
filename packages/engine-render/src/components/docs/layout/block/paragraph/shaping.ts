@@ -685,11 +685,6 @@ export function shaping(
     );
 
     for (let bk = breaker.nextBreakPoint(); bk; bk = breaker.nextBreakPoint()) {
-        // Word treats a spaced ellipsis like closing punctuation, keeping the preceding word with it.
-        if (traditionalLayout && bk.type === BreakPointType.Normal
-            && content[bk.position] === '…' && content[bk.position - 1] === ' ') {
-            continue;
-        }
         // Word keeps Western names such as Breyer/Duitsland together. Oversized
         // words still use the layout ruler's normal emergency-break path.
         if (traditionalLayout && wordWrap !== BooleanNumber.TRUE && bk.type === BreakPointType.Normal

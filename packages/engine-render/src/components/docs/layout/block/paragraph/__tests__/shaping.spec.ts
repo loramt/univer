@@ -533,20 +533,6 @@ describe('shaping', () => {
             .toEqual({ lineAscent: 17, lineDescent: 0 });
     });
 
-    it.each(['…', '….'])('keeps a spaced ellipsis with its preceding Word token (%s)', (punctuation) => {
-        const content = `Before word ${punctuation} after`;
-        const { dataModel, viewModel, ctx, paragraphNode, sectionBreakConfig } = createParagraphLayoutTestBed(content, {
-            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL },
-        });
-        try {
-            const result = shaping(ctx, paragraphNode.content!, viewModel, paragraphNode, sectionBreakConfig);
-            expect(result.map((item) => item.text)).toContain(`word ${punctuation} `);
-        } finally {
-            viewModel.dispose();
-            dataModel.dispose();
-        }
-    });
-
     // Documents that are not Word, and the cells of a sheet (DocumentFlavor.UNSPECIFIED, createDocumentModelWithStyle),
     // keep the rules of Unicode: the punctuation stays with the word before the space.
     it.each([
@@ -568,9 +554,31 @@ describe('shaping', () => {
         }
     });
 
+    // In documents that are not Word the rules of Unicode break before a spaced ellipsis (LB18 comes before LB22, which
+    // keeps an ellipsis only with what precedes it directly).
+    it.each([
+        ['…', DocumentFlavor.MODERN],
+        ['….', DocumentFlavor.MODERN],
+        ['…', DocumentFlavor.UNSPECIFIED],
+        ['….', DocumentFlavor.UNSPECIFIED],
+    ])('breaks before a spaced ellipsis in a document that is not Word, as Unicode (%s, flavor %s)', (punctuation, documentFlavor) => {
+        const content = `Before word ${punctuation} after`;
+        const { dataModel, viewModel, ctx, paragraphNode, sectionBreakConfig } = createParagraphLayoutTestBed(content, {
+            documentStyle: { documentFlavor },
+        });
+        try {
+            const result = shaping(ctx, paragraphNode.content!, viewModel, paragraphNode, sectionBreakConfig);
+            expect(result.map((item) => item.text)).toEqual(expect.arrayContaining(['word ', `${punctuation} `]));
+        } finally {
+            viewModel.dispose();
+            dataModel.dispose();
+        }
+    });
+
     // Word breaks at every space, also before periods and commas after one: in the probe larghezze of the bench its lines
-    // start with "......" and ",,,,,," after "999999 ". Only the ellipsis character stays with the word before it.
-    it.each(['....', ',...'])('breaks before spaced periods in a Word document as at any space (%s)', (punctuation) => {
+    // start with "......" and ",,,,,," after "999999 ". The ellipsis character follows the same rule (the probe
+    // punteggiatura-spaziata of the bench asks Word whether it has an exception).
+    it.each(['…', '….', '....', ',...'])('breaks before spaced punctuation in a Word document as at any space (%s)', (punctuation) => {
         const content = `Before word ${punctuation} after`;
         const { dataModel, viewModel, ctx, paragraphNode, sectionBreakConfig } = createParagraphLayoutTestBed(content, {
             documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL },
@@ -584,8 +592,9 @@ describe('shaping', () => {
         }
     });
 
+    // A Word document breaks at the spaces before an ellipsis as at any other space (see above).
     it.each([
-        { flavor: DocumentFlavor.TRADITIONAL, separator: '  ', joined: true },
+        { flavor: DocumentFlavor.TRADITIONAL, separator: '  ', joined: false },
         { flavor: DocumentFlavor.MODERN, separator: ' ', joined: false },
         { flavor: DocumentFlavor.TRADITIONAL, separator: '\t', joined: false },
         { flavor: DocumentFlavor.TRADITIONAL, separator: '\v', joined: false },
