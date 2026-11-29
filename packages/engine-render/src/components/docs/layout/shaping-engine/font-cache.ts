@@ -37,8 +37,19 @@ const getDefaultBaselineOffset = (fontSize: number, scriptSizeRatio = 0.6) => ({
     spo: fontSize,
 });
 
+/** The keys of the fonts measured so far: a layout asks for the same few fonts for every glyph. */
+const normalFontKeys = new Map<string, string>();
+
 function getNormalFontKey(font: string): string {
-    return font.replace(/\d+(?:\.\d+)?(?:pt|px)/, '1000pt').trim();
+    let key = normalFontKeys.get(font);
+    if (key === undefined) {
+        key = font.replace(/\d+(?:\.\d+)?(?:pt|px)/, '1000pt').trim();
+        if (normalFontKeys.size >= 4096) {
+            normalFontKeys.clear();
+        }
+        normalFontKeys.set(font, key);
+    }
+    return key;
 }
 
 /** The line metrics of a face as the page draws it: ascent, descent and line gap in ems, and its size-adjust. */
@@ -100,8 +111,23 @@ interface IFontFileTextMetrics {
     descent: number;
 }
 
+/** The fonts parsed so far, by their key at 1000 pt. */
+const parsedFonts = new Map<string, { bold: boolean; italic: boolean; families: string[] } | undefined>();
+
 /** The variant and the families of a font string, "<style> <weight> <size> <families>" as getFontStyleString writes it. */
 function parseFontString(font: string): { bold: boolean; italic: boolean; families: string[] } | undefined {
+    if (parsedFonts.has(font)) {
+        return parsedFonts.get(font);
+    }
+    const parsed = parseFontStringUncached(font);
+    if (parsedFonts.size >= 4096) {
+        parsedFonts.clear();
+    }
+    parsedFonts.set(font, parsed);
+    return parsed;
+}
+
+function parseFontStringUncached(font: string): { bold: boolean; italic: boolean; families: string[] } | undefined {
     const match = /^(?:(normal|italic|oblique)\s+)?(?:(normal|bold|bolder|lighter|\d+)\s+)?\d+(?:\.\d+)?(?:pt|px)\s+(.+)$/.exec(font.trim());
     if (!match) {
         return undefined;
@@ -552,24 +578,27 @@ export class FontCache {
             const measureText = this.getMeasureText(content, fontString, fontStyle.fontKerning);
             bBox = this._calculateBoundingBoxByMeasureText(measureText, fontStyle);
             if (useUnhintedMetrics) {
-                // Native-size font boxes and bitmap strikes round to device pixels. Print layout
-                // needs scalable advances and line metrics; retain native-size ink bounds.
-                const outlineFont = fontString.replace(/\b\d+(?:\.\d+)?(?:pt|px)\b/, '1024px');
-                const outlineMetrics = this.getMeasureText(content, outlineFont, fontStyle.fontKerning);
-                bBox.width = outlineMetrics.width * (fontSize / 0.75) / 1024;
-                const metricScale = (fontStyle.originFontSize / 0.75) / 1024;
-                bBox.ba = outlineMetrics.fontBoundingBoxAscent * metricScale;
-                bBox.bd = outlineMetrics.fontBoundingBoxDescent * metricScale;
                 // The ascent and the descent of the face as the page gives its line metrics, exact: those of the canvas,
                 // rounded to the pixel at 1024 px, made a line of Arial 10 pt 0.005 pt taller than Word's.
                 const lineMetrics = this._resolveLineMetrics(getNormalFontKey(fontString));
+                // The advances and the drawings of the font files, the same on every system, where the page has them.
+                const file = this.getFontFileTextMetrics(content, fontString);
+                // Native-size font boxes and bitmap strikes round to device pixels. Print layout
+                // needs scalable advances and line metrics; retain native-size ink bounds. Not measured when the line
+                // metrics and the font files give everything it would.
+                if (!file || !lineMetrics) {
+                    const outlineFont = fontString.replace(/\b\d+(?:\.\d+)?(?:pt|px)\b/, '1024px');
+                    const outlineMetrics = this.getMeasureText(content, outlineFont, fontStyle.fontKerning);
+                    bBox.width = outlineMetrics.width * (fontSize / 0.75) / 1024;
+                    const metricScale = (fontStyle.originFontSize / 0.75) / 1024;
+                    bBox.ba = outlineMetrics.fontBoundingBoxAscent * metricScale;
+                    bBox.bd = outlineMetrics.fontBoundingBoxDescent * metricScale;
+                }
                 if (lineMetrics) {
                     const size = (fontStyle.originFontSize / 0.75) * (lineMetrics.sizeAdjust ?? 1);
                     bBox.ba = lineMetrics.ascent * size;
                     bBox.bd = lineMetrics.descent * size;
                 }
-                // The advances and the drawings of the font files, the same on every system, where the page has them.
-                const file = this.getFontFileTextMetrics(content, fontString);
                 if (file) {
                     const pixels = fontSize / 0.75;
                     bBox.width = file.advance * pixels;
