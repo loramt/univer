@@ -110,7 +110,7 @@ import {
     resolveParagraphCharacterIndents,
 } from '../../tools';
 import { cachePrecomputedTableSkeleton, createTableSkeletons, getTableLeft } from '../table';
-import { LINE_LAYOUT_OVERFLOW_TOLERANCE, lineRoom } from './line-room';
+import { blockPassesRoom, LINE_LAYOUT_OVERFLOW_TOLERANCE, lineRoom } from './line-room';
 
 const FLOAT_OBJECT_RELAYOUT_LIMIT = 5;
 const MIN_LINE_WIDTH_TOLERANCE = 1;
@@ -2817,8 +2817,11 @@ function _updateAndPositionTable(
         verticalPosition?.relativeFrom === ObjectRelativeFromV.PAGE &&
         (verticalPosition.posOffset != null || verticalPosition.align != null || verticalPosition.percent != null) &&
         top < 0;
+    // A floating table fits the page, or a fresh column, as a line fits its room: exactly in a Word document (Univer let
+    // it pass by the 2 px of the lines of the layout).
+    const traditionalTable = isTraditionalDocumentCompatibility(sectionBreakConfig.documentCompatibilityPolicy);
     const fitsPhysicalPage = usesPhysicalPageBounds &&
-        top + height <= page.pageHeight - page.marginTop + LINE_LAYOUT_OVERFLOW_TOLERANCE;
+        !blockPassesRoom(traditionalTable, top + height, page.pageHeight - page.marginTop);
     const wordCompatibilityMode = Number(ctx.dataModel?.documentStyle.compatibilitySettings?.compatibilityMode);
     // Before Word 2013, floating tables remain intact even when they extend
     // beyond the page. Inline tables and explicitly authored breaks still paginate.
@@ -2838,7 +2841,7 @@ function _updateAndPositionTable(
             const nextPosition = __getWrapTablePosition(table, column, 0, lineHeight, 0);
             // A text-anchored float that fits a fresh column moves with its anchor;
             // only oversized floats need the row-slicing path below.
-            if (nextPosition != null && nextPosition.top - section.top + height <= section.height + LINE_LAYOUT_OVERFLOW_TOLERANCE) {
+            if (nextPosition != null && !blockPassesRoom(traditionalTable, nextPosition.top - section.top + height, section.height)) {
                 return true;
             }
         }

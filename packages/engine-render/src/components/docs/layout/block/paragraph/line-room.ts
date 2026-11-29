@@ -30,6 +30,14 @@ export function endsPastRoom(bottom: number, limit: number): boolean {
     return bottom - limit > 1e-6;
 }
 
+/**
+ * Whether a block of the page, a floating table, that ends at `bottom` passes its room, which ends at `limit`: in a
+ * Word document exactly, as a line and a row do; elsewhere with the tolerance of the lines of the layout.
+ */
+export function blockPassesRoom(traditional: boolean, bottom: number, limit: number): boolean {
+    return traditional ? endsPastRoom(bottom, limit) : bottom - limit > LINE_LAYOUT_OVERFLOW_TOLERANCE;
+}
+
 /** Whether the page compares its lines with their room exactly, as Word does: the body and the cells of Word documents. */
 export function comparesExactly(page: IDocumentSkeletonPage, paragraphConfig: IParagraphConfig): boolean {
     return (page.type === DocumentSkeletonPageType.CELL || page.type === DocumentSkeletonPageType.BODY) &&
