@@ -427,6 +427,12 @@ export interface IDocumentSkeletonDrawing {
 
 export interface IDocumentSkeletonFontStyle {
     fontKerning?: CanvasFontKerning;
+    /**
+     * The run is of a Word document, whose text the layout measures with the tables of the font files when the page
+     * has them (FontCache.setFontGlyphMetricsResolver): their kerning too. Other documents and the cells of sheets
+     * measure and kern on the canvas.
+     */
+    fontFileMetrics?: boolean;
     fontString: string;
     fontSize: number;
     originFontSize: number;

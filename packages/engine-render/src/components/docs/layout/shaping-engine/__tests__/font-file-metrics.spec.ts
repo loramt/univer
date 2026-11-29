@@ -33,7 +33,8 @@ const face = (sizeAdjust = 1): IFontGlyphMetrics => ({
 const plain = face();
 const scaled = face(0.9884);
 
-const style = (family: string, kerning: 'normal' | 'none' = 'none'): IDocumentSkeletonFontStyle => ({
+const style = (family: string, kerning: 'normal' | 'none' = 'none', fontFileMetrics = true): IDocumentSkeletonFontStyle => ({
+    fontFileMetrics,
     fontString: `normal normal 10pt ${family}, serif`,
     fontCache: `normal normal 10pt ${family}`,
     fontSize: 10,
@@ -84,5 +85,11 @@ describe('text measured from the font files', () => {
         expect(getPairKerningAdjustment('a', 'b', style('Fake', 'normal'))).toBeCloseTo((-50 / 1000) * (10 / 0.75), 10);
         expect(getPairKerningAdjustment('b', 'a', style('Fake', 'normal'))).toBe(0);
         expect(getPairKerningAdjustment('a', 'b', style('Fake', 'none'))).toBe(0);
+    });
+
+    // A document that is not Word, or a cell of a sheet, kerns on the canvas as it did before the tables (KN of the
+    // twelfth check): the canvas of the test has no kerning.
+    it('kerns on the canvas the runs of documents that are not Word', () => {
+        expect(getPairKerningAdjustment('a', 'b', style('Fake', 'normal', false))).toBe(0);
     });
 });

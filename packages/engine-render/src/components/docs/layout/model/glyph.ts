@@ -324,8 +324,9 @@ export function getPairKerningAdjustment(left: string, right: string, font: IDoc
     if (font.fontKerning !== 'normal' || !left || !right || /[\u0000-\u001F\u2028\u2029]/u.test(left + right)) {
         return 0;
     }
-    // The kerning of the font files (w:kern of Word documents), the same on every system, where the page has them.
-    const fromFiles = FontCache.getFontFileKerning(left, right, font.fontString);
+    // The kerning of the font files (w:kern of Word documents), the same on every system, where the page has them;
+    // other documents kern on the canvas, as before the tables.
+    const fromFiles = font.fontFileMetrics === true ? FontCache.getFontFileKerning(left, right, font.fontString) : undefined;
     if (fromFiles !== undefined) {
         return fromFiles * (font.fontSize / 0.75);
     }

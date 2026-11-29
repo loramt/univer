@@ -374,7 +374,8 @@ export function getDocumentFontStyle(
     }
     const scripted = (policy?.mode === 'traditional' || policy?.mode === 'modern') &&
         (textStyle?.va === BaselineOffset.SUPERSCRIPT || textStyle?.va === BaselineOffset.SUBSCRIPT);
-    return getFontStyleString(textStyle, fontFamilyFallbacks, fontFamilyClasses, wordScriptSizeRatio, scripted);
+    const fontStyle = getFontStyleString(textStyle, fontFamilyFallbacks, fontFamilyClasses, wordScriptSizeRatio, scripted);
+    return isTraditionalDocumentCompatibility(policy) ? { ...fontStyle, fontFileMetrics: true } : fontStyle;
 }
 
 export function getSmallCapsFontStyle(

@@ -265,7 +265,7 @@ describe('Word document script font sizes', () => {
 
     it('retains the existing fallback for an unverified font face, rounded to half-points as Word rounds it', () => {
         const style = { ff: 'Unverified Script Face', fs: 10, va: BaselineOffset.SUPERSCRIPT };
-        expect(getDocumentFontStyle(style, undefined, undefined, getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL))).toEqual(getFontStyleString(style));
+        expect(getDocumentFontStyle(style, undefined, undefined, getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL))).toEqual({ ...getFontStyleString(style), fontFileMetrics: true });
         const nine = { ...style, fs: 9 };
         expect(getFontStyleString(nine).fontSize).toBeCloseTo(5.4, 6);
         expect(getDocumentFontStyle(nine, undefined, undefined, getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL)).fontSize).toBe(5.5);
