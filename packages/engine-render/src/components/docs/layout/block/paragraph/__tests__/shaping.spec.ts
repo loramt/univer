@@ -576,8 +576,8 @@ describe('shaping', () => {
     });
 
     // Word breaks at every space, also before periods and commas after one: in the probe larghezze of the bench its lines
-    // start with "......" and ",,,,,," after "999999 ". The ellipsis character follows the same rule (the probe
-    // punteggiatura-spaziata of the bench asks Word whether it has an exception).
+    // start with "......" and ",,,,,," after "999999 ". The ellipsis character follows the same rule: in the probe
+    // ripieghi of the bench two of Word's lines start with "… – —" after "† ‡ ".
     it.each(['…', '….', '....', ',...'])('breaks before spaced punctuation in a Word document as at any space (%s)', (punctuation) => {
         const content = `Before word ${punctuation} after`;
         const { dataModel, viewModel, ctx, paragraphNode, sectionBreakConfig } = createParagraphLayoutTestBed(content, {
