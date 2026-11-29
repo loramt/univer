@@ -915,6 +915,49 @@ describe('Glyph utils test cases', () => {
             expect(getPreloadedDocumentImage(source)).not.toBeNull();
         });
 
+        it('gives an empty number of a Word list the height of its text', () => {
+            // Sonda autospaziatura of the bench: the items of a level whose text is empty are 11.76 pt apart in Word,
+            // as their lines of text are, and 12.84 pt with a bullet of Symbol. The font of the empty number, larger
+            // than the text's, takes no room in the line of a Word document; other documents keep it.
+            vi.spyOn(FontCache, 'getTextSize').mockReturnValue({
+                width: 0,
+                ba: 30,
+                bd: 8,
+                aba: 30,
+                abd: 8,
+                sp: 0,
+                sbr: 0,
+                sbo: 0,
+                spr: 0,
+                spo: 0,
+            });
+            onTestFinished(() => vi.restoreAllMocks());
+            const text = { width: 4, ba: 12, bd: 3, aba: 12, abd: 3, sp: 0, sbr: 0, sbo: 0, spr: 0, spo: 0 };
+            const number = (flavor: DocumentFlavor) => createSkeletonBulletGlyph({
+                content: 'I',
+                raw: 'I',
+                ts: { fs: 10 },
+                width: 4,
+                bBox: text,
+                xOffset: 0,
+                left: 0,
+                glyphType: GlyphType.LETTER,
+                streamType: DataStreamTreeTokenType.LETTER,
+                isJustifiable: false,
+                adjustability: { stretchability: [0, 0], shrinkability: [0, 0] },
+                count: 1,
+            } as IDocumentSkeletonGlyph, {
+                listId: 'empty-number',
+                symbol: '',
+                ts: { fs: 30 },
+                startIndexItem: 1,
+            }, 10, getDocumentCompatibilityPolicy(flavor));
+            const word = number(DocumentFlavor.TRADITIONAL);
+            expect(word.content).toBe('');
+            expect([word.bBox.ba, word.bBox.bd, word.bBox.width]).toEqual([12, 3, 0]);
+            expect([number(DocumentFlavor.MODERN).bBox.ba, number(DocumentFlavor.MODERN).bBox.bd]).toEqual([30, 8]);
+        });
+
         it('draws the box of a bullet that is not a check list as a glyph of its font', () => {
             // A box of Wingdings 2 in a Word list (F0A3, U+2610) is a glyph, as Word draws it: the checkbox shape,
             // which the PDF does not paint, belongs to the check lists of Univer only.
