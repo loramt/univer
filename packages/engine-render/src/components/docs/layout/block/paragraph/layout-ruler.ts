@@ -898,7 +898,8 @@ function _appendFittingGlyphs(
             // The line opens the page: on the next page its notes would have no more room, without end.
             bodyLimit = ctx.footnoteLayout.getBodyLimit(lastPage, pages, sectionBreakConfig, bodyBottom, glyphGroup, true);
         }
-        if (bodyBottom > bodyLimit + LINE_LAYOUT_OVERFLOW_TOLERANCE) {
+        // The line passes the limit its notes leave as it passes its room: exactly in a Word document.
+        if (lineRoom.overflows(lastPage, paragraphConfig, bodyBottom, bodyLimit)) {
             const column = currentLine.parent;
             const cachedGlyphs = __getGlyphGroupByLine(currentLine);
             column.lines.pop();
@@ -2792,7 +2793,8 @@ function _updateAndPositionTable(
         // Moving the table gives its notes more room only when something comes before it on the page. A table, or the
         // part of one, that opens the page stays there (on the next page it would open the page just the same,
         // without end), and the notes that cannot start on its page start on the next one.
-        if (top + height > bodyLimit + LINE_LAYOUT_OVERFLOW_TOLERANCE && !opensPage) {
+        // The table passes the limit its notes leave as a line passes its room: exactly in a Word document.
+        if (blockPassesRoom(isTraditionalDocumentCompatibility(sectionBreakConfig.documentCompatibilityPolicy), top + height, bodyLimit) && !opensPage) {
             const previousLine = column.lines[column.lines.length - 1];
             const bodyBottom = previousLine ? section.top + previousLine.top + previousLine.lineHeight : section.top;
             ctx.footnoteLayout.getBodyLimit(page, pages, sectionBreakConfig, bodyBottom);

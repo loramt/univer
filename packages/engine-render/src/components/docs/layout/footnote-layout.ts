@@ -29,7 +29,7 @@ import type { ILayoutContext } from './tools';
 import { DocumentSkeletonPageType } from '../../../basics/i-document-skeleton-cached';
 import { getDocumentCompatibilityPolicy, isTraditionalDocumentCompatibility } from '../document-compatibility';
 import { DocumentViewModel } from '../view-model/document-view-model';
-import { endsPastRoom } from './block/paragraph/line-room';
+import { blockPassesRoom, endsPastRoom } from './block/paragraph/line-room';
 import { dealWithSection } from './block/section';
 import { createSkeletonLetterGlyph } from './model/glyph';
 import {
@@ -975,7 +975,9 @@ export class DocumentFootnoteLayout {
                 this._appendFollowing(plan.following, notePages.slice(1), reference, true);
                 continue;
             }
-            if (first.height > available + 2) {
+            // The first part of the note fits the room below the body as a line fits its room: exactly in a Word
+            // document. Univer let it pass by 2 px, and the line of its reference stayed above it over the separator.
+            if (blockPassesRoom(isTraditionalDocumentCompatibility(config.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy()), first.height, available)) {
                 if (!keepReferences && (page.sections.some((section) => section.columns.some((column) => column.lines.length > 0)) ||
                     plan.fragments.length > 0)) {
                     return undefined;

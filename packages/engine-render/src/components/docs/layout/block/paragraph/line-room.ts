@@ -38,9 +38,15 @@ export function blockPassesRoom(traditional: boolean, bottom: number, limit: num
     return traditional ? endsPastRoom(bottom, limit) : bottom - limit > LINE_LAYOUT_OVERFLOW_TOLERANCE;
 }
 
-/** Whether the page compares its lines with their room exactly, as Word does: the body and the cells of Word documents. */
+/**
+ * Whether the page compares its lines with their room exactly, as Word does: the body, the cells and the notes of Word
+ * documents. The lines of a note fill the room that the body leaves at the foot of the page, and the first part of a
+ * note fits that room as they do: with the tolerance, a note's last line on the page passed the room by up to 2 px, and
+ * the line of its reference stayed above it, over the separator.
+ */
 export function comparesExactly(page: IDocumentSkeletonPage, paragraphConfig: IParagraphConfig): boolean {
-    return (page.type === DocumentSkeletonPageType.CELL || page.type === DocumentSkeletonPageType.BODY) &&
+    return (page.type === DocumentSkeletonPageType.CELL || page.type === DocumentSkeletonPageType.BODY ||
+        page.type === DocumentSkeletonPageType.NOTE) &&
         isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy);
 }
 
