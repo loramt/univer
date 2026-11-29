@@ -376,11 +376,17 @@ describe('docs font and baseline extension', () => {
             fontStyle: { fontString: '13.333333333333334px Arial', fontSize: 10, originFontSize: 10, fontFamily: 'Arial', fontCache: '' },
         } as any));
 
-        const xs = TestContext.fillText.mock.calls.map((call: unknown[]) => Number(call[1]) - 100);
+        const dots = TestContext.fillText.mock.calls.filter((call: unknown[]) => call[0] === '.');
+        const xs = dots.map((call: unknown[]) => Number(call[1]) - 100);
         expect(xs.length).toBe(count);
         expect(xs[0]).toBeCloseTo(first * step);
         expect(xs[count - 1]).toBeCloseTo(last * step);
-        expect(TestContext.fillText.mock.calls.every((call: unknown[]) => call[0] === '.')).toBe(true);
+        // then the tab itself, as Word's PDF writes it: a space where the last leader character ends
+        const tab = TestContext.fillText.mock.calls.at(-1) as unknown[];
+        expect(TestContext.fillText.mock.calls.length).toBe(count + 1);
+        expect(tab[0]).toBe('\t');
+        expect(Number(tab[1]) - 100).toBeCloseTo(last * step + 10 * 4 / 3 * em);
+        expect(tab[2]).toBe(20);
     });
 
     it('does not paint positioned tabs when no leader is configured', () => {

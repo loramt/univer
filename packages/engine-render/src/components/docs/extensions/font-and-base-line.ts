@@ -439,6 +439,7 @@ export class FontAndBaseLine extends docExtension {
         if (glyph.glyphType === GlyphType.TAB && (glyph.tabLeader != null || glyph.ts?.textAdvance !== undefined)) {
             if (glyph.tabLeader != null) {
                 const leader = this._getTabLeaderCharacter(glyph.tabLeader);
+                let leaderEnd = spanPointWithFont.x;
                 if (leader) {
                     const leaderWidth = ctx.measureText(leader).width;
                     const { pageLeft } = this.extensionOffset;
@@ -454,14 +455,19 @@ export class FontAndBaseLine extends docExtension {
                         const start = spanPointWithFont.x - pageLeft;
                         for (let x = Math.ceil(start / step - 1e-6) * step; x + step <= start + width + 1e-6; x += step) {
                             this._paintText(ctx, glyph, leader, pageLeft + x, spanPointWithFont.y);
+                            leaderEnd = pageLeft + x + leaderWidth;
                         }
                     } else {
                         const count = leaderWidth > 0 ? Math.floor(width / leaderWidth) : 0;
                         if (count > 0) {
                             this._paintText(ctx, glyph, leader.repeat(count), spanPointWithFont.x, spanPointWithFont.y);
+                            leaderEnd = spanPointWithFont.x + count * leaderWidth;
                         }
                     }
                 }
+                // Word's PDF writes the tab itself as a space where its leader ends: the canvas draws a tab as a space,
+                // which shows nothing, and a PDF painted from the canvas reads the leader apart from the text after it
+                ctx.fillText('\t', leaderEnd, spanPointWithFont.y);
             }
             return;
         }
