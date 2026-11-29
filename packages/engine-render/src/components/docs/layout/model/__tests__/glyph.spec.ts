@@ -765,6 +765,55 @@ describe('Glyph utils test cases', () => {
             measureSpy.mockRestore();
         });
 
+        it('gives a picture bullet of a Word document its picture on the baseline, four fifths of the font size high', () => {
+            // The Mosaico of Golden Group, pages 349 and 350: a picture of 15 x 15 px for a bullet of 10 pt is 8.04 pt
+            // square in Word's PDF, on the baseline; a picture twice as wide is twice as wide at that height. The line
+            // takes it only where it is higher than the text. A document that is not Word's keeps the character.
+            vi.spyOn(FontCache, 'getTextSize').mockReturnValue({
+                width: 6,
+                ba: 14,
+                bd: 3,
+                aba: 14,
+                abd: 3,
+                sp: 0,
+                sbr: 0,
+                sbo: 0,
+                spr: 0,
+                spo: 0,
+            });
+            onTestFinished(() => vi.restoreAllMocks());
+            const paragraphGlyph = {
+                content: 'I',
+                raw: 'I',
+                ts: { ff: 'Arial', fs: 10 },
+                width: 4,
+                bBox: { width: 4, ba: 12, bd: 3, aba: 12, abd: 3, sp: 0, sbr: 0, sbo: 0, spr: 0, spo: 0 },
+                xOffset: 0,
+                left: 0,
+                glyphType: GlyphType.LETTER,
+                streamType: DataStreamTreeTokenType.LETTER,
+                isJustifiable: false,
+                adjustability: { stretchability: [0, 0], shrinkability: [0, 0] },
+                count: 1,
+            } as IDocumentSkeletonGlyph;
+            const bullet = (width: number, flavor: DocumentFlavor) => createSkeletonBulletGlyph(paragraphGlyph, {
+                listId: 'picture-list',
+                symbol: '\u2022',
+                ts: { ff: 'Symbol', fs: 10 },
+                startIndexItem: 1,
+                imageSource: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=',
+                imageSize: { width, height: 15 },
+            }, 10, getDocumentCompatibilityPolicy(flavor));
+            const square = bullet(15, DocumentFlavor.TRADITIONAL);
+            expect(square.picture?.source).toBe('data:image/gif;base64,R0lGODlhAQABAAAAACw=');
+            expect(square.picture?.height).toBeCloseTo(8 * 4 / 3);
+            expect(square.picture?.width).toBeCloseTo(8 * 4 / 3);
+            // the text's ascent (12) is higher than the picture (10.67): the line keeps the text's
+            expect(square.bBox.ba).toBe(12);
+            expect(bullet(30, DocumentFlavor.TRADITIONAL).picture?.width).toBeCloseTo(16 * 4 / 3);
+            expect(bullet(15, DocumentFlavor.MODERN).picture).toBeUndefined();
+        });
+
         it('draws the box of a bullet that is not a check list as a glyph of its font', () => {
             // A box of Wingdings 2 in a Word list (F0A3, U+2610) is a glyph, as Word draws it: the checkbox shape,
             // which the PDF does not paint, belongs to the check lists of Univer only.

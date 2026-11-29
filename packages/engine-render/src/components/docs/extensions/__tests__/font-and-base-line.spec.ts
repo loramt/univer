@@ -389,6 +389,28 @@ describe('docs font and baseline extension', () => {
         expect(tab[2]).toBe(20);
     });
 
+    it('paints the picture of a picture bullet on the baseline instead of its character', () => {
+        // A picture bullet of Word (w:numPicBullet): the layout sizes it (createSkeletonBulletGlyph), the renderer draws
+        // its picture with its bottom on the baseline once the picture is loaded, and never its character.
+        const extension = new FontAndBaseLine() as unknown as ITestableFontAndBaseLine;
+        const TestContext = createContext() as MockRenderContext & { drawImage: ReturnType<typeof vi.fn> };
+        TestContext.drawImage = vi.fn();
+        const source = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+        extension._textFillImageCache.set(source, { complete: true, naturalWidth: 15 });
+        extension.extensionOffset = {
+            spanPointWithFont: Vector2.create(12, 20),
+            spanStartPoint: Vector2.create(10, 10),
+            centerPoint: Vector2.create(8, 8),
+            renderConfig: { vertexAngle: 0, centerAngle: 0 },
+        };
+        extension.draw(TestContext, DEFAULT_SCALE, createGlyph('\u2022', {
+            glyphType: GlyphType.LIST,
+            picture: { source, width: 10.5, height: 10.5 },
+        } as any));
+        expect(TestContext.drawImage).toHaveBeenCalledWith(expect.anything(), 12, 20 - 10.5, 10.5, 10.5);
+        expect(TestContext.fillText).not.toHaveBeenCalled();
+    });
+
     it('does not paint positioned tabs when no leader is configured', () => {
         const extension = new FontAndBaseLine();
         const TestContext = createContext();

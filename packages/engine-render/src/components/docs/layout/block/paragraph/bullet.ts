@@ -121,6 +121,13 @@ function _getBulletSke(
         glyphType,
         glyphSymbol,
     } = nesting;
+    // A picture bullet of Word (`w:numPicBullet`): the level gives the picture and its size in the file, and the
+    // character stays for what cannot draw it (the .docx, a document that is not Word's).
+    const picture = (nesting as INestingLevel & { glyphPicture?: { source?: unknown; width?: unknown; height?: unknown } }).glyphPicture;
+    const pictureSource = typeof picture?.source === 'string' && picture.source !== '' ? picture.source : undefined;
+    const pictureSize = pictureSource != null && Number(picture?.width) > 0 && Number(picture?.height) > 0
+        ? { width: Number(picture!.width), height: Number(picture!.height) }
+        : undefined;
 
     const textStyle = { ...textStyleConfig, ...textStyleFirst };
     const fontStyle = getDocumentFontStyle(textStyle, fontPolicy?.fontFamilyFallbacks, fontPolicy?.fontFamilyClasses, documentCompatibilityPolicy);
@@ -164,7 +171,8 @@ function _getBulletSke(
         bulletType: glyphSymbol ? false : !!glyphType, // Default is unordered list, only ordered if glyphSymbol is empty and glyphType is not empty
         compactSpacing,
         preserveTextLineHeight,
-        imageSource,
+        imageSource: imageSource ?? pictureSource,
+        ...(imageSource == null && pictureSize ? { imageSize: pictureSize } : {}),
         paragraphProperties: nesting.paragraphProperties,
     };
 }

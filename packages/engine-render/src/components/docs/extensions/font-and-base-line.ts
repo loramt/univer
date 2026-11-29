@@ -97,6 +97,11 @@ export class FontAndBaseLine extends docExtension {
             return;
         }
 
+        if (glyph.picture) {
+            this._drawPicture(ctx, glyph.picture, spanPointWithFont);
+            return;
+        }
+
         const currentKerning = ctx.fontKerning;
         const fontKerning = fontStyle?.fontKerning ?? 'auto';
         if (currentKerning != null && currentKerning !== fontKerning) {
@@ -333,6 +338,15 @@ export class FontAndBaseLine extends docExtension {
         pattern?.setTransform?.(new DOMMatrix().translate(bounds.left, bounds.top));
 
         return pattern;
+    }
+
+    /** A picture bullet: its picture on the baseline, as wide and as high as the layout made it (createSkeletonBulletGlyph). */
+    private _drawPicture(ctx: UniverRenderingContext, picture: { source: string; width: number; height: number }, point: Vector2) {
+        const image = this._getTextFillImage(picture.source);
+        if (image == null || image.naturalWidth === 0) {
+            return;
+        }
+        ctx.drawImage(image, point.x, point.y - picture.height, picture.width, picture.height);
     }
 
     private _getTextFillImage(source: string): HTMLImageElement | null {

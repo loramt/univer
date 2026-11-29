@@ -342,6 +342,8 @@ export interface IDocumentSkeletonGlyph {
     endsLine?: boolean;
     width: number; // cum width
     bBox: IDocumentSkeletonBoundingBox; // bBox: size of glyph
+    /** The picture a bullet draws instead of its character (a picture bullet of Word: `w:numPicBullet`), in px. */
+    picture?: { source: string; width: number; height: number };
     /**
      * The size of the paragraph mark of a line that holds only a manual page break, which the line does not take
      * (linebreaking): Word gives the line the height of a line of that mark (layout-ruler, pageBoundaryHeight).
@@ -398,6 +400,8 @@ export interface IDocumentSkeletonBullet {
     compactSpacing?: boolean;
     preserveTextLineHeight?: boolean;
     imageSource?: string;
+    /** The width and height of the picture of `imageSource` as the file gives it, of which only the ratio counts. */
+    imageSize?: { width: number; height: number };
     paragraphProperties?: IParagraphProperties;
     // bp: number; // bulletPosition distance from list to page edge
     // ti: number; // textIndent distance from content to list, take Max(textIndent, followWith+)
