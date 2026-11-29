@@ -89,6 +89,7 @@ import type { DataStreamTreeNode } from '../view-model/data-stream-tree-node';
 import type { DocumentViewModel } from '../view-model/document-view-model';
 import type { DocumentEndnoteLayout } from './endnote-layout';
 import type { DocumentFootnoteLayout } from './footnote-layout';
+import type { IPageReference } from './header-footer-field';
 import type { Hyphen } from './hyphenation/hyphen';
 import type { LanguageDetector } from './hyphenation/language-detector';
 import type { INoteReferenceLayout } from './note-numbering';
@@ -2178,6 +2179,13 @@ export interface ILayoutContext {
     };
     headerFooterFieldPageNumbers?: Map<string, IHeaderFooterFieldPageNumber[]>;
     fieldPageCount?: number;
+    /**
+     * The pages of the bookmarks the PAGEREF fields of the body point to, as the last pass laid them out (name →
+     * page): the fields show them, and the layout is done again while they change (_prepareFieldCountRetry).
+     */
+    fieldReferencePages?: Map<string, IPageReference>;
+    /** The pages of the bookmarks of the passes before, to stop when they come back. */
+    fieldReferenceCandidates?: Set<string>;
     hasPageCountDependentFields?: boolean;
     fieldCountCandidates?: Set<number>;
     fieldCountCycle?: boolean;

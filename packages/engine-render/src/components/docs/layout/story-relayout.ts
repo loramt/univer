@@ -67,6 +67,8 @@ export function layoutStoriesForFieldRetry(ctx: ILayoutContext, retry: ILayoutCo
     if (
         creations == null ||
         creations.length === 0 ||
+        // The pages of the PAGEREF fields of the body changed: the body is laid out again with them.
+        retry.fieldReferencePages !== ctx.fieldReferencePages ||
         ctx.headerFooterReferenceResolver != null ||
         retry.headerFooterReferenceResolver != null ||
         (retry.headerFooterReferenceBodies?.size ?? 0) > 0 ||

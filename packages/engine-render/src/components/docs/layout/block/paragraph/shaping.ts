@@ -46,7 +46,7 @@ import {
 } from '../../../../../basics/tools';
 import { getDocsCustomBlockRenderViewport } from '../../../custom-block-render-viewport';
 import { getDocumentCompatibilityPolicy, getDocumentFontStyle, isTraditionalDocumentCompatibility } from '../../../document-compatibility';
-import { resolveHeaderFooterFieldGlyph } from '../../header-footer-field';
+import { resolveHeaderFooterFieldGlyph, resolvePageReferenceFieldGlyph } from '../../header-footer-field';
 import { Lang } from '../../hyphenation/lang';
 import { Break, BreakPointType } from '../../line-breaker/break';
 import { LineBreakerHyphenEnhancer } from '../../line-breaker/enhancers/hyphen-enhancer';
@@ -869,6 +869,31 @@ export function shaping(
                 shapedGlyphs[glyphIndex] = {
                     ...resolved,
                     fieldLayoutContent: layoutContent === resolved.content ? undefined : layoutContent,
+                    width: Math.max(0, glyph.width + widthDelta),
+                    bBox: { ...glyph.bBox, width: Math.max(0, glyph.bBox.width + widthDelta) },
+                };
+            }
+        } else if (ctx.fieldReferencePages?.size && viewModel === ctx.viewModel) {
+            // The PAGEREF fields of the body show the pages of their bookmarks as the last layout found them
+            // (DocumentSkeleton._prepareFieldCountRetry), measured as the text around them.
+            const ranges = viewModel.getBody()?.customRanges ?? [];
+            let index = paragraphNode.contentStartIndex + last;
+            for (let glyphIndex = 0; glyphIndex < shapedGlyphs.length; glyphIndex++) {
+                const glyph = shapedGlyphs[glyphIndex];
+                const resolved = resolvePageReferenceFieldGlyph(glyph, index, index + glyph.count - 1, ranges, ctx.fieldReferencePages);
+                index += glyph.count;
+                if (resolved === glyph) {
+                    continue;
+                }
+                const font = glyph.fontStyle?.fontString;
+                const fromFiles = isTraditionalDocumentCompatibility(getDocumentCompatibilityPolicy(ctx.dataModel.documentStyle.documentFlavor));
+                const size = glyph.fontStyle?.fontSize ?? 0;
+                const widthDelta = resolved.content && font
+                    ? (FontCache.measureTextWidth(resolved.content, font, size, fromFiles) - FontCache.measureTextWidth(glyph.content, font, size, fromFiles)) *
+                    getTextHorizontalScale(glyph.ts?.sa)
+                    : -glyph.width;
+                shapedGlyphs[glyphIndex] = {
+                    ...resolved,
                     width: Math.max(0, glyph.width + widthDelta),
                     bBox: { ...glyph.bBox, width: Math.max(0, glyph.bBox.width + widthDelta) },
                 };

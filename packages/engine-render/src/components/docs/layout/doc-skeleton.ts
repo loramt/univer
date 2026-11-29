@@ -76,6 +76,7 @@ import type {
     IDocumentLayoutProtectedPageRange,
     IDocumentLayoutProtectedRange,
 } from './document-layout-types';
+import type { IPageReference } from './header-footer-field';
 import type { IDocumentPaginationMetrics, IHeaderFooterFieldPageNumber, ILayoutContext } from './tools';
 import {
     BreakType,
@@ -110,10 +111,12 @@ import {
 } from './document-layout-page-patch';
 import { DocumentEndnoteLayout, getEndnoteFlowBottom } from './endnote-layout';
 import { DocumentFootnoteLayout } from './footnote-layout';
+import { getPageReferenceBookmark } from './header-footer-field';
 import { getHeaderFooterReferenceOffsetMap } from './header-footer-reference-projection';
 import { Hyphen } from './hyphenation/hyphen';
 import { Lang } from './hyphenation/lang';
 import { LanguageDetector } from './hyphenation/language-detector';
+import { warnLayout } from './layout-warnings';
 import { createSkeletonPage, getNextSkeletonPageNumber } from './model/page';
 import { createSkeletonSection } from './model/section';
 import { formatNoteNumber, resolveNoteReferences } from './note-numbering';
@@ -1214,6 +1217,12 @@ function getSegmentPageFromRelativePath(
     return null;
 }
 
+/**
+ * How many layouts the pages of the PAGEREF fields of a body may take to settle: a field that shows a page moves the
+ * text after it, and the page of a bookmark can move with it. They settle in two layouts, rarely three.
+ */
+const MAX_PAGE_REFERENCE_PASSES = 6;
+
 export class DocumentSkeleton extends Skeleton {
     private _referenceLayoutSnapshot?: IDocumentData;
     private _calculatedDataModel?: DocumentDataModel;
@@ -1241,6 +1250,8 @@ export class DocumentSkeleton extends Skeleton {
     private _paginationMetrics: Nullable<IDocumentPaginationMetrics> = null;
 
     private _completedPageCount: number | undefined;
+    /** The pages of the bookmarks of the PAGEREF fields in the last complete layout, where the next one starts from. */
+    private _completedReferencePages: Map<string, IPageReference> | undefined;
     private _lastCompleteSkeletonData: Nullable<IDocumentSkeletonCached> = null;
     private _completedHeadingCollapseSignature = '[]';
     private _publishedHeadingCollapseSignature = '[]';
@@ -1308,6 +1319,7 @@ export class DocumentSkeleton extends Skeleton {
         this._referenceLayoutSnapshot = undefined;
         this._lastCompleteSkeletonData = null;
         this._completedPageCount = undefined;
+        this._completedReferencePages = undefined;
         this._pendingInvalidationAnchor = null;
         this._externalLayoutProgress = null;
         this._externalProtectedPages = null;
@@ -1378,6 +1390,7 @@ export class DocumentSkeleton extends Skeleton {
         this._completedHeadingCollapseSignature = this._getHeadingCollapseSignature();
         this._publishedHeadingCollapseSignature = this._completedHeadingCollapseSignature;
         this._completedPageCount = this._skeletonData?.pages.length;
+        this._completedReferencePages = ctx.fieldReferencePages;
         this._pendingInvalidationAnchor = null;
         this._paginationMetrics = ctx.paginationMetrics ?? null;
         this._calculatedDataModel = dataModel;
@@ -2338,6 +2351,7 @@ export class DocumentSkeleton extends Skeleton {
                 this._lastCompleteSkeletonData = state.ctx.skeleton;
                 this._completedHeadingCollapseSignature = this._getHeadingCollapseSignature();
                 this._completedPageCount = state.ctx.skeleton?.pages.length;
+                this._completedReferencePages = state.ctx.fieldReferencePages;
                 this._pendingInvalidationAnchor = null;
             }
             this._skeletonData = isFinalPublication
@@ -5359,8 +5373,57 @@ export class DocumentSkeleton extends Skeleton {
         return this._completedPageCount;
     }
 
+    /**
+     * The pages of the bookmarks the PAGEREF fields of the body point to, as this pass laid them out: a bookmark is on
+     * the page whose text holds the character it starts at. Undefined for a body without such fields.
+     */
+    private _measurePageReferences(ctx: ILayoutContext): Map<string, IPageReference> | undefined {
+        const ranges = ctx.viewModel.getBody()?.customRanges ?? [];
+        const names = new Set<string>();
+        for (const range of ranges) {
+            if (range.rangeType === CustomRangeType.FIELD && String(range.properties?.fieldType ?? '').toUpperCase() === 'PAGEREF') {
+                const name = getPageReferenceBookmark(range.properties?.instruction);
+                if (name) {
+                    names.add(name);
+                }
+            }
+        }
+        if (names.size === 0) {
+            return undefined;
+        }
+        const measuredPages = ctx.skeleton.pages.map(clonePageFlowForPublish);
+        updateBlockIndex(measuredPages, -1, ctx.docsConfig.documentCompatibilityPolicy);
+        const pages = new Map<string, IPageReference>();
+        for (const range of ranges) {
+            const name = range.rangeType === CustomRangeType.BOOKMARK ? String(range.properties?.name ?? '') : '';
+            if (!names.has(name) || pages.has(name)) {
+                continue;
+            }
+            const page = measuredPages.find((candidate) => candidate.st <= range.startIndex && range.startIndex <= candidate.ed);
+            if (page) {
+                pages.set(name, { pageNumber: page.pageNumber, pageNumberFormat: page.pageNumberFormat });
+            }
+        }
+        return pages;
+    }
+
     private _prepareFieldCountRetry(ctx: ILayoutContext): ILayoutContext | null {
-        if (!ctx.hasPageCountDependentFields && !ctx.headerFooterReferenceResolver) {
+        // The PAGEREF fields of the body show the pages of their bookmarks: the layout is done again while they change,
+        // and stops when they come back to those of a pass before.
+        const references = this._measurePageReferences(ctx);
+        const referencesSignature = (pages?: Map<string, IPageReference>): string => JSON.stringify(
+            [...(pages ?? [])].sort(([left], [right]) => left.localeCompare(right))
+        );
+        const referencesChanged = referencesSignature(references) !== referencesSignature(ctx.fieldReferencePages);
+        // Pages that come back to those of a pass before, or that keep changing, end the passes: the fields keep the
+        // pages of the last one, with a warning.
+        const referencesCycle = referencesChanged &&
+            ((ctx.fieldReferenceCandidates?.has(referencesSignature(references)) ?? false) || (ctx.fieldReferenceCandidates?.size ?? 0) >= MAX_PAGE_REFERENCE_PASSES);
+        if (referencesCycle) {
+            warnLayout(`the pages of the PAGEREF fields did not settle in ${(ctx.fieldReferenceCandidates?.size ?? 0) + 1} layouts: they keep those of the last one`);
+        }
+        const referencesStable = !referencesChanged || referencesCycle;
+        if (!ctx.hasPageCountDependentFields && !ctx.headerFooterReferenceResolver && referencesStable) {
             return null;
         }
         const referenceBodies = new Map<string, IDocumentBody>();
@@ -5411,10 +5474,12 @@ export class DocumentSkeleton extends Skeleton {
                 .map(([key, values]) => [key, values.map((value) => JSON.stringify(value)).sort()])
         );
         const countStable = !ctx.hasPageCountDependentFields || (ctx.fieldPageCount === ctx.skeleton.pages.length && signature(ctx.headerFooterFieldPageNumbers) === signature(pageNumbers));
-        if (countStable && referenceSignature(ctx.headerFooterReferenceBodies) === referenceSignature(referenceBodies)) {
+        if (countStable && referencesStable && referenceSignature(ctx.headerFooterReferenceBodies) === referenceSignature(referenceBodies)) {
             return null;
         }
         const retry = this._prepareLayoutContext();
+        retry.fieldReferencePages = referencesStable ? ctx.fieldReferencePages : references;
+        retry.fieldReferenceCandidates = new Set([...(ctx.fieldReferenceCandidates ?? []), referencesSignature(ctx.fieldReferencePages)]);
         retry.fieldPageCount = ctx.skeleton.pages.length;
         retry.headerFooterFieldPageNumbers = pageNumbers;
         retry.headerFooterReferenceBodies = referenceBodies;
@@ -5486,6 +5551,7 @@ export class DocumentSkeleton extends Skeleton {
             : undefined;
         const ctx: ILayoutContext = {
             fieldPageCount: this.getCompletedPageCount(),
+            fieldReferencePages: this._completedReferencePages,
             hasPageCountDependentFields,
             headerFooterMinimumMargins: hasPageCountDependentFields || headerFooterReferenceResolver ? new Map() : undefined,
             headerFooterReferenceResolver,

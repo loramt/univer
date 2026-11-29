@@ -1,0 +1,122 @@
+/**
+ * Copyright 2023-present DreamNum Co., Ltd.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import type { ICustomRange } from '@univerjs/core';
+import { BooleanNumber, CustomRangeType, DataStreamTreeTokenType, DocumentFlavor, SpacingRule } from '@univerjs/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IDocumentSkeletonPage } from '../../../../basics/i-document-skeleton-cached';
+import { createParagraphLayoutTestBed } from '../block/paragraph/__tests__/create-paragraph-layout-test-bed';
+import { DocumentSkeleton } from '../doc-skeleton';
+import { getPageReferenceBookmark } from '../header-footer-field';
+import { FontCache } from '../shaping-engine/font-cache';
+
+const T = DataStreamTreeTokenType;
+const P = T.PARAGRAPH;
+
+/** The text of the lines of a page of the body, with the values its fields show. */
+function pageText(page: IDocumentSkeletonPage): string[] {
+    return page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines.map((line) =>
+        line.divides.flatMap((divide) => divide.glyphGroup).map((glyph) => glyph.content).join(''))));
+}
+
+/**
+ * A table of contents of `entries` lines, "Capitolo n" and a PAGEREF field to the bookmark of the n-th heading with the
+ * value `cached`, then the headings, each after `filler` lines of 16 on pages of 200 (160 of body): the value the field
+ * shows on each line of the first page, and the pages of the headings.
+ */
+function layout(entries: number, filler: number, cached = '99', instruction = (n: number) => `PAGEREF _Toc${n} \\h`) {
+    Reflect.set(FontCache, '_context', null);
+    FontCache.invalidateMetrics(() => true);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        font: '',
+        measureText(this: CanvasRenderingContext2D, value: string) {
+            return { width: value.length * 4, fontBoundingBoxAscent: 8, fontBoundingBoxDescent: 2, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 };
+        },
+    } as unknown as CanvasRenderingContext2D);
+    let dataStream = '';
+    const customRanges: ICustomRange[] = [];
+    for (let n = 1; n <= entries; n++) {
+        dataStream += `Capitolo ${n}\t`;
+        const start = dataStream.length;
+        dataStream += `${T.CUSTOM_RANGE_START}${cached}${T.CUSTOM_RANGE_END}`;
+        customRanges.push({ rangeId: `field-${n}`, rangeType: CustomRangeType.FIELD, startIndex: start, endIndex: dataStream.length - 1, properties: { fieldType: 'PAGEREF', instruction: instruction(n) } });
+        dataStream += P;
+    }
+    for (let n = 1; n <= entries; n++) {
+        dataStream += Array.from({ length: filler }, (_, k) => `R${n}.${k}${P}`).join('');
+        customRanges.push({ rangeId: `bookmark-${n}`, rangeType: CustomRangeType.BOOKMARK, startIndex: dataStream.length, endIndex: dataStream.length, properties: { name: `_Toc${n}` } });
+        dataStream += `Titolo ${n}${P}`;
+    }
+    const content = dataStream;
+    dataStream += T.SECTION_BREAK;
+    const bed = createParagraphLayoutTestBed(content.slice(0, -1), {
+        body: {
+            dataStream,
+            textRuns: [{ st: 0, ed: dataStream.length, ts: {} }],
+            paragraphs: Array.from(dataStream).flatMap((token, startIndex) => token === P
+                ? [{ startIndex, paragraphId: `p-${startIndex}`, paragraphStyle: { lineSpacing: 16, spacingRule: SpacingRule.EXACT, snapToGrid: BooleanNumber.FALSE } }]
+                : []),
+            sectionBreaks: [{ startIndex: dataStream.length - 1, sectionId: 'body' }],
+            customRanges,
+        },
+        documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, textStyle: { ff: 'Arial', fs: 11 }, pageSize: { width: 400, height: 200 }, marginLeft: 20, marginRight: 20, marginTop: 20, marginBottom: 20 },
+    });
+    const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+    try {
+        skeleton.calculate();
+        const pages = skeleton.getSkeletonData()!.pages;
+        const toc = pageText(pages[0]).filter((line) => line.startsWith('Capitolo')).map((line) => line.replace(/^Capitolo \d+\t/, '').replace(/[\u001E\u001F\r]/g, ''));
+        const headings = Array.from({ length: entries }, (_, k) => pages.findIndex((page) => pageText(page).some((line) => line.startsWith(`Titolo ${k + 1}`))) + 1);
+        return { toc, headings };
+    } finally {
+        bed.viewModel.dispose();
+        bed.dataModel.dispose();
+    }
+}
+
+describe('PAGEREF fields of the body', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('reads the bookmark of its instruction', () => {
+        expect(getPageReferenceBookmark(' PAGEREF _Toc245811565 \\h ')).toBe('_Toc245811565');
+        expect(getPageReferenceBookmark('PAGEREF "nome con spazi" \\p')).toBe('nome con spazi');
+        expect(getPageReferenceBookmark('PAGE')).toBeUndefined();
+    });
+
+    // Word shows in its PDF the pages of the headings, not the values the file saved (the table of contents of the
+    // Mosaico of Golden Group, pages 35 and 36: 36 for 34, 38 for 36).
+    it('shows the page of its bookmark, not the value the file saved', () => {
+        const { toc, headings } = layout(3, 12);
+        expect(headings.every((page) => page > 1)).toBe(true);
+        expect(toc).toEqual(headings.map(String));
+    });
+
+    // A value one digit longer or shorter moves the text after it: the layout is done again until the pages settle.
+    it('shows the page also when its value has another width than the saved one', () => {
+        const { toc, headings } = layout(2, 30, '1');
+        expect(toc).toEqual(headings.map(String));
+    });
+
+    it('keeps the saved value for a switch it does not know and for a bookmark that is not there', () => {
+        expect(layout(1, 12, '99', () => 'PAGEREF _Toc1 \\p').toc).toEqual(['99']);
+        expect(layout(1, 12, '99', () => 'PAGEREF _Altro').toc).toEqual(['99']);
+    });
+
+    it('shows the page in the format its switches ask for', () => {
+        const { toc, headings } = layout(1, 30, '99', () => 'PAGEREF _Toc1 \\* ROMAN');
+        expect(toc).toEqual([['I', 'II', 'III', 'IV', 'V', 'VI'][headings[0] - 1]]);
+    });
+});

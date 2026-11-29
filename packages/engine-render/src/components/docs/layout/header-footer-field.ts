@@ -50,25 +50,92 @@ export function resolveHeaderFooterFieldGlyph(
     let content = '';
     if (startIndex === fieldRange.startIndex + 1) {
         const number = fieldType === 'PAGE' ? pageNumber : pageCount!;
-        content = formatNoteNumber(number, fieldType === 'PAGE' ? pageNumberFormat : undefined);
-        const instruction = String(fieldRange.properties?.instruction ?? '');
-        for (const match of instruction.matchAll(/\\\*\s*(?:"([^"]*)"|([^\s\\]+))/g)) {
-            const format = match[1] ?? match[2];
-            if (/^ARABIC$/i.test(format)) {
-                content = String(number);
-            } else if (/^ROMAN$/i.test(format)) {
-                content = formatNoteNumber(number, format === 'roman' ? 'lowerRoman' : 'upperRoman');
-            } else if (/^ALPHABETIC$/i.test(format)) {
-                content = formatNoteNumber(number, format === 'alphabetic' ? 'lowerLetter' : 'upperLetter');
-            } else if (/^Upper$/i.test(format)) {
-                content = content.toUpperCase();
-            } else if (/^Lower$/i.test(format)) {
-                content = content.toLowerCase();
-            } else if (!/^(MERGEFORMAT|CHARFORMAT)$/i.test(format)) {
-                return glyph;
-            }
+        const formatted = formatFieldNumber(number, fieldType === 'PAGE' ? pageNumberFormat : undefined, String(fieldRange.properties?.instruction ?? ''));
+        if (formatted == null) {
+            return glyph;
         }
+        content = formatted;
     }
 
+    return content === glyph.content ? glyph : { ...glyph, content };
+}
+
+/**
+ * A page number as a field shows it: in the format of its page, or as the field's switches \\* say (ARABIC, ROMAN,
+ * ALPHABETIC, Upper, Lower); undefined for a switch the layout does not know, whose field keeps its last value.
+ */
+export function formatFieldNumber(number: number, pageNumberFormat: string | undefined, instruction: string): string | undefined {
+    let content = formatNoteNumber(number, pageNumberFormat);
+    for (const match of instruction.matchAll(/\\\*\s*(?:"([^"]*)"|([^\s\\]+))/g)) {
+        const format = match[1] ?? match[2];
+        if (/^ARABIC$/i.test(format)) {
+            content = String(number);
+        } else if (/^ROMAN$/i.test(format)) {
+            content = formatNoteNumber(number, format === 'roman' ? 'lowerRoman' : 'upperRoman');
+        } else if (/^ALPHABETIC$/i.test(format)) {
+            content = formatNoteNumber(number, format === 'alphabetic' ? 'lowerLetter' : 'upperLetter');
+        } else if (/^Upper$/i.test(format)) {
+            content = content.toUpperCase();
+        } else if (/^Lower$/i.test(format)) {
+            content = content.toLowerCase();
+        } else if (!/^(MERGEFORMAT|CHARFORMAT)$/i.test(format)) {
+            return undefined;
+        }
+    }
+    return content;
+}
+
+/** The page of a bookmark that a PAGEREF field shows: its number and the format of its page. */
+export interface IPageReference {
+    pageNumber: number;
+    pageNumberFormat?: string;
+}
+
+/** The bookmark a PAGEREF field points to: the first word of its instruction after PAGEREF. */
+export function getPageReferenceBookmark(instruction: unknown): string | undefined {
+    const match = /^\s*PAGEREF\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(String(instruction ?? ''));
+    return match ? match[1] ?? match[2] : undefined;
+}
+
+/**
+ * The glyph of a PAGEREF field with the page of its bookmark, worked out by the last layout (`pages`): the number
+ * replaces the value the file keeps, as Word shows it in its PDF, where the table of contents of the Mosaico of Golden
+ * Group has the pages of its headings and not those the file saved (pages 35 and 36: 36 for 34, 38 for 36). A field
+ * with a switch the layout does not know (\\p, a picture), or whose bookmark has no page, keeps its value.
+ */
+export function resolvePageReferenceFieldGlyph(
+    glyph: IDocumentSkeletonGlyph,
+    startIndex: number,
+    endIndex: number,
+    customRanges: ICustomRange[],
+    pages: ReadonlyMap<string, IPageReference>
+): IDocumentSkeletonGlyph {
+    if (!glyph.content || glyph.raw === DataStreamTreeTokenType.CUSTOM_RANGE_START ||
+        glyph.raw === DataStreamTreeTokenType.CUSTOM_RANGE_END) {
+        return glyph;
+    }
+    const fieldRange = customRanges.find((customRange) =>
+        customRange.rangeType === CustomRangeType.FIELD &&
+        customRange.startIndex <= startIndex &&
+        customRange.endIndex >= endIndex &&
+        String(customRange.properties?.fieldType ?? '').toUpperCase() === 'PAGEREF'
+    );
+    if (!fieldRange) {
+        return glyph;
+    }
+    const instruction = String(fieldRange.properties?.instruction ?? '');
+    const bookmark = getPageReferenceBookmark(instruction);
+    const page = bookmark == null ? undefined : pages.get(bookmark);
+    if (page == null || /\\[pP]\b/.test(instruction)) {
+        return glyph;
+    }
+    let content = '';
+    if (startIndex === fieldRange.startIndex + 1) {
+        const formatted = formatFieldNumber(page.pageNumber, page.pageNumberFormat, instruction);
+        if (formatted == null) {
+            return glyph;
+        }
+        content = formatted;
+    }
     return content === glyph.content ? glyph : { ...glyph, content };
 }
