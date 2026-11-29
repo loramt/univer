@@ -42,9 +42,11 @@ const NOTE_LINES = [3, 7, 4, 2, 9];
 /**
  * The verifier's B1 (probes v7-blocco and v7-annidate-pagine-c55): a fixed table with one row, whose second cell has
  * `filler` paragraphs and a table of 60 rows nested in it (the first row cannot split), with references to five notes
- * in its rows 2, 5, 8, 40 and 45.
+ * in its rows 2, 5, 8, 40 and 45, or to the notes of `notes`: the row of each reference, and the lines of its note,
+ * `noteLineHeight` high when it is given (the lines of the notes are otherwise those of the mocked canvas, a fraction
+ * of a pixel).
  */
-function nestedTableWithNotes(filler: number, pageHeight: number, borderWidth = 1, marginV = 0) {
+function nestedTableWithNotes(filler: number, pageHeight: number, borderWidth = 1, marginV = 0, notes: [number, number][] = [[2, NOTE_LINES[0]], [5, NOTE_LINES[1]], [8, NOTE_LINES[2]], [40, NOTE_LINES[3]], [45, NOTE_LINES[4]]], noteLineHeight?: number) {
     Reflect.set(FontCache, '_context', null);
     FontCache.invalidateMetrics(() => true);
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -53,7 +55,7 @@ function nestedTableWithNotes(filler: number, pageHeight: number, borderWidth = 
             return { width: value.length * 4, fontBoundingBoxAscent: 8, fontBoundingBoxDescent: 2, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 };
         },
     } as unknown as CanvasRenderingContext2D);
-    const references = new Map([[2, 0], [5, 1], [8, 2], [40, 3], [45, 4]]);
+    const references = new Map(notes.map(([row], index) => [row, index]));
     const cell = (content: string) => `${T.TABLE_CELL_START}${content}${T.SECTION_BREAK}${T.TABLE_CELL_END}`;
     const rows = Array.from({ length: 60 }, (_, row) => `${T.TABLE_ROW_START}${cell(`T${row}${P}`)}${cell(`${row === 0 ? 'lungo '.repeat(40) : `misura ${row}`}${references.has(row) ? '￼' : ''}${P}`)}${T.TABLE_ROW_END}`).join('');
     const inner = `${T.TABLE_START}${rows}${T.TABLE_END}`;
@@ -92,9 +94,13 @@ function nestedTableWithNotes(filler: number, pageHeight: number, borderWidth = 
         tableSource: { outer: table('outer', [100, 400], 1, false), inner: table('inner', [80, 300], 60, true) },
         documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, textStyle: { ff: 'Arial', fs: 11 }, pageSize: { width: 600, height: pageHeight }, marginLeft: 20, marginRight: 20, marginTop: 20, marginBottom: 20 },
         notes: Object.fromEntries(marks.map(({ id }, index) => [id, { type: 'footnote' as const, noteId: id, body: {
-            dataStream: noteStream(NOTE_LINES[index]),
-            paragraphs: [...noteStream(NOTE_LINES[index]).matchAll(/\r/g)].map((match, k) => ({ paragraphId: `${id}-${k}`, startIndex: match.index! })),
-            sectionBreaks: [{ sectionId: `${id}-section`, startIndex: noteStream(NOTE_LINES[index]).length - 1 }],
+            dataStream: noteStream(notes[index][1]),
+            paragraphs: [...noteStream(notes[index][1]).matchAll(/\r/g)].map((match, k) => ({
+                paragraphId: `${id}-${k}`,
+                startIndex: match.index!,
+                ...(noteLineHeight ? { paragraphStyle: { lineSpacing: noteLineHeight, spacingRule: SpacingRule.EXACT, snapToGrid: BooleanNumber.FALSE } } : {}),
+            })),
+            sectionBreaks: [{ sectionId: `${id}-section`, startIndex: noteStream(notes[index][1]).length - 1 }],
         } } as IDocumentNote])),
     });
     return bed;
@@ -206,6 +212,31 @@ describe('notes of a table nested in a row that splits', () => {
             NOTE_LINES.forEach((lines, index) => {
                 expect(noteText(pages, `note-${index}`)).toBe(`${Array.from({ length: lines }, (_, i) => `Nota riga ${i + 1}\r`).join('')}\n`);
             });
+        } finally {
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+});
+
+describe('a row of a nested table that ends its part with the reference of a long note', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    // A note too long for its page leaves the part of the row exactly the room down to its reference: the part ends with
+    // the nested row of the reference, and the note starts below it and continues on the next page, as in Word. That
+    // room is where the part ends if it ends after that row: with the end of the slice of the nested table and the
+    // bottom margin of the outer cell, below the line and the margin of its own cell. Measured without them, the room
+    // was the row's alone, the row passed it by the bottom border of its slice (half a border, and the outer cell's
+    // half), went to the next page with its note, and the page before ended earlier with the rest empty (the verifier's
+    // probes v8k-annidata-35 and v8m-annidata, which Univer's tolerance of 4 px had kept as Word does).
+    it.each([[2 / 3, 0], [1, 0], [2 / 3, 2.5]])('keeps the row of the reference and the start of its note on the first page (borders %s, margins %s)', (width, margin) => {
+        const bed = nestedTableWithNotes(0, 400, width, margin, [[12, 80]], 12);
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        try {
+            skeleton.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            expect(referencesOn(pages[0]).has('note-0')).toBe(true);
+            expect((pages[0].notes ?? []).map((fragment) => fragment.noteId)).toContain('note-0');
         } finally {
             bed.viewModel.dispose();
             bed.dataModel.dispose();

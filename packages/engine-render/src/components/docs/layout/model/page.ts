@@ -827,6 +827,20 @@ export function getRowBorderInset(row: ITableRow, edge: 'borderTop' | 'borderBot
     }, 0);
 }
 
+/**
+ * The height that the end of a slice of a table adds below its last row: with cell spacing, the spacing below the row
+ * (none where the slice of a Word document ends at a page break) and the border; without, in a Word document, half the
+ * border, on which the border is centred. The table measures its slices with it, and the notes the part of a row that
+ * a nested table ends.
+ */
+export function getTableSliceBottomHeight(table: ITable, lastRow: ITableRow, traditional: boolean, suppressBottomSpacing = false): number {
+    const spacing = getTableCellSpacing(table, lastRow);
+    if (spacing == null) {
+        return traditional ? getRowBorderInset(lastRow, 'borderBottom', true) : 0;
+    }
+    return (suppressBottomSpacing ? 0 : spacing) + getRowBorderInset(lastRow, 'borderBottom', true) * 2;
+}
+
 export function getRowVerticalInset(table: ITable, index: number, edge: 'top' | 'bottom'): number {
     const row = table.tableRows[index];
     const padding = row.tableCells.reduce((max, cell) => {

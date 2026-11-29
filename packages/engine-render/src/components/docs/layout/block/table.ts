@@ -51,6 +51,7 @@ import {
     createSkeletonCellPages,
     getRowBorderInset,
     getRowVerticalInset,
+    getTableSliceBottomHeight,
     startSkeletonCellPagesBuild,
     stepSkeletonCellPagesBuild,
 } from '../model/page';
@@ -393,12 +394,10 @@ function rollbackListCache(listLevel: Map<string, IParagraphList[][]>, table: Da
 
 function getTableBorderHeight(table: ITable, firstRow: ITableRow, lastRow: ITableRow, traditional: boolean, suppressTopSpacing = false, suppressBottomSpacing = false): number {
     const firstSpacing = getTableCellSpacing(table, firstRow);
-    const lastSpacing = getTableCellSpacing(table, lastRow);
-    const top = firstSpacing == null ? 0 : (suppressTopSpacing ? 0 : firstSpacing) + getRowBorderInset(firstRow, 'borderTop', true) * 2;
-    const bottom = lastSpacing == null ? 0 : (suppressBottomSpacing ? 0 : lastSpacing) + getRowBorderInset(lastRow, 'borderBottom', true) * 2;
-    return top + bottom
-        + (firstSpacing == null && traditional ? getRowBorderInset(firstRow, 'borderTop', true) : 0)
-        + (lastSpacing == null && traditional ? getRowBorderInset(lastRow, 'borderBottom', true) : 0);
+    const top = firstSpacing == null
+        ? (traditional ? getRowBorderInset(firstRow, 'borderTop', true) : 0)
+        : (suppressTopSpacing ? 0 : firstSpacing) + getRowBorderInset(firstRow, 'borderTop', true) * 2;
+    return top + getTableSliceBottomHeight(table, lastRow, traditional, suppressBottomSpacing);
 }
 
 function getTableHorizontalBorderInset(table: ITable): number {

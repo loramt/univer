@@ -27,7 +27,7 @@ import type { IParagraphConfig, ISectionBreakConfig } from '../../../basics/inte
 import type { INoteReferenceLayout } from './note-numbering';
 import type { ILayoutContext } from './tools';
 import { DocumentSkeletonPageType } from '../../../basics/i-document-skeleton-cached';
-import { getDocumentCompatibilityPolicy } from '../document-compatibility';
+import { getDocumentCompatibilityPolicy, isTraditionalDocumentCompatibility } from '../document-compatibility';
 import { DocumentViewModel } from '../view-model/document-view-model';
 import { endsPastRoom } from './block/paragraph/line-room';
 import { dealWithSection } from './block/section';
@@ -37,6 +37,7 @@ import {
     expandCellPageHeightForFlowTables,
     expandCellPageHeightForInlineDrawings,
     getNextSkeletonPageNumber,
+    getTableSliceBottomHeight,
 } from './model/page';
 import { formatNoteNumber } from './note-numbering';
 import {
@@ -275,15 +276,25 @@ function collectPageReferenceIds(page: IDocumentSkeletonPage): string[] {
     return [...new Set(collectPageReferenceGlyphs(page).map((glyph) => glyph.noteId!))];
 }
 
-function collectCellReferenceLines(page: IDocumentSkeletonPage, offset = 0): { top: number; bottom: number; glyphs: IDocumentSkeletonGlyph[] }[] {
+/**
+ * The lines of a cell page that hold note references, with where the part of the row ends if it ends after the line:
+ * the line, the bottom margin of its cell and, for a line of a table nested in the cell, the end of the slice of that
+ * table and the bottom margins of the cells around it (`below`). Without them a part that ends with a row of a nested
+ * table was given the room of the row alone, and the row passed it by the bottom border of its slice: 0.67 px with
+ * borders of half a point (the verifier's probes v8k-annidata-35, v8m-annidata, v8-doppia-52 and v8-alte-57, which
+ * the tolerance of 4 px of Univer kept as Word does).
+ */
+function collectCellReferenceLines(page: IDocumentSkeletonPage, traditional: boolean, offset = 0, below = 0): { top: number; bottom: number; glyphs: IDocumentSkeletonGlyph[] }[] {
     const lines = page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines.flatMap((line) => {
         const glyphs = line.divides.flatMap((divide) => divide.glyphGroup.filter((glyph) => glyph.noteId));
         const top = offset + page.marginTop + section.top + line.top;
-        return glyphs.length > 0 ? [{ top, bottom: top + line.lineHeight + page.marginBottom, glyphs }] : [];
+        return glyphs.length > 0 ? [{ top, bottom: top + line.lineHeight + page.marginBottom + below, glyphs }] : [];
     })));
     for (const table of page.skeTables.values()) {
         for (const row of referenceRows(table.rows)) {
-            lines.push(...row.cells.flatMap((cell) => collectCellReferenceLines(cell, offset + page.marginTop + table.top + row.top)));
+            // the slice ends after this row where the part ends: at a page break, without the spacing below it
+            const end = row.rowSource && table.tableSource ? getTableSliceBottomHeight(table.tableSource, row.rowSource, traditional, true) : 0;
+            lines.push(...row.cells.flatMap((cell) => collectCellReferenceLines(cell, traditional, offset + page.marginTop + table.top + row.top, below + end + page.marginBottom)));
         }
     }
     return lines;
@@ -526,6 +537,7 @@ export class DocumentFootnoteLayout {
              * below the slice as it is laid out on the page.
              */
             measureRow: (table: IDocumentSkeletonTable, rows: IDocumentSkeletonTable['rows'], previousHeights?: readonly number[], startsOnNextPage = false, borders: readonly [number, number] = [0, 0]): number[] | 'next-page' | undefined => {
+                const traditional = isTraditionalDocumentCompatibility(config.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy());
                 let measurePage = { ...current, skeTables: new Map(current.skeTables) };
                 const measurePages = [measurePage];
                 this._inherited.set(measurePage, this._getInherited(current, pages, config));
@@ -555,7 +567,7 @@ export class DocumentFootnoteLayout {
                     const available = heights[index] ?? contentHeight - offset - border;
                     const lines = row.cells
                         // A fragment that ends before a line also keeps the bottom margin of the line's cell.
-                        .flatMap((cell) => collectCellReferenceLines(cell).map((line) => ({
+                        .flatMap((cell) => collectCellReferenceLines(cell, traditional).map((line) => ({
                             ...line,
                             cell,
                             split: line.top + (cell.marginBottom ?? 0),
