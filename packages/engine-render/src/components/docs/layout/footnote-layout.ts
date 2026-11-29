@@ -18,6 +18,7 @@ import type { IDocumentNoteDecoration } from '@univerjs/core';
 import { ColumnSeparatorType, CustomRangeType, DataStreamTreeTokenType, DocumentDataModel, GridType } from '@univerjs/core';
 import type {
     IDocumentSkeletonGlyph,
+    IDocumentSkeletonLine,
     IDocumentSkeletonNote,
     IDocumentSkeletonNoteDecoration,
     IDocumentSkeletonPage,
@@ -798,6 +799,12 @@ export class DocumentFootnoteLayout {
         this._pages.set(page, plan);
         this._position(page, plan, bodyBottom);
         return planBodyLimit(contentHeight, plan);
+    }
+
+    /** Whether the lines hold the reference of a note laid out at the foot of the page. */
+    holdsReference(lines: readonly IDocumentSkeletonLine[]): boolean {
+        return lines.some((line) => line.divides.some((divide) => divide.glyphGroup.some((glyph) =>
+            glyph.noteId != null && this._references.has(glyph.noteId))));
     }
 
     /** Whether, with the body ending at bodyBottom and these references, a note that starts on the page continues. */
