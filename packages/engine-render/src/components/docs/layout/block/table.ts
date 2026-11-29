@@ -667,7 +667,7 @@ export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): 
             state.columnIndex,
             firstCellPageHeight,
             pageContentHeight,
-            state.cellPageHeights ?? nestedCellPageHeights
+            joinRowPageHeights(state.cellPageHeights, nestedCellPageHeights)
         );
         if (!stepSkeletonCellPagesBuild(state.pendingCellBuild)) {
             return false;
@@ -683,7 +683,7 @@ export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): 
                 state.columnIndex,
                 firstCellPageHeight,
                 pageContentHeight,
-                state.cellPageHeights ?? nestedCellPageHeights
+                joinRowPageHeights(state.cellPageHeights, nestedCellPageHeights)
             )
             : state.pendingCellBuild.pages;
         state.pendingCellBuild = null;
@@ -1050,6 +1050,44 @@ function getBodyCellPageHeights(
     return heights;
 }
 
+/**
+ * The heights of the pages of a row's cells: those its notes left (measured, up to the last page they made lower;
+ * measureRow) and after them the heights of the pages without notes (getNestedCellPageHeights, getBodyCellPageHeights).
+ * A row of the body whose notes made a page lower took the height of its first page for every page after it: on pages
+ * higher than the first its cells held less than Word puts there, and a table inside them less on each page (the
+ * verifier's probe v16-quadrupla-prima-alta-50, QN of the sixteenth check).
+ */
+function joinRowPageHeights(measured: readonly number[] | undefined, pages: readonly number[] | undefined): readonly number[] | undefined {
+    if (measured == null || pages == null || pages.length <= measured.length) {
+        return measured ?? pages;
+    }
+    return [...measured, ...pages.slice(measured.length)];
+}
+
+/**
+ * The room of the pages of a row's cells after the first, those it has no heights of its own for. For a table of the
+ * body, or a document that is not Word, the room of the page it is on. A table inside a cell in a Word document goes on
+ * on the cell's later pages, which are as high as its page size says (the pages after those the cell has heights for):
+ * the cell's page it is on is the rest of a page when the cell's table started low on it. With three tables inside each
+ * other, a row whose cell held the innermost one took that rest for each of its pages: six rows on each page from the
+ * third, and the rest of the page empty (the verifier's probe v16-quadrupla-prima-alta-50, QN of the sixteenth check).
+ * The room never gets lower than the page's: the cell's later pages are not lower than the page it is on.
+ */
+function getFollowingCellPagesHeight(
+    curPage: IDocumentSkeletonPage,
+    cache: ICreateTableCache,
+    sectionBreakConfig: ISectionBreakConfig,
+    traditional: boolean,
+    hasRepeatHeader: boolean
+): number {
+    const current = getAvailableHeight(curPage, cache, hasRepeatHeader);
+    const slicePageHeight = sectionBreakConfig.pageSize?.height;
+    if (!traditional || curPage.type !== DocumentSkeletonPageType.CELL || slicePageHeight == null || !Number.isFinite(slicePageHeight)) {
+        return current;
+    }
+    return Math.max(current, getAvailableHeight(curPage, { ...cache, slicePageHeight }, hasRepeatHeader));
+}
+
 interface ITableRowPageHeights {
     /** The row does not fit in what is left of the page and starts the next one. */
     opensNewPage: boolean;
@@ -1087,7 +1125,7 @@ function getTableRowPageHeights(
     // Whole final rows still reserve the complete frame when they are appended.
     const firstBorderHeight = getTableBorderHeight(table, firstRowSource, rowSource, traditional, suppressContinuationTopSpacing && skeTables.length > 1, traditional && (canRowSplit || hasFollowingRows));
     const nextBorderHeight = getTableBorderHeight(table, rowSource, rowSource, traditional, suppressContinuationTopSpacing);
-    const pageContentHeight = getAvailableHeight(curPage, cache, traditional && !isRepeatRow && row >= cache.repeatRows.length) - nextBorderHeight;
+    const pageContentHeight = getFollowingCellPagesHeight(curPage, cache, sectionBreakConfig, traditional, traditional && !isRepeatRow && row >= cache.repeatRows.length) - nextBorderHeight;
     const newRowContinuesTable = skeTables.length > 1 || currentTable.rows.length > 0;
     const newRowBorderHeight = getTableBorderHeight(table, rowSource, rowSource, traditional, suppressContinuationTopSpacing && newRowContinuesTable, traditional && hasFollowingRows);
     const availableHeight = getAvailableHeight(curPage, cache, true) - newRowBorderHeight;
@@ -1307,7 +1345,7 @@ function dealWithTableRow(
                 col,
                 firstCellPageHeight,
                 pageContentHeight,
-                cellPageHeights ?? nestedCellPageHeights
+                joinRowPageHeights(cellPageHeights, nestedCellPageHeights)
             );
         lastCellPageIndexes.set(col, cellPageSkeletons.length - 1);
         while (rowSkeletons.length < cellPageSkeletons.length) {
@@ -1351,7 +1389,7 @@ function dealWithTableRow(
 
     reconcileTableRowFragments(rowSkeletons, rowHeights, rowSource, viewModel, lastCellPageIndexes, availableHeight, canRowSplit, traditional, precomputedRow);
     // A row that cannot split keeps the height it was measured for, that of the page it goes on (it may be the next).
-    sizeTableRowFragments(rowSkeletons, rowHeights, table, row, cache, canRowSplit ? availableHeight : firstCellPageHeight, pageContentHeight, traditional, cellPageHeights ?? nestedCellPageHeights);
+    sizeTableRowFragments(rowSkeletons, rowHeights, table, row, cache, canRowSplit ? availableHeight : firstCellPageHeight, pageContentHeight, traditional, joinRowPageHeights(cellPageHeights, nestedCellPageHeights));
 
     if (!isRepeatRow && cache.notes && !keepHeights) {
         let nextHeights: number[] | undefined;
