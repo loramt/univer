@@ -337,9 +337,14 @@ export function layoutParagraph(
             const followNumberWith = bulletSkeleton.nestingLevel?.followNumberWith;
             const wordSeparator = isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy) &&
                 followNumberWith != null;
+            // An empty number of a Word list (a level whose text is empty) takes the room of a hanging indent, and none
+            // without one: Word leaves the text where it is (the Mosaico of Golden Group, page 174: an item of a cell
+            // without indents, which Univer took two default tab stops to the right).
+            const emptyNumber = bulletGlyph.content === '' && bulletGlyph.picture == null &&
+                isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy);
             const bulletParagraphStyle = {
                 ...paragraphProperties,
-                hanging: paragraphProperties.hanging ?? { v: wordSeparator ? 0 : bulletGlyph.width },
+                hanging: paragraphProperties.hanging ?? { v: wordSeparator || emptyNumber ? 0 : bulletGlyph.width },
             } as IParagraphProperties;
 
             paragraphConfig.paragraphStyle = {
@@ -348,6 +353,9 @@ export function layoutParagraph(
             };
 
             const hangingWidth = getNumberUnitValue(paragraphConfig.paragraphStyle.hanging, charSpaceApply);
+            if (emptyNumber && !wordSeparator && !(hangingWidth > 0)) {
+                bulletGlyph.width = 0;
+            }
             if (hangingWidth > 0) {
                 // Word list-level indents are authored positions, not a minimum of two default tab stops.
                 const hasAuthoredHanging = directParagraphHanging != null ||

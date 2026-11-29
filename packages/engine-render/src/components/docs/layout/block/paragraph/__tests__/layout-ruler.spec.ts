@@ -4651,6 +4651,43 @@ describe('layout-ruler', () => {
         expect(item.lineHeight).toBeCloseTo(layout(false).lineHeight);
     });
 
+    it.each([
+        ['with a hanging indent', { indentStart: { v: 48 }, hanging: { v: 24 } }, 24, 48],
+        ['without indents', {}, 0, 0],
+    ])('puts the text after an empty Word number of a converted list, %s, where Word does', (_label, paragraphStyle, lineStart, textStart) => {
+        // The converter gives a Word level no separator of its own (followNumberWith): the number takes the room of the
+        // hanging indent. An empty one takes none without a hanging indent (the Mosaico of Golden Group, page 174:
+        // an item of a cell without indents, which Univer started two default tab stops to the left, and the cell two
+        // to the right of its edge).
+        const bed = createParagraphLayoutTestBed('Item');
+        try {
+            const { ctx, paragraphNode, sectionBreakConfig, curPage } = bed;
+            sectionBreakConfig.documentCompatibilityPolicy = getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL);
+            sectionBreakConfig.defaultTabStop = 36;
+            const shaped = shaping(ctx, paragraphNode.content!, ctx.viewModel, paragraphNode, sectionBreakConfig);
+            const paragraphConfig = {
+                paragraphIndex: paragraphNode.endIndex,
+                paragraphStyle,
+                bulletSkeleton: {
+                    listId: 'word-empty-number',
+                    symbol: '',
+                    ts: { ff: 'Arial', fs: 11 },
+                    startIndexItem: 1,
+                    paragraphProperties: {},
+                    nestingLevel: { startNumber: 0, glyphFormat: '', paragraphProperties: {} },
+                },
+            } as IParagraphConfig;
+            const pages = layoutParagraph(ctx, shaped[0].glyphs, [curPage], sectionBreakConfig, paragraphConfig, true);
+            const divide = pages[0].sections[0].columns[0].lines[0].divides[0];
+            const text = divide.glyphGroup.find((glyph) => glyph.content === 'I')!;
+            expect(divide.left + divide.paddingLeft).toBeCloseTo(lineStart);
+            expect(divide.left + divide.paddingLeft + text.left).toBeCloseTo(textStart);
+        } finally {
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+
     it.each([0, 40, 100].flatMap((indentEnd) =>
         [false, true].flatMap((field) => [0, 1 / 15].map((roundoff) => ({ indentEnd, field, roundoff })))
     ))('honors a right tab beyond the paragraph right indent ($indentEnd, field: $field, roundoff: $roundoff)', ({ indentEnd, field, roundoff }) => {
