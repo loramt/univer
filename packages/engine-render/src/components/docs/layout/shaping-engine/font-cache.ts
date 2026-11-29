@@ -88,6 +88,11 @@ export function getNormalLineHeightAt1000pt(metrics: IFontLineMetrics): number {
  */
 export interface IFontGlyphMetrics {
     unitsPerEm: number;
+    /**
+     * A face of another family, which the page draws for a family it has neither a file nor an equivalent of: the text
+     * is drawn and measured with it, but the family is not on the page (hasOwnFaces).
+     */
+    standIn?: boolean;
     /** The scale the page draws the face at, its CSS size-adjust: 1 when it has none. */
     sizeAdjust?: number;
     /** The advance of the glyph of a code point, or undefined when the face has no glyph for it. */
@@ -228,10 +233,11 @@ export class FontCache {
     }
 
     /**
-     * Whether the page draws every character of a text with a face of a family, from the tables of its faces: false when
-     * one has none, undefined where the layout has no tables (a Worker, which measures and draws on its canvas alike).
+     * Whether the page draws every character of a text with faces of a family itself, its file or an equivalent with its
+     * widths, from the tables of its faces: false when a character has none, or only those of another family standing in
+     * for it; undefined where the layout has no tables (a Worker, which measures and draws on its canvas alike).
      */
-    static hasFontFileGlyphs(family: string, bold: boolean, italic: boolean, content: string): boolean | undefined {
+    static hasOwnFaces(family: string, bold: boolean, italic: boolean, content: string): boolean | undefined {
         const resolver = this._glyphMetricsResolver;
         if (!resolver || content.length === 0) {
             return undefined;
@@ -239,7 +245,7 @@ export class FontCache {
         for (const character of content) {
             const codePoint = character.codePointAt(0)!;
             const face = resolver(family, bold, italic, codePoint);
-            if (!face || face.advance(codePoint) == null) {
+            if (!face || face.standIn === true || face.advance(codePoint) == null) {
                 return false;
             }
         }

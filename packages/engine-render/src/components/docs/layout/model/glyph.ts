@@ -430,9 +430,11 @@ const EAST_ASIAN_HINT_CHARACTERS = /^[\u00A1\u00A4\u00A7\u00A8\u00AA\u00AD\u00AF
 /**
  * The East Asian font a text of a run is drawn with: for CJK text, and in a run with w:hint="eastAsia" for the characters
  * every script shares, the run's East Asian font, or its theme's. Undefined for any other text, and for the shared
- * characters where the page has no face of that font for them: the PDF draws them with the run's own font, and so they
- * are measured and spaced, the same on every system (VC3 of the seventeenth check: without the font, they were measured
- * with the system's sans-serif that came next in the font list, drawn with the run's Latin font, and overlapped).
+ * characters where the page has no face of that font for them, or only the face of another font standing in for it:
+ * the PDF draws them with the run's own font, and so they are measured and spaced, the same on every system (VC3 of the
+ * seventeenth check: without the font, they were measured with the system's sans-serif that came next in the font
+ * list, drawn with the run's Latin font, and overlapped; with a stand-in, its narrow quotes closed up as East Asian
+ * punctuation over each other).
  */
 export function resolveEastAsianFontFamily(
     content: string,
@@ -457,7 +459,7 @@ export function resolveEastAsianFontFamily(
     }
     if (hinted) {
         const first = family.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
-        if (FontCache.hasFontFileGlyphs(first, textStyle.bl === BooleanNumber.TRUE, textStyle.it === BooleanNumber.TRUE, content) === false) {
+        if (FontCache.hasOwnFaces(first, textStyle.bl === BooleanNumber.TRUE, textStyle.it === BooleanNumber.TRUE, content) === false) {
             return undefined;
         }
     }

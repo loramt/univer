@@ -252,6 +252,14 @@ describe('Glyph utils test cases', () => {
         expect(eastAsian.fontStyle).toEqual(eastAsiaFontStyle);
         expect(eastAsian.width).toBe(11);
         expect(eastAsian.eastAsianFont).toBe(true);
+
+        // the face of another font standing in for SimHei is not SimHei (v15-vc of the fifteenth check)
+        FontCache.setFontGlyphMetricsResolver((family) => family === 'SimHei'
+            ? { ...face, standIn: true } as unknown as IFontGlyphMetrics
+            : family === 'Courier New' ? face as unknown as IFontGlyphMetrics : undefined);
+        const standIn = createSkeletonLetterGlyph('“', config);
+        expect(standIn.fontStyle).toBe(fontStyle);
+        expect(standIn.eastAsianFont).toBeUndefined();
     });
 
     it('counts punctuation compression separately from authored and automatic spacing', () => {
