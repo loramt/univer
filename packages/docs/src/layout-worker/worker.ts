@@ -164,6 +164,7 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
         this._disposeSession(request.unitId);
 
         FontCache.setNormalLineHeightCache(request.normalFontLineHeights ?? {});
+        FontCache.setFontLineMetricsCache(request.fontLineMetrics ?? {});
         const dataModel = new DocumentDataModel(request.snapshot);
         const localeService = new LocaleService();
         if (request.localeData != null) {
@@ -202,6 +203,7 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
         }
 
         FontCache.setNormalLineHeightCache(request.normalFontLineHeights ?? {});
+        FontCache.setFontLineMetricsCache(request.fontLineMetrics ?? {});
 
         this._updateCustomRangePresentations(session, request);
         this._applyCustomRangePresentations(session.dataModel, Array.from(session.customRangePresentations.values()));

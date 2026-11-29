@@ -118,7 +118,7 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
         const families = new Set<string>();
         collectDocumentFontFamilies(request.snapshot, families);
         this._fontFamilies.set(request.unitId, families);
-        const measuredRequest = { ...request, normalFontLineHeights: measureDocumentFontFamilies(families) };
+        const measuredRequest = { ...request, normalFontLineHeights: measureDocumentFontFamilies(families), fontLineMetrics: FontCache.getFontLineMetricsCache() };
         if (this._initialized) {
             return this._withTimeout(this._getRuntime().createSession(measuredRequest), 'create session');
         }
@@ -136,7 +136,7 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
         }
         const measuredRequest = families == null
             ? request
-            : { ...request, normalFontLineHeights: measureDocumentFontFamilies(families) };
+            : { ...request, normalFontLineHeights: measureDocumentFontFamilies(families), fontLineMetrics: FontCache.getFontLineMetricsCache() };
         return this._withTimeout(this._getRuntime().startLayout(measuredRequest), 'start layout');
     }
 

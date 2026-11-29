@@ -81,14 +81,14 @@ describe('the layout of a Word document at every scale of the screen', () => {
         vi.restoreAllMocks();
     });
 
-    // The lines of automatic spacing take the "normal" line height of their font, which the layout computes from the
-    // line metrics of the face as Chrome gives it at scale 1, where the PDF is made. Measured in the DOM, it follows
-    // the scale of the screen and the zoom of the browser, and the editor broke lines elsewhere than the PDF.
+    // The lines of automatic spacing take the single line height of their font, which the layout computes from the
+    // line metrics of the face as Word does, for the editor and the PDF alike. Measured in the DOM, it follows the
+    // scale of the screen and the zoom of the browser, and the editor broke lines elsewhere than the PDF.
     it.each([1.25, 1.5, 2, 3])('puts the lines at scale %s where it puts them at scale 1', (scale) => {
         const reference = lineTopsAt(1);
         expect(reference).toHaveLength(10);
-        // 1534 px at 1000 pt: at 11 pt a line of 16.874 px
-        expect(reference[1] - reference[0]).toBeCloseTo(1.534 * 11, 6);
+        // the ascent and the descent summed: at 11 pt a line of 16.865 px
+        expect(reference[1] - reference[0]).toBeCloseTo((0.938 + 0.2119) * (4 / 3) * 11, 6);
         expect(lineTopsAt(scale)).toEqual(reference);
     });
 });

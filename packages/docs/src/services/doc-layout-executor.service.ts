@@ -30,6 +30,7 @@ import type {
     IDocumentLayoutPagePublication,
     IDocumentLayoutSessionStartOptions,
     IDocumentLayoutStepResult,
+    IFontLineMetrics,
 } from '@univerjs/engine-render';
 import {
     Disposable,
@@ -90,6 +91,8 @@ export interface IDocLayoutPerformanceMetrics {
 
 export interface IDocLayoutCreateSessionRequest {
     normalFontLineHeights?: Record<string, number>;
+    /** The line metrics of the fonts, which the page gives and a Worker has not. */
+    fontLineMetrics?: Record<string, IFontLineMetrics>;
     unitId: string;
     sessionEpoch: number;
     snapshot: IDocumentData;
@@ -119,6 +122,7 @@ export interface IDocLayoutMountIdentity {
 
 export interface IDocLayoutStartRequest extends IDocLayoutMountIdentity {
     normalFontLineHeights?: Record<string, number>;
+    fontLineMetrics?: Record<string, IFontLineMetrics>;
     metricsRevision: number;
     baseRevision: number;
     modelRevision: number;

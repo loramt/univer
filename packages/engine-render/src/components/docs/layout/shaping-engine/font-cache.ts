@@ -56,21 +56,16 @@ export interface IFontLineMetrics {
 export type FontLineMetricsResolver = (family: string, bold: boolean, italic: boolean) => IFontLineMetrics | undefined;
 
 /**
- * 1000 pt as Chrome sizes a font for its CSS "normal" line height: 1333.328125 px, whole 64ths of a pixel (299 sets of
- * size-adjust and line metrics measured in Chrome 158 at scale 1, all equal; 1333.33 px misses 6).
- */
-const NORMAL_LINE_HEIGHT_SIZE = 1333 + 21 / 64;
-
-/**
- * The CSS "normal" line height of a face at 1000 pt, in pixels, as Chrome gives it at scale 1: its ascent, descent and
- * line gap at the font size, size-adjust applied, each rounded to the pixel (Blink's SimpleFontData). Equal to the
- * measure of the DOM at scale 1 for the 655 faces of the bench of the Mosaico of Golden Group (the descriptors of 453,
- * the tables of 202); the DOM gives other values at other scales and zooms, which the layout must not follow (X1 of
- * the ninth check: the editor at scale 2 broke lines elsewhere than the PDF).
+ * The single line height of a face at 1000 pt, in pixels, as Word lays it out: its ascent, descent and line gap at the
+ * font size, size-adjust applied, summed exactly. Measured in the PDFs of Word of the bench of the Mosaico of Golden
+ * Group: rows of a nested table in Arial 10 pt with a border of half a point, 11.99964 pt on 1574 rows (the sum, 11.49902
+ * pt, and the border); Queens Park 10 pt, 11.72025 pt on 2666 lines (the sum, 11.72). The height Chrome gives the CSS
+ * "normal" line height, each part rounded to the pixel at 1000 pt, is 11.505 and 11.7225: as many rows of the probes of
+ * the verifier as add 0.27 pt went to the next page. Never measured in the DOM, which follows the scale of the screen
+ * and the zoom of the browser (X1 of the ninth check).
  */
 export function getNormalLineHeightAt1000pt(metrics: IFontLineMetrics): number {
-    const size = NORMAL_LINE_HEIGHT_SIZE * (metrics.sizeAdjust ?? 1);
-    return Math.round(size * metrics.ascent) + Math.round(size * metrics.descent) + Math.round(size * metrics.lineGap);
+    return (4000 / 3) * (metrics.sizeAdjust ?? 1) * (metrics.ascent + metrics.descent + metrics.lineGap);
 }
 
 /** The families of a CSS font list, without their quotes. */
@@ -109,6 +104,9 @@ export class FontCache {
 
     private static _lineMetricsResolver: FontLineMetricsResolver | null = null;
 
+    /** The line metrics resolved for each font, by its key at 1000 pt: what a layout Worker, without the page, receives. */
+    private static _lineMetricsCache = new Map<string, IFontLineMetrics>();
+
     /**
      * Gives the font cache the line metrics of the faces of the page, from which it computes their CSS "normal" line
      * height: the descriptors the page gives the faces, or their tables. Measured in the DOM, that height depends on
@@ -117,6 +115,7 @@ export class FontCache {
     static setFontLineMetricsResolver(resolver: FontLineMetricsResolver | null): void {
         this._lineMetricsResolver = resolver;
         this._normalLineHeightCache.clear();
+        this._lineMetricsCache.clear();
         this._metricsRevision++;
     }
 
@@ -152,6 +151,8 @@ export class FontCache {
                 delete this._getTextHeightCache[key];
                 this._normalLineHeightCache.delete(key);
                 this._normalLineHeightCache.delete(getNormalFontKey(key));
+                this._lineMetricsCache.delete(key);
+                this._lineMetricsCache.delete(getNormalFontKey(key));
                 changed = true;
             }
         }
@@ -300,8 +301,26 @@ export class FontCache {
         return ratio == null ? undefined : ratio * fontStyle.originFontSize;
     }
 
-    /** The line metrics of the first family of the font that the page has, in the font's variant. */
+    /**
+     * The line metrics of the first family of the font that the page has, in the font's variant: those the page gives,
+     * or, in a layout Worker, those it was given (setFontLineMetricsCache).
+     */
     private static _resolveLineMetrics(font: string): IFontLineMetrics | undefined {
+        const cached = this._lineMetricsCache.get(font);
+        if (cached) {
+            return cached;
+        }
+        const resolved = this._resolveLineMetricsOfPage(font);
+        if (resolved) {
+            if (this._lineMetricsCache.size >= 1024) {
+                this._lineMetricsCache.clear();
+            }
+            this._lineMetricsCache.set(font, resolved);
+        }
+        return resolved;
+    }
+
+    private static _resolveLineMetricsOfPage(font: string): IFontLineMetrics | undefined {
         const resolver = this._lineMetricsResolver;
         // "<style> <weight> <size> <families>", as getFontStyleString writes it, the style and the weight optional
         const match = resolver && /^(?:(normal|italic|oblique)\s+)?(?:(normal|bold|bolder|lighter|\d+)\s+)?\d+(?:\.\d+)?(?:pt|px)\s+(.+)$/.exec(font);
@@ -317,6 +336,22 @@ export class FontCache {
             }
         }
         return undefined;
+    }
+
+    /** Transfers the line metrics of the fonts of the page to the document layout Worker, with their normal spacing. */
+    static getFontLineMetricsCache(): Record<string, IFontLineMetrics> {
+        return Object.fromEntries(this._lineMetricsCache);
+    }
+
+    static setFontLineMetricsCache(metrics: Record<string, IFontLineMetrics>): void {
+        for (const [font, value] of Object.entries(metrics)) {
+            if (value && [value.ascent, value.descent, value.lineGap].every((part) => Number.isFinite(part))) {
+                if (this._lineMetricsCache.size >= 1024 && !this._lineMetricsCache.has(font)) {
+                    this._lineMetricsCache.clear();
+                }
+                this._lineMetricsCache.set(font, value);
+            }
+        }
     }
 
     /** Transfers browser-only normal spacing measurements to the document layout Worker. */
@@ -357,6 +392,14 @@ export class FontCache {
                 const metricScale = (fontStyle.originFontSize / 0.75) / 1024;
                 bBox.ba = outlineMetrics.fontBoundingBoxAscent * metricScale;
                 bBox.bd = outlineMetrics.fontBoundingBoxDescent * metricScale;
+                // The ascent and the descent of the face as the page gives its line metrics, exact: those of the canvas,
+                // rounded to the pixel at 1024 px, made a line of Arial 10 pt 0.005 pt taller than Word's.
+                const lineMetrics = this._resolveLineMetrics(getNormalFontKey(fontString));
+                if (lineMetrics) {
+                    const size = (fontStyle.originFontSize / 0.75) * (lineMetrics.sizeAdjust ?? 1);
+                    bBox.ba = lineMetrics.ascent * size;
+                    bBox.bd = lineMetrics.descent * size;
+                }
             }
         }
 
