@@ -614,7 +614,7 @@ export function startTableSkeletonsBuild(
             rowTop: 0,
             tableWidth: Math.max(0, (precomputedTableSkeletons.get(ctx)?.get(tableNode)?.width ?? 0) - getTableHorizontalBorderInset(table)),
             remainHeight: availableHeight,
-            repeatRows: getLeadingRepeatHeaderRows(table, rowNodes),
+            repeatRows: getLeadingRepeatHeaderRows(table, rowNodes, curPage, sectionBreakConfig),
             repeatRowsHeight: 0,
             notes: ctx.footnoteLayout?.createTablePagination(curPage, sectionBreakConfig, availableHeight),
         },
@@ -802,7 +802,7 @@ export function createTableSkeletons(
     }
     const table = resolveTableForLayout(ctx, curPage, viewModel, tableNode, sectionBreakConfig, tableSource);
 
-    const repeatRows = getLeadingRepeatHeaderRows(table, rowNodes);
+    const repeatRows = getLeadingRepeatHeaderRows(table, rowNodes, curPage, sectionBreakConfig);
     const precomputedTable = precomputedTableSkeletons.get(ctx)?.get(tableNode);
     precomputedTableSkeletons.get(ctx)?.delete(tableNode);
     const curTableSkeleton = getNullTableSkeleton(startIndex, endIndex, table);
@@ -1561,7 +1561,23 @@ function trimCompletedCellAfterSpacing(cell: IDocumentSkeletonPage): boolean {
     return true;
 }
 
-function getLeadingRepeatHeaderRows(table: ITable, rowNodes: DataStreamTreeNode[]): DataStreamTreeNode[] {
+/**
+ * The header rows a table repeats at the top of its slices after the first. Word repeats those of a table of the body
+ * only: a table inside a cell keeps its header rows at its start, and its parts on the next pages begin with the rows
+ * that follow (the verifier's probes v8-intestazione-52, -55 and -58: Word begins pages 2 and 3 with the rows of the
+ * nested table, the engine repeated its header row there and the table ran two rows ahead to its end; the same table
+ * in the body, v8-intestazione-corpo, repeats it, as the engine does).
+ */
+function getLeadingRepeatHeaderRows(
+    table: ITable,
+    rowNodes: DataStreamTreeNode[],
+    curPage: IDocumentSkeletonPage,
+    sectionBreakConfig: ISectionBreakConfig
+): DataStreamTreeNode[] {
+    if (curPage.type === DocumentSkeletonPageType.CELL &&
+        isTraditionalDocumentCompatibility(sectionBreakConfig.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy())) {
+        return [];
+    }
     const repeatRows: DataStreamTreeNode[] = [];
 
     for (let index = 0; index < rowNodes.length; index++) {

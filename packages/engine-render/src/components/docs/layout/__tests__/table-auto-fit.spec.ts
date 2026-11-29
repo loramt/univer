@@ -192,7 +192,7 @@ describe('autofit tables of Word', () => {
      * A fixed table of 150 + 400 px nested in the second cell of a fixed table of 200 + 300 px, after a paragraph of the
      * cell, with `rows` rows of a line: the slices of the nested table on each page of the cell.
      */
-    function continuedNestedSlices(rows: number) {
+    function continuedNestedSlices(rows: number, headerRow = false) {
         const previousContext = Reflect.get(FontCache, '_context');
         Reflect.set(FontCache, '_context', null);
         FontCache.invalidateMetrics(() => true);
@@ -220,9 +220,10 @@ describe('autofit tables of Word', () => {
             layout: TableLayoutType.FIXED,
             cellMargin: zero,
             tableColumns: grid.map((width) => ({ size: { type: TableSizeType.SPECIFIED, width: { v: width } } })),
-            tableRows: Array.from({ length: count }, () => ({
+            tableRows: Array.from({ length: count }, (_, index) => ({
                 trHeight: { hRule: TableRowHeightRule.AUTO, val: { v: 0 } },
                 tableCells: grid.map(() => ({ margin: zero })),
+                ...(headerRow && tableId === 'inner' && index === 0 ? { repeatHeaderRow: BooleanNumber.TRUE } : {}),
             })),
         } as ITable);
         const bed = createParagraphLayoutTestBed(outer, {
@@ -250,6 +251,18 @@ describe('autofit tables of Word', () => {
             clearFontCreateConfigCache();
         }
     }
+
+    it('does not repeat the header row of a table inside a cell on the next pages, as Word', () => {
+        // The verifier's probes v8-intestazione-52, -55 and -58: Word begins the later parts of a nested table with
+        // the rows that follow, never with its header row, which it repeats in a table of the body.
+        const slices = continuedNestedSlices(30, true);
+        expect(slices.length).toBeGreaterThan(1);
+        expect(slices[0].rows[0].index).toBe(0);
+        for (const slice of slices.slice(1)) {
+            expect(slice.rows.some((row) => row.isRepeatRow)).toBe(false);
+            expect(slice.rows[0].index).toBeGreaterThan(0);
+        }
+    });
 
     it('marks the part of a nested table that goes on to a later page of its cell, which Word draws whole there', () => {
         // The Mosaico of Golden Group, pages 333 and 334: a table wider than its cell, under a title in the cell, is
