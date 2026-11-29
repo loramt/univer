@@ -95,6 +95,64 @@ describe('line-adjustment', () => {
         }
     });
 
+    // The Mosaico of Golden Group (mode 15): Word keeps a no-break space, and the space a paragraph begins with, at
+    // their width while the other spaces of a justified line widen or narrow.
+    it.each([
+        { mode: 15, content: 'aa\u00A0bb cc dd ee ff gg hh', nbsp: 8, start: false },
+        { mode: 15, content: ' aa bb cc dd ee ff gg hh', nbsp: 8, start: true },
+        { mode: 14, content: 'aa\u00A0bb cc dd ee ff gg hh', nbsp: undefined, start: false },
+        { mode: 14, content: ' aa bb cc dd ee ff gg hh', nbsp: undefined, start: true },
+    ])('keeps no-break and leading spaces of a justified line at their width in mode 15: %j', ({ mode, content, nbsp, start }) => {
+        const measure = vi.spyOn(FontCache, 'getTextSize').mockImplementation((text) => ({
+            width: text === '\r' ? 0 : text.length * 8,
+            ba: 10,
+            bd: 4,
+            aba: 10,
+            abd: 4,
+            sp: 0,
+            sbr: 0,
+            sbo: 0,
+            spr: 0,
+            spo: 0,
+        }));
+        // two lines: the first one is justified, its spaces fill 30 more px
+        const text = `${content} ii jj kk ll`;
+        const bed = createParagraphLayoutTestBed(text, {
+            documentStyle: {
+                documentFlavor: DocumentFlavor.TRADITIONAL,
+                compatibilitySettings: { compatibilityMode: mode },
+                pageSize: { width: 222, height: 600 },
+                marginLeft: 0,
+                marginRight: 0,
+                textStyle: { lang: 'en-US', altLang: 'en-US' },
+            },
+            body: { paragraphs: [{ startIndex: text.length, paragraphStyle: { horizontalAlign: HorizontalAlign.JUSTIFIED } }] },
+        });
+        try {
+            const shaped = shaping(bed.ctx, `${text}\r`, bed.viewModel, bed.paragraphNode, bed.sectionBreakConfig);
+            const pages = lineBreaking(bed.ctx, bed.viewModel, shaped, bed.curPage, bed.paragraphNode, bed.sectionBreakConfig, null);
+            lineAdjustment(pages, bed.viewModel, bed.paragraphNode, bed.sectionBreakConfig);
+            const lines = pages.flatMap((page) => page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines)));
+            expect(lines.length).toBeGreaterThan(1);
+            const glyphs = lines[0].divides[0].glyphGroup;
+            const kept = start ? glyphs[0] : glyphs.find((glyph) => glyph.content === '\u00A0')!;
+            // the spaces between the words of the line, not the one it ends with
+            const widened = glyphs.slice(0, -1).filter((glyph) => glyph.content === ' ' && glyph !== kept);
+            expect(widened.length).toBeGreaterThan(5);
+            expect(widened.every((glyph) => glyph.width > 8 + 0.1)).toBe(true);
+            if (mode === 15) {
+                expect(kept.width).toBeCloseTo(nbsp ?? 8);
+            } else {
+                expect(kept.width).toBeGreaterThan(8 + 0.1);
+            }
+        } finally {
+            measure.mockRestore();
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+            clearFontCreateConfigCache();
+        }
+    });
+
     it.each([HorizontalAlign.JUSTIFIED, HorizontalAlign.BOTH].flatMap((horizontalAlign) =>
         [{ width: 44, right: 52 }, { width: 46, right: 46 }, { width: 47, right: 47 }, { width: 60, right: 60 }].flatMap((values) =>
             [undefined, characterSpacingControlType.doNotCompress].map((compression) => ({ ...values, horizontalAlign, compression })))))('hangs justified punctuation only when fitting borrows its space: %j', ({ horizontalAlign, width, right, compression }) => {

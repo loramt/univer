@@ -239,6 +239,31 @@ function getAlignmentDivide(divide: IDocumentSkeletonDivide, afterLastTab = fals
     return hasTrailingSpace ? { ...divide, glyphGroup: glyphGroup.slice(0, end) } : divide;
 }
 
+/**
+ * The spaces Word neither widens nor narrows in a justified line of a Word document in compatibility mode 15: the
+ * no-break spaces, and the spaces the first line of a paragraph begins with. In the Mosaico of Golden Group they keep
+ * their width (2.5-3.3 pt) while the other spaces of their line widen to 5.5 or 8.2 pt, and the engine widened them
+ * as the others: the words after them were up to 7.5 pt from Word's (pages 14, 15, 200, 237, 274...; 25, 148, 149,
+ * 264, 362, 363). Their adjustability goes to nothing, so the line takes its width from the other spaces. The earlier
+ * modes keep the old behavior until the probes spazi-giustificati-14, -12 and -11 say what Word does there.
+ */
+function fixJustificationSpaces(line: IDocumentSkeletonLine, divideIndex: number, divide: IDocumentSkeletonDivide, alignmentDivide: IDocumentSkeletonDivide): void {
+    const { glyphGroup } = alignmentDivide;
+    const leading = line.paragraphStart && divideIndex === 0 && alignmentDivide.glyphGroup[0] === divide.glyphGroup[0];
+    let start = true;
+    for (const glyph of glyphGroup) {
+        const content = glyph.content;
+        const isLeadingSpace = start && leading && content === DataStreamTreeTokenType.SPACE;
+        if (content !== DataStreamTreeTokenType.SPACE) {
+            start = false;
+        }
+        if (content === '\u00A0' || isLeadingSpace) {
+            glyph.adjustability = { stretchability: [0, 0], shrinkability: [0, 0] };
+            glyph.isJustifiable = false;
+        }
+    }
+}
+
 function horizontalAlignHandler(
     line: IDocumentSkeletonLine,
     horizontalAlign: HorizontalAlign,
@@ -249,7 +274,8 @@ function horizontalAlignHandler(
     isDrawingML = false,
     compressAlignedOverflow = false,
     legacyWesternHanging = false,
-    justifiedWesternHanging = false
+    justifiedWesternHanging = false,
+    fixedJustificationSpaces = false
 ) {
     const { divides } = line;
 
@@ -266,6 +292,9 @@ function horizontalAlignHandler(
         const justifiedWords = preserveWordSpacing
             && (horizontalAlign === HorizontalAlign.JUSTIFIED || horizontalAlign === HorizontalAlign.BOTH);
         const alignmentDivide = isDrawingML || preserveWordSpacing ? getAlignmentDivide(divide, justifiedWords) : divide;
+        if (fixedJustificationSpaces && justifiedWords) {
+            fixJustificationSpaces(line, i, divide, alignmentDivide);
+        }
         const { width } = alignmentDivide;
         let glyphGroupWidth = getGlyphGroupWidth(alignmentDivide);
 
@@ -500,6 +529,7 @@ export function lineAdjustment(
     const justifiedWesternHanging = traditional && !(wordCompatibilityMode >= 11 && wordCompatibilityMode < 15)
         && resolvedParagraphStyle.hangingPunctuation === BooleanNumber.TRUE
         && (horizontalAlign === HorizontalAlign.JUSTIFIED || horizontalAlign === HorizontalAlign.BOTH);
+    const fixedJustificationSpaces = traditional && wordCompatibilityMode >= 15;
     for (const page of pages) {
         for (const section of page.sections) {
             for (const column of section.columns) {
@@ -552,7 +582,8 @@ export function lineAdjustment(
                         sectionBreakConfig.documentCompatibilityPolicy?.mode === 'drawingml',
                         compressAlignedOverflow,
                         legacyWesternHanging,
-                        justifiedWesternHanging
+                        justifiedWesternHanging,
+                        fixedJustificationSpaces
                     );
                 }
             }
