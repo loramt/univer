@@ -17,6 +17,7 @@
 import type { IDocumentBody, ITable, ITableRow, Nullable } from '@univerjs/core';
 import { BooleanNumber, CustomRangeType, DataStreamTreeNodeType, DocumentDataModel, DocumentFlavor, GridType, ObjectRelativeFromV, PageOrientType, PositionedObjectLayoutType, TableAlignmentType, TableRowHeightRule, TableTextWrapType } from '@univerjs/core';
 import type {
+    IDocumentSkeletonDrawing,
     IDocumentSkeletonHeaderFooter,
     IDocumentSkeletonPage,
     ISkeletonResourceReference,
@@ -227,6 +228,19 @@ export function createSkeletonPage(
         }
     }
 
+    // A pass whose story fields may change records the pages that show a story: the next pass can lay out only the
+    // stories again (story-relayout.ts).
+    if (ctx.storyPageCreations && (headerId || footerId)) {
+        ctx.storyPageCreations.push({
+            page,
+            sectionBreakConfig: { ...sectionBreakConfig },
+            pageNumber,
+            breakType,
+            pageContext: pageContext && { type: pageContext.type, segmentId: pageContext.segmentId },
+            frame: getStoryFrame(page, header, footer),
+        });
+    }
+
     const sections = page.sections;
     const lastSection = sections[sections.length - 1];
     const { marginTop: curPageMT, marginBottom: curPageMB, marginLeft: curPageML, marginRight: curPageMR } = page;
@@ -249,6 +263,62 @@ export function createSkeletonPage(
     sections.push(newSection);
 
     return page;
+}
+
+/**
+ * What the body flow can see of a page's stories, as one comparable value: the page's margins, and each story's
+ * margins, height and drawings, which the body text wraps around. A pass that gives every page the same frame lays
+ * the body out as the pass before it.
+ */
+function getStoryFrame(
+    page: IDocumentSkeletonPage,
+    header: Nullable<IDocumentSkeletonHeaderFooter>,
+    footer: Nullable<IDocumentSkeletonHeaderFooter>
+): string {
+    const story = (segment: Nullable<IDocumentSkeletonHeaderFooter>) => segment == null
+        ? null
+        : [
+            segment.marginTop,
+            segment.marginBottom,
+            segment.height,
+            segment.pageWidth,
+            segment.pageHeight,
+            [...segment.skeDrawings.values()].map(getDrawingFrame).sort(),
+        ];
+    return JSON.stringify([
+        page.headerId,
+        page.footerId,
+        page.marginTop,
+        page.marginBottom,
+        page.pageWidth,
+        page.pageHeight,
+        story(header),
+        story(footer),
+    ]);
+}
+
+/** A drawing of a story: its placed geometry, and the wrapping and position its document gives it. */
+function getDrawingFrame(drawing: IDocumentSkeletonDrawing): string {
+    const origin = drawing.drawingOrigin;
+    return JSON.stringify([
+        Object.entries(drawing)
+            .filter(([, value]) => value == null || typeof value !== 'object')
+            .sort(([left], [right]) => left.localeCompare(right)),
+        origin == null
+            ? null
+            : [
+                origin.layoutType,
+                origin.wrapText,
+                origin.distT,
+                origin.distB,
+                origin.distL,
+                origin.distR,
+                origin.behindDoc,
+                origin.start,
+                origin.lineTo,
+                origin.docTransform,
+            ],
+    ]);
 }
 
 function _getNullPage(

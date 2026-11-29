@@ -60,6 +60,7 @@ import {
     WrapStrategy,
 } from '@univerjs/core';
 import type {
+    BreakType,
     IDocumentSkeletonCached,
     IDocumentSkeletonColumn,
     IDocumentSkeletonDivide,
@@ -2145,7 +2146,27 @@ export interface IHeaderFooterFieldPageNumber {
     pageNumberFormat?: string;
 }
 
+/**
+ * A page of the body flow that shows a header or a footer, as createSkeletonPage made it: how to make it again, and
+ * what the body flow can see of its stories (story-relayout.ts).
+ */
+export interface IStoryPageCreation {
+    page: IDocumentSkeletonPage;
+    sectionBreakConfig: ISectionBreakConfig;
+    pageNumber: number;
+    breakType: BreakType;
+    pageContext?: Pick<IDocumentSkeletonPage, 'type' | 'segmentId'>;
+    /** The page's margins and its stories' heights, margins and drawings, as one comparable value. */
+    frame: string;
+}
+
 export interface ILayoutContext {
+    /**
+     * The pages of the body flow that show a header or a footer, in the order they were made, while a pass whose
+     * fields of the stories (PAGE, NUMPAGES) may change lays the document out: the next pass can then lay out only
+     * the stories again when the body cannot change (story-relayout.ts).
+     */
+    storyPageCreations?: IStoryPageCreation[];
     headerFooterReferenceResolver?: DocumentHeaderFooterReferenceResolver;
     headerFooterReferenceBodies?: Map<string, IDocumentBody>;
     headerFooterReferenceCandidates?: Set<string>;
