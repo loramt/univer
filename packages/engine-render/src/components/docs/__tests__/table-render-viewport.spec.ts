@@ -45,6 +45,22 @@ describe('table layout viewport width', () => {
         }
     );
 
+    // The renderer draws the tables of headers, footers and notes with the margins of the page around them, and their
+    // width is the width between those margins. A header table as wide as the text, on A4 with margins of 2 cm (75.6
+    // px), had a window narrower by the left margin, and the text of its right cells past 481.9 pt was not drawn (T1
+    // of the tenth check). Its window goes to the edge of the paper, as in the body, or to the edge of the text for a
+    // table without a width of its own.
+    it.each([DocumentSkeletonPageType.HEADER, DocumentSkeletonPageType.FOOTER, DocumentSkeletonPageType.NOTE])(
+        'gives a table as wide as the text of a story the whole text, and the right margin (type %s)',
+        (type) => {
+            const story = { pageWidth: 642.8, marginLeft: 75.6, marginRight: 75.6, type };
+            const table = { size: { width: { v: 642.8 } } };
+            expect(getDocsTableLayoutViewportWidth(story, 0, table, DocumentFlavor.TRADITIONAL)).toBeCloseTo(718.4);
+            expect(getDocsTableLayoutViewportWidth(story, 0, {}, DocumentFlavor.TRADITIONAL)).toBeCloseTo(642.8);
+            expect(getDocsTableLayoutViewportWidth(story, 0, table, DocumentFlavor.MODERN)).toBeCloseTo(642.8);
+        }
+    );
+
     it.each([DocumentFlavor.MODERN, undefined])('keeps ordinary content bounds for flavor %s', (flavor) => {
         expect(getDocsTableLayoutViewportWidth(page, 0, importedTable, flavor)).toBe(681);
     });

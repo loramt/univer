@@ -30,12 +30,18 @@ export function getDocsTableLayoutViewportWidth(
     const { pageWidth, marginLeft = 0, marginRight = 0 } = page;
     const policy = getDocumentCompatibilityPolicy(documentFlavor);
     const allowMarginOverflow = shouldAllowImportedTableMarginOverflow(policy, tableSource);
-    // Header/footer widths already exclude the physical paper margins.
-    const isStoryContent = page.type === DocumentSkeletonPageType.HEADER || page.type === DocumentSkeletonPageType.FOOTER;
+    // Headers, footers and notes are laid out at the width between the margins of their page: their width already
+    // excludes the paper's margins, which the renderer gives them as their margins to place them on the page. The
+    // paper is their width with those margins around it. Measured as if their width were the paper's, the window of a
+    // table there was narrower by the left margin, and the text of its right cells was not drawn (T1 of the tenth
+    // check: a header table as wide as the text lost what began past 481.9 pt on A4 with margins of 2 cm).
+    const isStoryContent = page.type === DocumentSkeletonPageType.HEADER || page.type === DocumentSkeletonPageType.FOOTER ||
+        page.type === DocumentSkeletonPageType.NOTE;
+    const paperWidth = isStoryContent ? pageWidth + marginLeft + marginRight : pageWidth;
     const overflowLeft = isStoryContent ? marginLeft + tableLeft : Math.max(0, marginLeft + tableLeft);
     const width = allowMarginOverflow
-        ? Math.max(0, pageWidth - overflowLeft)
-        : Math.max(0, pageWidth - marginLeft - marginRight - tableLeft);
+        ? Math.max(0, paperWidth - overflowLeft)
+        : Math.max(0, paperWidth - marginLeft - marginRight - tableLeft);
     const table = tableSource as Partial<ITable> | undefined;
     if (allowMarginOverflow && page.type === DocumentSkeletonPageType.CELL && table?.textWrap === TableTextWrapType.WRAP) {
         // A floating nested table owns its grid width, not its anchor cell's width.
