@@ -57,9 +57,12 @@ export interface IDocumentSkeletonParagraphBorders {
     borderLeft?: IParagraphBorder;
     borderRight?: IParagraphBorder;
     borderBetween?: IParagraphBorder;
-    /** Word groups bordered paragraphs only when their left and right indents are the same too. */
+    /** Word groups bordered paragraphs only when the left and right edges of their boxes are the same too. */
     indentStart?: INumberUnit;
     indentEnd?: INumberUnit;
+    /** The first line of the paragraph, which can set the left edge of its box (getParagraphBorderBoxStart). */
+    indentFirstLine?: INumberUnit;
+    hanging?: INumberUnit;
 }
 
 export interface ISkeletonResourceReference {

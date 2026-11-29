@@ -2354,6 +2354,36 @@ describe('linebreaking', () => {
         }
     });
 
+    it('keeps one border box for paragraphs whose boxes have the same edges, a hanging indent included', () => {
+        // The Mosaico of Golden Group, page 32: a paragraph at the margin with a first line further right and one
+        // indented as much as its hanging indent have the same box; Word draws one bottom border, under the last.
+        const border = { color: { rgb: '#000000' }, padding: 6, width: 0 };
+        const indents = [
+            { indentFirstLine: { v: 85 } },
+            { indentStart: { v: 160 }, hanging: { v: 160 } },
+            { indentStart: { v: 160 }, hanging: { v: 120 } },
+        ];
+        const paragraphs = [1, 3, 5].map((startIndex, index) => ({
+            startIndex,
+            paragraphStyle: { spacingRule: SpacingRule.EXACT, lineSpacing: 20, borderBottom: border, ...indents[index] },
+        }));
+        const bed = createSectionLayoutTestBed(['A', 'B', 'C'], {
+            body: { paragraphs },
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL },
+        });
+        try {
+            for (const [index, node] of bed.sectionNode.children.entries()) {
+                lineBreaking(bed.ctx, bed.viewModel, shaping(bed.ctx, node.content!, bed.viewModel, node, bed.sectionBreakConfig), bed.curPage, node, bed.sectionBreakConfig, null, false, bed.sectionNode.children[index + 1]);
+            }
+            const lines = bed.curPage.sections[0].columns[0].lines;
+            // A and B are one box; C, whose box starts 40 further right, starts its own
+            expect(lines.map((line) => line.borderBottomSpace ?? 0)).toEqual([0, 6, 6]);
+        } finally {
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+
     it('reserves outer border clearance only on the first and final lines of wrapped text', () => {
         const content = 'A bordered paragraph with enough words to wrap onto several lines and retain its final border.';
         const border = { color: { rgb: '#000000' }, padding: 3, width: 2 };

@@ -781,15 +781,27 @@ function isSameParagraphBorder(first?: IParagraphBorder, second?: IParagraphBord
         first.style === second.style;
 }
 
+/**
+ * The left edge of the border box of a paragraph, from the start of its line: the left indent, or the first line where
+ * a hanging indent takes it further left, as the box is drawn (layout-ruler, paragraphBorderPaddingLeft).
+ */
+function getParagraphBorderBoxStart(borders: IDocumentSkeletonParagraphBorders): number {
+    const firstLine = borders.indentFirstLine?.v ?? 0;
+    return (borders.indentStart?.v ?? 0) - (firstLine > 0 ? 0 : Math.max(0, borders.hanging?.v ?? 0));
+}
+
 export function hasSameParagraphBorderSet(first: IDocumentSkeletonParagraphBorders, second: IDocumentSkeletonParagraphBorders) {
-    // Word draws one box around consecutive paragraphs with the same borders and the same left and right indents;
-    // a list item under a body paragraph with the same borders starts a new box (corpus/mosaico/bordi-vuoti).
+    // Word draws one box around consecutive paragraphs with the same borders and boxes of the same left and right
+    // edges; a list item under a body paragraph with the same borders starts a new box (corpus/mosaico/bordi-vuoti).
+    // The left edge is that of the box, not the left indent: in the Mosaico of Golden Group, page 32, a paragraph at
+    // the margin with a first line of 64 pt and one indented 120.5 pt with a hanging indent of as much are one box in
+    // Word, and the engine drew a bottom border under each of them, 1.5 pt more each (D11 of the first check).
     return isSameParagraphBorder(first.borderTop, second.borderTop) &&
         isSameParagraphBorder(first.borderBottom, second.borderBottom) &&
         isSameParagraphBorder(first.borderLeft, second.borderLeft) &&
         isSameParagraphBorder(first.borderRight, second.borderRight) &&
         isSameParagraphBorder(first.borderBetween, second.borderBetween) &&
-        Math.abs((first.indentStart?.v ?? 0) - (second.indentStart?.v ?? 0)) < 0.01 &&
+        Math.abs(getParagraphBorderBoxStart(first) - getParagraphBorderBoxStart(second)) < 0.01 &&
         Math.abs((first.indentEnd?.v ?? 0) - (second.indentEnd?.v ?? 0)) < 0.01;
 }
 
@@ -857,6 +869,8 @@ export function updateParagraphBorders(
                 borderBetween: paragraphStyle.borderBetween,
                 indentStart: paragraphStyle.indentStart,
                 indentEnd: paragraphStyle.indentEnd,
+                indentFirstLine: paragraphStyle.indentFirstLine,
+                hanging: paragraphStyle.hanging,
             };
             bordersByParagraphStyle.set(paragraphStyle, paragraphBorders);
         }
