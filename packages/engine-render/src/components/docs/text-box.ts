@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { IDocDrawingBase, IDocumentBody, IDocumentData, IDocumentStyle, Nullable } from '@univerjs/core';
+import type { IDocumentBody, Nullable } from '@univerjs/core';
 import {
     AlignTypeH,
     AlignTypeV,
@@ -27,7 +27,10 @@ import type { IDocumentSkeletonDrawing, IDocumentSkeletonPage } from '../../basi
 import type { UniverRenderingContext } from '../../context';
 import type { IDocumentsConfig } from './doc-component';
 import { DocumentSkeleton } from './layout/doc-skeleton';
+import { createDocTextBoxData, getDocTextBox } from './text-box-content';
 import { DocumentViewModel } from './view-model/document-view-model';
+
+export { getDocTextBox };
 
 /** The outline and the fill of a text box, as Word draws its shape: the line centred on the frame. */
 export interface IDocTextBoxShape {
@@ -67,6 +70,11 @@ export interface IDocTextBox {
     verticalAlign?: 'top' | 'middle' | 'bottom';
     /** False when the lines of the content do not wrap (bodyPr wrap="none"). */
     wrap?: boolean;
+    /**
+     * True when the shape takes the size of its text (bodyPr spAutoFit): the layout gives the frame the height of the
+     * content with the insets and, when its lines do not wrap, the width of the longest (DocumentSkeleton).
+     */
+    autoFit?: boolean;
     shape?: IDocTextBoxShape;
 }
 
@@ -75,12 +83,6 @@ export interface IDocTextBoxFrame {
     top: number;
     width: number;
     height: number;
-}
-
-/** The text box of a drawing, when it has one. */
-export function getDocTextBox(drawing: Nullable<IDocDrawingBase>): IDocTextBox | undefined {
-    const textBox = (drawing as Nullable<IDocDrawingBase & { textBox?: unknown }>)?.textBox as Nullable<IDocTextBox>;
-    return textBox && typeof textBox === 'object' && typeof textBox.body?.dataStream === 'string' ? textBox : undefined;
 }
 
 /**
@@ -216,9 +218,6 @@ export function drawDocTextBoxShape(ctx: UniverRenderingContext, shape: Nullable
     }
     ctx.restore();
 }
-
-/** The height of the page a text box is laid out on: longer than any content, so that it has one page. */
-const TEXT_BOX_PAGE_HEIGHT = 100000;
 
 /**
  * Where the text of each box of a chain starts, from the top of the content: a box takes the lines that end within
@@ -376,41 +375,7 @@ export class DocTextBoxPainter {
             cached.skeleton.dispose();
             this._entries.delete(drawingId);
         }
-        const snapshot = host.getViewModel().getSnapshot();
-        const {
-            defaultHeaderId: _defaultHeader,
-            defaultFooterId: _defaultFooter,
-            evenPageHeaderId: _evenHeader,
-            evenPageFooterId: _evenFooter,
-            firstPageHeaderId: _firstHeader,
-            firstPageFooterId: _firstFooter,
-            renderConfig: _renderConfig,
-            ...style
-        } = snapshot.documentStyle ?? ({} as IDocumentStyle);
-        const data: IDocumentData = {
-            ...snapshot,
-            id: `${snapshot.id}::text-box::${drawingId}`,
-            body: textBox.body,
-            documentStyle: {
-                ...style,
-                // One page as long as the content: Word draws the lines that do not fit cut by the frame. A content
-                // that does not wrap is laid out on lines as long as it takes.
-                pageSize: { width: textBox.wrap === false ? Math.max(frame.width, 100000) : frame.width, height: TEXT_BOX_PAGE_HEIGHT },
-                marginTop: insets.top ?? 0,
-                marginBottom: insets.bottom ?? 0,
-                marginLeft: insets.left ?? 0,
-                marginRight: insets.right ?? 0,
-                marginHeader: 0,
-                marginFooter: 0,
-                useFirstPageHeaderFooter: 0,
-                evenAndOddHeaders: 0,
-                pageNumberStart: 1,
-            } as IDocumentStyle,
-            headers: {},
-            footers: {},
-            drawings: {},
-            drawingsOrder: [],
-        };
+        const data = createDocTextBoxData(textBox, frame.width, host.getViewModel().getSnapshot(), drawingId);
         try {
             const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(data)), host.getLocaleService());
             skeleton.calculate();

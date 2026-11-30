@@ -24,6 +24,7 @@ import { Canvas } from '../../../canvas';
 import { Documents } from '../document';
 import { createParagraphLayoutTestBed } from '../layout/block/paragraph/__tests__/create-paragraph-layout-test-bed';
 import { DocumentSkeleton } from '../layout/doc-skeleton';
+import { FontCache } from '../layout/shaping-engine/font-cache';
 import { drawDocTextBoxShape, getDocTextBox, getDocTextBoxFlowStarts, getDocTextBoxFrame } from '../text-box';
 
 function skeletonDrawing(origin: Partial<IDocDrawingBase>, aLeft = 10, aTop = 20): IDocumentSkeletonDrawing {
@@ -265,6 +266,37 @@ describe('text boxes on the page', () => {
         // the room is 48 px: the lines that start in it are drawn, cut at its bottom, the others not at all
         expect(text).toContain('R1');
         expect(text).not.toContain('R8');
+    });
+
+    it('gives a box that fits its text the height of its lines, and the width of the longest when they do not wrap', () => {
+        // The bench's probe caselle-adatta (spAutoFit): A1 and A2 grow to their lines, A3 shrinks to its one line and
+        // widens to it; the saved size kept the text that did not fit out of the box.
+        // the shape of the frame, where the box is anchored on the page
+        const shape = (drawn: ReturnType<typeof drawBox>) => drawn.rects.find((rect) => rect[0] === 100 && rect[1] === 300)!;
+        const three = drawBox('top', { lines: ['Uno', 'Due', 'Tre'], height: 20, autoFit: true });
+        const one = drawBox('top', { lines: ['Uno'], height: 200, autoFit: true });
+        // lines of 14 px and insets of 6 above and below
+        expect(shape(three)[3]).toBeCloseTo(3 * 14 + 12, 3);
+        expect(shape(one)[3]).toBeCloseTo(14 + 12, 3);
+        expect(three.glyphs.map((glyph) => glyph.text).join('')).toContain('Tre');
+        // without autoFit the box keeps its size
+        expect(shape(drawBox('top', { lines: ['Uno'], height: 200 }))[3]).toBe(200);
+        // a line that does not wrap takes the box as wide as it is, with the insets: 32 characters of 5 px
+        vi.spyOn(FontCache, 'getTextSize').mockImplementation((content: string) => ({
+            width: content.length * 5,
+            ba: 9,
+            bd: 3,
+            aba: 9,
+            abd: 3,
+            sp: 0,
+            sbr: 0,
+            sbo: 0,
+            spr: 0,
+            spo: 0,
+        }));
+        const wide = drawBox('top', { lines: ['Una riga lunga che non va a capo'], width: 50, autoFit: true, wrap: false });
+        expect(shape(wide)[2]).toBeCloseTo(32 * 5 + 20, 3);
+        expect(shape(wide)[3]).toBeCloseTo(14 + 12, 3);
     });
 
     it('flows the text of the first box of a chain into the next box, as Word', () => {

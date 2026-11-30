@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { ColumnSeparatorType, ICustomRange, IDocumentBody, IDocumentData, ISectionColumnProperties, LocaleService, Nullable } from '@univerjs/core';
+import type { ColumnSeparatorType, ICustomRange, IDocumentBody, IDocumentData, IDrawings, ISectionColumnProperties, LocaleService, Nullable } from '@univerjs/core';
 import {
     BaselineOffset,
     BooleanNumber,
@@ -91,6 +91,7 @@ import { getDocumentReferenceLayoutResolver, hasDocumentReferenceLayout } from '
 import { getDocumentHeaderFooterReferenceResolver, getHeaderFooterReferencePageKey, hasDocumentHeaderFooterReferenceLayout, registerDocumentHeaderFooterReferenceResolver } from '../header-footer-reference';
 import { Liquid } from '../liquid';
 import { getDocsTableRenderViewport, hasDocsTableHorizontalViewport } from '../table-render-viewport';
+import { createDocTextBoxData, getDocTextBox, getDocTextBoxContentSize } from '../text-box-content';
 import { DocumentEditArea, DocumentViewModel } from '../view-model/document-view-model';
 import { getHyphenationLanguage } from './block/paragraph/shaping';
 import { dealWithSection, rollbackSectionPages } from './block/section';
@@ -1222,6 +1223,61 @@ function getSegmentPageFromRelativePath(
  * text after it, and the page of a bookmark can move with it. They settle in two layouts, rarely three.
  */
 const MAX_PAGE_REFERENCE_PASSES = 6;
+
+/** The size of the content of each text box measured so far, by its body and the frame it is laid out in. */
+const textBoxContentSizes = new WeakMap<object, Map<string, { width: number; height: number }>>();
+
+/**
+ * The drawings of a Word document with the text boxes that fit their text (bodyPr spAutoFit) at the size Word gives
+ * them: the height of their content with the insets, and with lines that do not wrap the width of the longest line
+ * with the insets, smaller or larger than the size the file saved (the bench's probe caselle-adatta: A1, A2 and A3
+ * grow from 23.6, 15.7 and 23.6 pt to their 11, 6 and 1 lines, A3 also from 78.7 to 251 pt wide; FT1 of the
+ * verifier's probe v3-caselle-testata and D10 of v3-caselle-stili). Univer kept the saved size, and the text that
+ * did not fit was lost. The other drawings stay as they are; the content is laid out once for a body and a frame.
+ */
+function fitTextBoxes(drawings: IDrawings | undefined, host: IDocumentData, localeService: LocaleService): IDrawings | undefined {
+    let fitted: IDrawings | null = null;
+    for (const [drawingId, drawing] of Object.entries(drawings ?? {})) {
+        const textBox = getDocTextBox(drawing);
+        const size = drawing?.docTransform?.size;
+        if (!textBox?.autoFit || textBox.flow || !(size?.width && size.width > 0)) {
+            continue;
+        }
+        const key = JSON.stringify([host.id, size.width, textBox.insets ?? {}, textBox.wrap !== false]);
+        let sizes = textBoxContentSizes.get(textBox.body);
+        let content = sizes?.get(key);
+        if (content == null) {
+            const dataModel = new DocumentDataModel(createDocTextBoxData(textBox, size.width, host, drawingId));
+            const viewModel = new DocumentViewModel(dataModel);
+            const skeleton = DocumentSkeleton.create(viewModel, localeService);
+            try {
+                skeleton.calculate();
+                content = getDocTextBoxContentSize(skeleton.getSkeletonData()?.pages[0]);
+            } catch (error) {
+                console.warn(`The text box ${drawingId} could not be fitted to its text.`, error);
+                continue;
+            } finally {
+                skeleton.dispose();
+                viewModel.dispose();
+                dataModel.dispose();
+            }
+            if (!sizes) {
+                sizes = new Map();
+                textBoxContentSizes.set(textBox.body, sizes);
+            }
+            sizes.set(key, content);
+        }
+        const insets = textBox.insets ?? {};
+        const width = textBox.wrap === false ? content.width + (insets.left ?? 0) + (insets.right ?? 0) : size.width;
+        const height = content.height + (insets.top ?? 0) + (insets.bottom ?? 0);
+        if (Math.abs(width - size.width) < 0.001 && Math.abs(height - (size.height ?? 0)) < 0.001) {
+            continue;
+        }
+        fitted ??= { ...drawings };
+        fitted[drawingId] = { ...drawing, docTransform: { ...drawing.docTransform, size: { ...size, width, height } } };
+    }
+    return fitted ?? drawings;
+}
 
 export class DocumentSkeleton extends Skeleton {
     private _referenceLayoutSnapshot?: IDocumentData;
@@ -5592,7 +5648,12 @@ export class DocumentSkeleton extends Skeleton {
         const viewModel = this.getViewModel();
         const dataModel = viewModel.getDataModel();
         const { headerTreeMap, footerTreeMap } = viewModel.getHeaderFooterTreeMap();
-        const { documentStyle, drawings, lists: customLists = {} } = viewModel.getSnapshot();
+        const snapshot = viewModel.getSnapshot();
+        const { documentStyle, lists: customLists = {} } = snapshot;
+        // the text boxes that fit their text take its size before anything is placed
+        const drawings = documentStyle.documentFlavor === DocumentFlavor.TRADITIONAL
+            ? fitTextBoxes(snapshot.drawings, snapshot, this._localeService)
+            : snapshot.drawings;
         const lists = {
             ...PRESET_LIST_TYPE,
             ...customLists,
