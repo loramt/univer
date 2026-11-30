@@ -588,6 +588,49 @@ describe('page model', () => {
         expect(cellConfig.marginRight).toBeCloseTo(7 - shift);
     });
 
+    it.each([
+        // the probes celle-senza-stile-15 and -12 rendered by Word for Windows: margins of 0.5 pt (a table without any
+        // table style), borders of 0.5, 1.5 and 3 pt
+        { mode: 15, width: 0.5, left: 0.75, right: 0.25 },
+        { mode: 15, width: 1.5, left: 1.5, right: 0 },
+        { mode: 15, width: 3, left: 3, right: 0 },
+        { mode: 12, width: 0.5, left: 0.5, right: 0.5 },
+        { mode: 12, width: 1.5, left: 0.75, right: 0.75 },
+        { mode: 12, width: 3, left: 1.5, right: 1.5 },
+    ])('keeps the text of a cell out of a border wider than twice its margin (mode $mode, border $width pt)', ({ mode, width, left, right }) => {
+        // Word lays the text out at least at the inner side of the left border (mode 15, where the border is drawn
+        // right of its line) or at half its width (earlier modes, centred on the line), and in mode 15 lets it reach
+        // the grid line on the right, where the next border begins
+        const ctx = {
+            dataModel: { documentStyle: { compatibilitySettings: { compatibilityMode: mode } } },
+            layoutStartPointer: {},
+            skeletonResourceReference: createSkeletonResourceReference(),
+            isDirty: false,
+        } as any;
+        const sectionBreakConfig = {
+            lists: [],
+            localeService: {} as any,
+            drawings: {},
+            pageSize: { width: 300, height: 200 },
+            headerTreeMap: new Map(),
+            footerTreeMap: new Map(),
+            documentCompatibilityPolicy: getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL),
+        } as any;
+        const border = { color: { rgb: '#000000' }, width: { v: width }, dashStyle: 1 };
+        const cell = { margin: { start: { v: 0.5 }, end: { v: 0.5 }, top: { v: 0 }, bottom: { v: 0 } }, borderLeft: border, borderRight: border };
+        const tableConfig = {
+            tableId: 'thin-margins',
+            align: TableAlignmentType.START,
+            tableRows: [{ tableCells: [cell, cell] }],
+            tableColumns: [{ size: { width: { v: 100 } } }, { size: { width: { v: 100 } } }],
+        } as any;
+
+        const { sectionBreakConfig: cellConfig } = createNullCellPage(ctx, sectionBreakConfig, tableConfig, 0, 1);
+
+        expect(cellConfig.marginLeft).toBeCloseTo(left);
+        expect(cellConfig.marginRight).toBeCloseTo(right);
+    });
+
     it('shrinks default cell margins for extremely narrow table columns', () => {
         const ctx = {
             layoutStartPointer: {},

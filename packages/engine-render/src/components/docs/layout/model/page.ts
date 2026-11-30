@@ -717,13 +717,24 @@ export function createNullCellPage(
         // right-aligned table is placed by its outer edge, which the last border makes half or all of its width
         // longer: the whole table, text included, sits that much further left (Word 365, borders of 0.5 pt: text
         // 0.25 pt further right in left-aligned tables, where it was in centred ones; earlier modes do not).
+        // The text never starts inside the left border nor ends past the grid line where the next border begins:
+        // with a margin narrower than half the border, the text starts at its inner side and may end at the line
+        // (the probes celle-senza-stile-15 and -12 rendered by Word: margins of 0.5 pt, borders of 1.5 and 3 pt)
         const lastCell = cellConfig && tableRows[row].tableCells[tableRows[row].tableCells.length - 1];
         const trailing = getCellBorderWidth(lastCell?.borderRight);
         const outerShift = tableConfig.align === TableAlignmentType.CENTER
             ? trailing / 2
             : tableConfig.align === TableAlignmentType.END ? trailing : 0;
-        start = { ...start, v: (start.v ?? 0) + getCellBorderWidth(cellConfig.borderLeft) / 2 - outerShift };
-        end = { ...end, v: (end.v ?? 0) - getCellBorderWidth(cellConfig.borderRight) / 2 + outerShift };
+        const left = getCellBorderWidth(cellConfig.borderLeft);
+        const right = getCellBorderWidth(cellConfig.borderRight);
+        start = { ...start, v: Math.max((start.v ?? 0) + left / 2, left) - outerShift };
+        end = { ...end, v: Math.max((end.v ?? 0) - right / 2, 0) + outerShift };
+    } else if (isTraditionalDocumentCompatibility(documentCompatibilityPolicy) &&
+        Number(ctx.dataModel?.documentStyle?.compatibilitySettings?.compatibilityMode) > 0) {
+        // The modes before Word 2013 draw a border centred on its grid line and keep the text out of its inner half:
+        // at least half the border from the line, where the margin is narrower (celle-senza-stile-12)
+        start = { ...start, v: Math.max(start.v ?? 0, getCellBorderWidth(cellConfig.borderLeft) / 2) };
+        end = { ...end, v: Math.max(end.v ?? 0, getCellBorderWidth(cellConfig.borderRight) / 2) };
     }
     if (start.v + end.v >= pageWidth) {
         const marginWidth = start.v + end.v;
