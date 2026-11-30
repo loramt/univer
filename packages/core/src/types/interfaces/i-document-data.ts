@@ -1675,6 +1675,12 @@ export interface ITableCell {
     tcHideMark?: BooleanNumber;
     /** OOXML table-cell writing direction; independent of paragraph bidirectional ordering. */
     textDirection?: 'lrTb' | 'tbRl' | 'btLr' | 'lrTbV' | 'tbRlV' | 'tbLrV';
+    /**
+     * The top and bottom borders of a Word cell that a vertical merge covers (w:vMerge continue): not drawn, but a row
+     * is as high as the largest border of its cells, these included (Word 365, probe righe-minime-bordi).
+     */
+    mergedBorderTop?: ITableCellBorder;
+    mergedBorderBottom?: ITableCellBorder;
     // hAlign: use paragraph align to instead.
     vAlign?: VerticalAlignmentType; // 17.4.83 vAlign (Table Cell Vertical Alignment)
 }

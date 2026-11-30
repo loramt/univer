@@ -57,6 +57,24 @@ it.each(['borderTop', 'borderBottom'] as const)('uses the inherited outer %s onl
     expect(getRowBorderInset(row, edge, true)).toBe(2);
 });
 
+it('sizes a row with the borders of a cell a vertical merge covers, which are not drawn, as Word does', () => {
+    // Word 365, probe righe-minime-bordi of the bench: the merged column has borders of 1 pt, the other cell of 0.75 pt;
+    // every row is 11 pt from border to border at a minimum of 10 pt, as with 1 pt in every cell
+    const border = (px: number) => ({ color: { rgb: '#000000' }, width: { v: px } });
+    const row = {
+        tableCells: [
+            { rowSpan: 0, columnSpan: 0, mergedBorderTop: border(4 / 3), mergedBorderBottom: border(4 / 3) },
+            { borderTop: border(1), borderBottom: border(1) },
+        ],
+        trHeight: { hRule: 1, val: { v: 40 / 3 } },
+    };
+    expect(getRowBorderInset(row, 'borderTop')).toBeCloseTo(2 / 3, 9);
+    expect(getRowBorderInset(row, 'borderBottom')).toBeCloseTo(2 / 3, 9);
+    // only a covered cell takes them: a cell with its own border keeps it
+    const own = { tableCells: [{ borderTop: border(1), mergedBorderTop: border(4) }], trHeight: { hRule: 0, val: { v: 0 } } };
+    expect(getRowBorderInset(own, 'borderTop')).toBe(0.5);
+});
+
 vi.mock('../../block/section', () => ({
     dealWithSection: (...args: unknown[]) => dealWithSectionMock(...args),
 }));

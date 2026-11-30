@@ -818,9 +818,17 @@ function finishVerticalCellLayout(pages: IDocumentSkeletonPage[], physicalWidth:
     }
 }
 
+/**
+ * Half the widest border of a row's cells on one edge. A cell a vertical merge covers is not drawn, but Word sizes the
+ * row with its borders too (Word 365, probe righe-minime-bordi: rows of 10 pt at least whose merged column has borders
+ * of 1 pt and the other of 0.75 pt are 11 pt from border to border, as with 1 pt in every cell; the nested table of
+ * page 325 of the Mosaico of Golden Group, eight such rows 0.125 pt lower each).
+ */
 export function getRowBorderInset(row: ITableRow, edge: 'borderTop' | 'borderBottom', tableBoundary = false): number {
     return row.tableCells.reduce((inset, cell) => {
-        const border = cell[edge];
+        const border = cell[edge] ?? (cell.rowSpan === 0 && cell.columnSpan === 0
+            ? (edge === 'borderTop' ? cell.mergedBorderTop : cell.mergedBorderBottom)
+            : undefined);
         const outer = edge === 'borderTop' ? border?.tableTopBorder : border?.tableBottomBorder;
         const effective = tableBoundary ? outer ?? border : border;
         return Math.max(inset, getCellBorderWidth(effective) / 2);
