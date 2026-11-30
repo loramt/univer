@@ -143,4 +143,12 @@ describe('the body around a floating table of the header, where pagination moves
         // paragraph to the next page and lays it out there, beside the table (the verifier's v10-ab-tabella-mobile)
         expect(layout(4, 40)).toEqual([[], [11, 11, 16, 2]]);
     });
+
+    it('counts the widow at the width of the page where the paragraph breaks', () => {
+        // two lines fit at the foot of the first page; the last twelve words take two lines beside the table, but are
+        // one line across the column: a widow, and the paragraph of three lines moves whole, as Word does
+        expect(layout(3, 44)).toEqual([[], [11, 11, 16, 6]]);
+        // without the table the twelve words are one line on the next page: the paragraph of three lines moves whole
+        expect(layout(3, 44, false)).toEqual([[], [16, 16, 12]]);
+    });
 });

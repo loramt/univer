@@ -1018,6 +1018,43 @@ function _applyKeepNext(
     return movedLineCount;
 }
 
+/**
+ * How many lines the part of a paragraph on the next page takes for widow control. Word counts them as the paragraph
+ * goes on at the page where it breaks, across the column: a part that goes on two narrow lines beside a floating object
+ * at the top of the next page (a floating table of its header) is one line when it fits the column, and that line is a
+ * widow. The verifier's v10-ab-tabella-mobile of the tenth check: Word takes a paragraph of three lines whole to the
+ * next page when two of them fit at the foot of a page, although its last line takes two lines beside the table of the
+ * header there. A part that a manual break or a tab ends or divides keeps the lines it has. Where only the line before
+ * the widow would go, the layout keeps the lines where they are: it cannot lay a part of a paragraph out again, and the
+ * line moved there would go across the object (open).
+ */
+function _widowLineCount(refs: IParagraphLineRef[]): number {
+    if (refs.length < 2) {
+        return refs.length;
+    }
+    let narrowed = false;
+    let room = Number.POSITIVE_INFINITY;
+    const glyphs: IDocumentSkeletonGlyph[] = [];
+    for (const { column, line } of refs) {
+        const width = column.width - (line.paragraphPaddingLeft ?? 0) - (line.paragraphPaddingRight ?? 0);
+        room = Math.min(room, width);
+        narrowed ||= line.divides.reduce((sum, divide) => sum + divide.width, 0) < width - 0.01;
+        for (const divide of line.divides) {
+            glyphs.push(...divide.glyphGroup);
+        }
+    }
+    if (!narrowed || glyphs.some(({ content }) => content === '\v' || content === '\f' || content === '\t')) {
+        return refs.length;
+    }
+    // the spaces and the paragraph mark that end the last line take no room
+    let end = glyphs.length;
+    while (end > 0 && (glyphs[end - 1].content === ' ' || glyphs[end - 1].content === '\r')) {
+        end--;
+    }
+    const content = glyphs.slice(0, end).reduce((sum, glyph) => sum + glyph.width, 0);
+    return content <= room + 0.01 ? 1 : refs.length;
+}
+
 function _applyWidowControl(
     pages: IDocumentSkeletonPage[],
     paragraphIndex: number,
@@ -1043,9 +1080,10 @@ function _applyWidowControl(
     // The lines that widow control moves to the last page: a first line alone, or the line before a last line alone
     // (both lines when they are all the page holds: a three-line paragraph moves together, as moving only its second
     // line would leave its first alone).
+    const widow = targetRefs.length === 1 || (sourceRefs.length === 2 && _widowLineCount(targetRefs) === 1);
     const moving = sourceRefs.length === 1 && targetRefs.length >= 1
         ? [sourceRefs[0].line]
-        : targetRefs.length === 1 && sourceRefs.length >= 2 ? sourceRefs.slice(sourceRefs.length === 2 ? 0 : -1).map(({ line }) => line) : [];
+        : widow && sourceRefs.length >= 2 ? sourceRefs.slice(sourceRefs.length === 2 ? 0 : -1).map(({ line }) => line) : [];
     if (moving.length === 0) {
         return 0;
     }
