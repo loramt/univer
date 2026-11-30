@@ -817,6 +817,11 @@ export class Documents extends DocComponent {
                 continue;
             }
             const frame = getDocTextBoxFrame(drawing, segmentTop, segmentLeft, anchorPage);
+            if (frame.left >= page.pageWidth || frame.left + frame.width <= 0 || frame.top >= page.pageHeight || frame.top + frame.height <= 0) {
+                // Word draws nothing of a drawing wholly outside the page, its text neither (CT2 of the twenty-first
+                // check: W9 of v3-caselle-flusso, placed past the right edge of the page).
+                continue;
+            }
             const placed = { ...frame, left: frame.left + pageOriginX, top: frame.top + pageOriginY };
             if (metafile) {
                 // a Windows metafile, which no browser draws: its records played on the page

@@ -3935,11 +3935,15 @@ function __getDrawingPosition(
         }
         if (
             page.type === DocumentSkeletonPageType.CELL &&
-            ctx.dataModel.documentStyle.documentFlavor === DocumentFlavor.TRADITIONAL
+            ctx.dataModel.documentStyle.documentFlavor === DocumentFlavor.TRADITIONAL &&
+            drawingOrigin.layoutType !== PositionedObjectLayoutType.WRAP_NONE
         ) {
-            // Word keeps a drawing anchored in a table cell inside the cell, from its left edge to its right edge,
-            // whatever its offset (Word 365: a picture 200 pt from the page edge of a 260 pt cell ends at the cell's
-            // right edge). The page of a cell spans the cell; aLeft counts from its text.
+            // Word keeps a drawing anchored in a table cell that the text goes around inside the cell, from its left
+            // edge to its right edge, whatever its offset (Word 365: a picture 200 pt from the page edge of a 260 pt
+            // cell ends at the cell's right edge; the verifier's probe p21-cella-annidata, C2). A drawing the text does
+            // not go around stays at its offset from the cell, also past the cell and the page (CT2 of the twenty-first
+            // check: W9 of v3-caselle-flusso, 420 pt from a cell at 297 pt, is past the page, and Word does not draw
+            // it). The page of a cell spans the cell; aLeft counts from its text.
             const cellRight = page.pageWidth - page.marginLeft - drawingWidth;
             aLeft = Math.max(-page.marginLeft, Math.min(aLeft, cellRight));
         }

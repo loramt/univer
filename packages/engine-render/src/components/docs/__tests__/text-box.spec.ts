@@ -168,12 +168,13 @@ describe('text boxes on the page', () => {
     /** Draws a page with a text box anchored at the given place: the glyphs where they land, the rectangles. */
     function drawBox(
         verticalAlign: 'top' | 'middle' | 'bottom',
-        { lines = ['Casella'], height = 80, width = 200, autoFit = false, wrap = true }: {
+        { lines = ['Casella'], height = 80, width = 200, autoFit = false, wrap = true, left = 100 }: {
             lines?: string[];
             height?: number;
             width?: number;
             autoFit?: boolean;
             wrap?: boolean;
+            left?: number;
         } = {}
     ) {
         const dataStream = `${lines.join('\r')}\r\n`;
@@ -196,7 +197,7 @@ describe('text boxes on the page', () => {
             transform: { width, height, left: 0, top: 0, angle: 0 },
             docTransform: {
                 size: { width, height },
-                positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 100 },
+                positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: left },
                 positionV: { relativeFrom: ObjectRelativeFromV.PAGE, posOffset: 300 },
                 angle: 0,
             },
@@ -257,6 +258,15 @@ describe('text boxes on the page', () => {
             bed.dataModel.dispose();
         }
     }
+
+    it('draws nothing of a box wholly outside the page, as Word, and all of one that reaches into it', () => {
+        // CT2 of the twenty-first check: W9 of v3-caselle-flusso lies past the right edge of the page, and Word's PDF
+        // has neither the box nor its text. The page is 600 wide.
+        const outside = drawBox('top', { lines: ['Fuori'], left: 620 });
+        expect(outside.glyphs.some((glyph) => glyph.text === 'F')).toBe(false);
+        const across = drawBox('top', { lines: ['Dentro'], left: 550 });
+        expect(across.glyphs.some((glyph) => glyph.text === 'D')).toBe(true);
+    });
 
     it('lays the content out in the frame of the drawing, within its insets and at its vertical anchor', () => {
         const top = drawBox('top');
