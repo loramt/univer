@@ -2077,20 +2077,30 @@ export class Documents extends DocComponent {
         // page, which would drop the border on the two fragment edges. Fall back to the source table.
         const adjacentCellSource = bottomCellSource ?? sourceRows?.[rowSourceIndex + 1]?.tableCells[index];
         const bottom = cellSource.borderBottom;
-        const bottomBorder = this._getDocumentFlavor() === DocumentFlavor.TRADITIONAL && rowIndex === (tableSke?.rows.length ?? 1) - 1
-            ? bottom?.tableBottomBorder ?? bottom
-            : bottom;
+        const traditional = this._getDocumentFlavor() === DocumentFlavor.TRADITIONAL;
+        const endsPart = traditional && rowIndex === (tableSke?.rows.length ?? 1) - 1;
+        const bottomBorder = endsPart ? bottom?.tableBottomBorder ?? bottom : bottom;
+        // At the bottom of a part of the table, the row below opens the next page with the table's top border where it
+        // takes the inside one: the edge pairs with that, as Word draws it (probe tabella-bordi-pagina of the bench: a
+        // table without a bottom border has no line where a page break divides it).
+        const adjacentTop = endsPart && bottomCellSource == null
+            ? adjacentCellSource?.borderTop?.tableTopBorder ?? adjacentCellSource?.borderTop
+            : adjacentCellSource?.borderTop;
         this._drawBorder(ctx, this._resolveTableCellBorder(cellSource.borderRight, rightCellSource?.borderLeft), BORDER_TYPE.RIGHT, position);
         const nextRow = tableSke && (cellSource.rowSpan ?? 1) <= 1 ? tableSke.rows[rowIndex + 1] : undefined;
         if (!this._drawTableCellBottomByParts(ctx, cell, bottomBorder, nextRow, position)) {
-            this._drawBorder(ctx, this._resolveTableCellBorder(bottomBorder, adjacentCellSource?.borderTop), BORDER_TYPE.BOTTOM, position);
+            this._drawBorder(ctx, this._resolveTableCellBorder(bottomBorder, adjacentTop), BORDER_TYPE.BOTTOM, position);
         }
 
         if (rowIndex <= 0) {
             const top = cellSource.borderTop;
-            const border = this._getDocumentFlavor() === DocumentFlavor.TRADITIONAL ? top?.tableTopBorder ?? top : top;
+            const border = traditional ? top?.tableTopBorder ?? top : top;
             const previousCellSource = rowSourceIndex > 0 ? sourceRows?.[rowSourceIndex - 1]?.tableCells[index] : undefined;
-            this._drawBorder(ctx, this._resolveTableCellBorder(border, previousCellSource?.borderBottom), BORDER_TYPE.TOP, position);
+            // the row above ended the page before with the table's bottom border where it takes the inside one
+            const previousBottom = traditional
+                ? previousCellSource?.borderBottom?.tableBottomBorder ?? previousCellSource?.borderBottom
+                : previousCellSource?.borderBottom;
+            this._drawBorder(ctx, this._resolveTableCellBorder(border, previousBottom), BORDER_TYPE.TOP, position);
         } else if (tableSke) {
             // The preceding row owns shared horizontal edges, but omitted grid
             // columns can leave part of this cell's top without an owner.

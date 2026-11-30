@@ -2448,6 +2448,59 @@ describe('documents render', () => {
         documents.dispose();
     });
 
+    it('closes the edges of a table fragment with the table borders, none here', () => {
+        // probe tabella-bordi-pagina of the bench: where a page break divides a table between two rows, Word draws the
+        // table's own top and bottom borders at the edges of its parts; a table without them has no line there, even
+        // with inside borders
+        const skeleton = { getSkeletonData: () => ({ pages: [] }) } as any;
+        const documents = new Documents('docs-border-fragment', skeleton, {
+            pageLayoutType: PageLayoutType.VERTICAL,
+            pageMarginLeft: 0,
+            pageMarginTop: 0,
+        });
+        const cell = createPage(DocumentSkeletonPageType.CELL, 'cell-fragment');
+        cell.marginLeft = 0;
+        cell.marginTop = 0;
+        cell.pageWidth = 120;
+        cell.pageHeight = 60;
+        const none = { color: { rgb: 'transparent' }, width: { v: 0 } };
+        const inside = { color: { rgb: '#000000' }, width: { v: 1 } };
+        const inherited = () => ({
+            borderTop: { ...inside, tableTopBorder: none },
+            borderBottom: { ...inside, tableBottomBorder: none },
+            borderLeft: none,
+            borderRight: none,
+        });
+        const sourceRows = Array.from({ length: 7 }, () => ({ tableCells: [inherited()] }));
+        const row = { index: 4, cells: [cell], rowSource: sourceRows[4] } as any;
+        cell.parent = row;
+        row.parent = { rows: [row], tableSource: { tableRows: sourceRows } };
+        (documents as any)._drawLiquid = { x: 0, y: 0 };
+        vi.spyOn(documents as any, '_getDocumentFlavor').mockReturnValue(DocumentFlavor.TRADITIONAL);
+        const lineWidths: number[] = [];
+        const ctx = {
+            getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+            moveTo: vi.fn(),
+            lineTo: vi.fn(),
+            save: vi.fn(),
+            restore: vi.fn(),
+            fillRectByPrecision: vi.fn(),
+            setLineWidthByPrecision: vi.fn((width: number) => lineWidths.push(width)),
+            beginPath: vi.fn(),
+            moveToByPrecision: vi.fn(),
+            lineToByPrecision: vi.fn(),
+            setLineDash: vi.fn(),
+            stroke: vi.fn(),
+            closePathByEnv: vi.fn(),
+            strokeStyle: '',
+        } as any;
+
+        (documents as any)._drawTableCellBordersAndBg(ctx, { marginLeft: 0, marginTop: 0 }, cell);
+
+        expect(lineWidths).toEqual([]);
+        documents.dispose();
+    });
+
     it.each(['top', 'bottom'] as const)('keeps the shared row border on the %s edge of a split table fragment', (edge) => {
         const skeleton = { getSkeletonData: () => ({ pages: [] }) } as any;
         const documents = new Documents('docs-border-split', skeleton, {
