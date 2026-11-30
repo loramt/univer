@@ -68,11 +68,9 @@ const TRADITIONAL_DOCUMENT_COMPATIBILITY_POLICY: IDocumentCompatibilityPolicy = 
                 content: /^[\d/]+$/u,
                 widthScale: 0.92,
             },
-            {
-                fontFamily: /^(?:宋体|SimSun)$/i,
-                content: /^[\u2E80-\u2FFF\u31C0-\u31EF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]$/u,
-                widthScale: 0.97,
-            },
+            // Word for Windows draws the Chinese characters of SimSun one em wide, as the font has them (the verifier's
+            // v6-fontasia: 13 pairs at 0.9975 em on the grid of 1/600 inch of its PDF); they were 0.97 em here, which
+            // a run drawing them with its East Asian font, as Word does, made 0.33 pt a character narrower than Word.
         ],
     },
     table: {

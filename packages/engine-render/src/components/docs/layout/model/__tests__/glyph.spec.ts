@@ -1161,7 +1161,7 @@ describe('Glyph utils test cases', () => {
             FontCache.clearFontMeasureCache(config.fontStyle.fontString);
         });
 
-        it('should calibrate SimSun CJK width only for traditional documents', () => {
+        it('should keep SimSun CJK width one em wide in traditional documents, as Word for Windows draws it', () => {
             const config: IFontCreateConfig = {
                 fontStyle: {
                     fontString: 'normal normal 12pt "Times New Roman", 宋体',
@@ -1193,7 +1193,7 @@ describe('Glyph utils test cases', () => {
                 documentCompatibilityPolicy: getDocumentCompatibilityPolicy(DocumentFlavor.MODERN),
             });
 
-            expect(traditionalGlyph.width).toBeCloseTo(15.52);
+            expect(traditionalGlyph.width).toBeCloseTo(16);
             expect(modernGlyph.width).toBe(16);
             FontCache.clearFontMeasureCache(config.fontStyle.fontString);
         });

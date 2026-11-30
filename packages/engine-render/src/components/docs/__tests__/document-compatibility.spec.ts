@@ -205,7 +205,8 @@ describe('document compatibility policy', () => {
             .toBe(measured.normalLineHeight);
     });
 
-    it('applies the traditional SimSun width policy when it is the East Asia fallback family', () => {
+    it('keeps the Chinese characters of SimSun one em wide in a Word document, as Word for Windows draws them', () => {
+        // the verifier's v6-fontasia: Word draws them at 0.9975 em on the grid of 1/600 inch of its PDF
         const simSunFallback = {
             ...fontStyle,
             fontString: 'normal normal 12pt "Times New Roman", 宋体',
@@ -217,7 +218,7 @@ describe('document compatibility policy', () => {
         const traditional = getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL);
 
         expect(applyFontMetricCompatibility('中', simSunFallback, { ...bBox, width: 10 }, traditional).width)
-            .toBeCloseTo(9.7);
+            .toBeCloseTo(10);
     });
 
     it('keeps traditional layout behavior while allowing font metric scaling to be disabled', () => {
