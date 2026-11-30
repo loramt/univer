@@ -729,13 +729,14 @@ export function createSkeletonBulletGlyph(
     );
     const measuredBoundingBox = { ...metrics, width: metrics.width * getTextHorizontalScale(textStyle.sa) };
     const checkboxSize = bulletSkeleton.checkbox && isCheckboxGlyph(content) ? getCheckboxShapeSize(textStyle.fs) : null;
-    // A picture bullet of Word stands on the baseline, as high as four fifths of the bullet's font size, as wide as
-    // its picture's ratio makes it (the Mosaico of Golden Group, pages 349 and 350: a picture of 15 x 15 px at 10 pt
-    // is 8.04 pt square in Word's PDF; sonda pallini-immagine in the list of Word for the other sizes and ratios).
-    // The line takes it as it takes a character of the bullet: only where it is higher than the text.
+    // A picture bullet of Word stands on the baseline, as high as the bullet's font size less 2 pt, as wide as its
+    // picture's ratio makes it, whatever the size of the shape in the file (Word 365, probe pallini-immagine of the
+    // bench: squares of 6.0, 8.05, 9.95, 14.05 and 22 pt at 8, 10, 12, 16 and 24 pt, and pictures twice as wide as
+    // high twice as wide; the Mosaico of Golden Group, pages 349 and 350: 8.04 pt square at 10 pt), and at least half a
+    // point high. The line takes it as it takes a character of the bullet: only where it is higher than the text.
     const picture = imageSource != null && imageSize != null && isTraditionalDocumentCompatibility(documentCompatibilityPolicy)
         ? (() => {
-            const height = (textStyle.fs ?? DEFAULT_STYLES.fs) * 0.8 * 4 / 3;
+            const height = Math.max(0.5, (textStyle.fs ?? DEFAULT_STYLES.fs) - 2) * 4 / 3;
             return { source: imageSource, width: height * imageSize.width / imageSize.height, height };
         })()
         : undefined;

@@ -814,10 +814,11 @@ describe('Glyph utils test cases', () => {
             measureSpy.mockRestore();
         });
 
-        it('gives a picture bullet of a Word document its picture on the baseline, four fifths of the font size high', () => {
-            // The Mosaico of Golden Group, pages 349 and 350: a picture of 15 x 15 px for a bullet of 10 pt is 8.04 pt
-            // square in Word's PDF, on the baseline; a picture twice as wide is twice as wide at that height. The line
-            // takes it only where it is higher than the text. A document that is not Word's keeps the character.
+        it('gives a picture bullet of a Word document its picture on the baseline, the font size less 2 pt high', () => {
+            // Word 365, probe pallini-immagine of the bench: squares of 6.0, 8.05, 9.95, 14.05 and 22 pt at 8, 10, 12, 16
+            // and 24 pt, on the baseline, whatever the size of the shape; a picture twice as wide is twice as wide at
+            // that height (the Mosaico of Golden Group, pages 349 and 350: 8.04 pt at 10 pt). The line takes it only
+            // where it is higher than the text. A document that is not Word's keeps the character.
             vi.spyOn(FontCache, 'getTextSize').mockReturnValue({
                 width: 6,
                 ba: 14,
@@ -861,6 +862,17 @@ describe('Glyph utils test cases', () => {
             expect(square.bBox.ba).toBe(12);
             expect(bullet(30, DocumentFlavor.TRADITIONAL).picture?.width).toBeCloseTo(16 * 4 / 3);
             expect(bullet(15, DocumentFlavor.MODERN).picture).toBeUndefined();
+            const sized = (fs: number) => createSkeletonBulletGlyph(paragraphGlyph, {
+                listId: 'picture-list',
+                symbol: '\u2022',
+                ts: { ff: 'Symbol', fs },
+                startIndexItem: 1,
+                imageSource: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=',
+                imageSize: { width: 15, height: 15 },
+            }, 10, getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL)).picture?.height;
+            expect(sized(8)).toBeCloseTo(6 * 4 / 3);
+            expect(sized(12)).toBeCloseTo(10 * 4 / 3);
+            expect(sized(24)).toBeCloseTo(22 * 4 / 3);
         });
 
         it('starts loading the picture of a picture bullet when the layout finds it, for the painter to draw it', () => {

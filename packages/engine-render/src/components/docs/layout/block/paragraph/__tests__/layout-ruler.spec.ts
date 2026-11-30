@@ -4721,10 +4721,10 @@ describe('layout-ruler', () => {
         ['a square picture, which ends before the left indent', { width: 15, height: 15 }, undefined, 48],
         ['a wide picture and a tab stop of the paragraph after it', { width: 30, height: 15 }, 60, 60],
     ])('takes the text after a Word number wider than its hanging indent to the next tab stop, %s', (_label, imageSize, tabStop, textStart) => {
-        // PB1 of the eighteenth check, sonda pallini-immagine: a picture bullet at 12 pt is 12.8 px high (four fifths
-        // of the font size), 25.6 px wide at a ratio of two, and from the hanging indent at 24 px it ends past the left
-        // indent at 48 px; the tab after the number takes the text to the next stop, as a number of characters that
-        // long would, instead of laying the picture over its first letter.
+        // PB1 of the eighteenth check, sonda pallini-immagine: a picture bullet at 12 pt is 10 pt (13.33 px) high, the
+        // font size less 2 pt, 26.67 px wide at a ratio of two, and from the hanging indent at 24 px it ends past the
+        // left indent at 48 px; the tab after the number takes the text to the next stop, as a number of characters
+        // that long would, instead of laying the picture over its first letter.
         const bed = createParagraphLayoutTestBed('Item');
         try {
             const { ctx, paragraphNode, sectionBreakConfig, curPage } = bed;
@@ -4754,7 +4754,7 @@ describe('layout-ruler', () => {
             const bullet = divide.glyphGroup[0];
             const text = divide.glyphGroup.find((glyph) => glyph.content === 'I')!;
             expect(divide.left + divide.paddingLeft).toBeCloseTo(24);
-            expect(bullet.picture?.width).toBeCloseTo(12.8 * imageSize.width / imageSize.height);
+            expect(bullet.picture?.width).toBeCloseTo(40 / 3 * imageSize.width / imageSize.height);
             expect(divide.left + divide.paddingLeft + text.left).toBeCloseTo(textStart);
         } finally {
             bed.viewModel.dispose();
