@@ -42,6 +42,7 @@ import {
     getDocumentCompatibilityPolicy,
     getDocumentFontStyle,
     getSmallCapsFontStyle,
+    getWordScriptOffsets,
     isTraditionalDocumentCompatibility,
 } from '../../document-compatibility';
 import { preloadDocumentImage } from '../../extensions/document-image-preload';
@@ -573,6 +574,11 @@ export function _createSkeletonWordOrLetter(
         bBox,
         documentCompatibilityPolicy
     );
+    // Word moves the scripts of a Word document by half points from the metrics of the face (getWordScriptOffsets).
+    const wordScriptOffsets = getWordScriptOffsets(textStyle, fontStyle, documentCompatibilityPolicy, isTraditionalDocumentCompatibility(documentCompatibilityPolicy) ? FontCache.getLineMetrics(fontStyle.fontString) : undefined);
+    if (wordScriptOffsets) {
+        bBox = { ...bBox, spo: wordScriptOffsets.superscript, sbo: wordScriptOffsets.subscript };
+    }
     // Canvas normalizes a line separator to a space; DrawingML breaks must not consume line width.
     if (isDrawingMLLineSeparator ||
         (content === DataStreamTreeTokenType.PARAGRAPH && isTraditionalDocumentCompatibility(documentCompatibilityPolicy))) {

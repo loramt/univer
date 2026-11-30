@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { IDocumentSkeletonBoundingBox, IDocumentSkeletonFontStyle } from '../../../basics/i-document-skeleton-cached';
 import { getFontStyleString } from '../../../basics/tools';
-import { applyFontMetricCompatibility, getDocumentCompatibilityPolicy, getDocumentFontStyle } from '../document-compatibility';
+import { applyFontMetricCompatibility, getDocumentCompatibilityPolicy, getDocumentFontStyle, getWordScriptOffsets } from '../document-compatibility';
 import { createParagraphLayoutTestBed } from '../layout/block/paragraph/__tests__/create-paragraph-layout-test-bed';
 import { shaping } from '../layout/block/paragraph/shaping';
 import { clearFontCreateConfigCache } from '../layout/tools';
@@ -381,5 +381,57 @@ describe('Word document script font sizes', () => {
             bed.dataModel.dispose();
             clearFontCreateConfigCache();
         }
+    });
+});
+
+describe('Word document script offsets', () => {
+    const traditional = getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL);
+    const offsets = (family: string, size: number, va: BaselineOffset, ascent: number, descent: number) => {
+        const style: ITextStyle = { ff: family, fs: size, va };
+        return getWordScriptOffsets(style, getDocumentFontStyle(style, undefined, undefined, traditional), traditional, { ascent, descent });
+    };
+
+    it.each([
+        // Word 365, the notes of the Mosaico of Golden Group and the probe apici-corpi of the bench: Queens Park (three
+        // fifths, ascent 0.89 of the line) at 8, 9 and 10 pt
+        [8, 2.5],
+        [9, 3],
+        [10, 3.5],
+        [12, 4.5],
+        [20, 7.5],
+        [20.5, 7],
+    ])('raises a superscript of Queens Park at %s pt by %s pt, until its top meets that of the text', (size, raise) => {
+        expect(offsets('Queens Park', size, BaselineOffset.SUPERSCRIPT, 0.89, 0.282)!.superscript).toBeCloseTo(raise * 4 / 3, 9);
+    });
+
+    it.each([
+        // probe apici-corpi: faces sized from their OS/2 table move their scripts by their OS/2 offsets
+        ['Georgia', 10, 2.5, 0.917, 0.2192],
+        ['Georgia', 30, 8, 0.917, 0.2192],
+        ['Book Antiqua', 15, 3.5, 0.9604, 0.2822],
+        ['Palatino Linotype', 24, 6.5, 1.0498, 0.2993],
+        ['Aptos', 11, 4, 0.939, 0.2817],
+        // Calibri Light: its OS/2 offset is higher, so its superscript stops where its top meets that of the text
+        ['Calibri Light', 14, 5, 0.9521, 0.2686],
+    ])('raises a superscript of %s at %s pt by %s pt', (family, size, raise, ascent, descent) => {
+        expect(offsets(family, size, BaselineOffset.SUPERSCRIPT, ascent, descent)!.superscript).toBeCloseTo(raise * 4 / 3, 9);
+    });
+
+    it.each([
+        ['Queens Park', 10, 1.5, 0.89, 0.282],
+        ['Palatino Linotype', 12, 0, 1.0498, 0.2993],
+        ['Aptos', 30, 2.5, 0.939, 0.2817],
+        ['Book Antiqua', 20, 2, 0.9604, 0.2822],
+    ])('lowers a subscript of %s at %s pt by %s pt', (family, size, drop, ascent, descent) => {
+        expect(offsets(family, size, BaselineOffset.SUBSCRIPT, ascent, descent)!.subscript).toBeCloseTo(drop * 4 / 3, 9);
+    });
+
+    it('keeps the measured offsets without line metrics, and outside Word documents', () => {
+        const style: ITextStyle = { ff: 'Queens Park', fs: 10, va: BaselineOffset.SUPERSCRIPT };
+        const fontStyle = getDocumentFontStyle(style, undefined, undefined, traditional);
+        expect(getWordScriptOffsets(style, fontStyle, traditional, undefined)).toBeUndefined();
+        const modern = getDocumentCompatibilityPolicy(DocumentFlavor.MODERN);
+        expect(getWordScriptOffsets(style, fontStyle, modern, { ascent: 0.89, descent: 0.282 })).toBeUndefined();
+        expect(getWordScriptOffsets({ ...style, va: undefined }, fontStyle, traditional, { ascent: 0.89, descent: 0.282 })).toBeUndefined();
     });
 });

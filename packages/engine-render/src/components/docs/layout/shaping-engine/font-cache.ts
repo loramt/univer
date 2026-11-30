@@ -521,6 +521,14 @@ export class FontCache {
     }
 
     /**
+     * The line metrics (ascent, descent, line gap, size-adjust) of the face a font string draws its text with, as the
+     * page gives them (setFontLineMetricsResolver), or undefined when the page gives none.
+     */
+    static getLineMetrics(fontString: string): IFontLineMetrics | undefined {
+        return this._resolveLineMetrics(getNormalFontKey(fontString));
+    }
+
+    /**
      * The line metrics of the first family of the font that the page has, in the font's variant: those the page gives,
      * or, in a layout Worker, those it was given (setFontLineMetricsCache).
      */

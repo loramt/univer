@@ -338,6 +338,97 @@ const WORD_SCRIPT_LOW_SUPERSCRIPT_OFFSETS = new Map([
 /** The size of Word's scripts in faces without valid script metrics, of the font size. */
 const WORD_LEGACY_SCRIPT_RATIO = 0.6;
 
+/**
+ * The OS/2 ySuperscriptYOffset and ySubscriptYOffset of the regular face of the families whose scripts Word sizes from
+ * their OS/2 table, in units of 2048, as the VM of the bench read them (Windows 11 build 26200, step 08-apici of
+ * 28/11; Century Schoolbook and Gill Sans MT from the faces Word embeds in its PDFs, rule 71, without their subscript).
+ */
+const WORD_SCRIPT_OS2_OFFSETS = new Map<string, readonly [number, number | null]>([
+    ['aptos', [717, 154]],
+    ['aptos display', [717, 154]],
+    ['aptos narrow', [717, 154]],
+    ['arial', [977, 283]],
+    ['arial black', [439, 130]],
+    ['arial narrow', [523, 147]],
+    ['book antiqua', [496, 184]],
+    ['bookman old style', [488, 163]],
+    ['bradley hand itc', [500, 193]],
+    ['calibri', [976, 286]],
+    ['calibri light', [976, 286]],
+    ['cambria', [503, 156]],
+    ['cambria math', [503, 156]],
+    ['candara', [928, 293]],
+    ['candara light', [716, 153]],
+    ['century', [527, 135]],
+    ['century gothic', [530, 138]],
+    ['comic sans ms', [928, 293]],
+    ['consolas', [977, 287]],
+    ['constantia', [976, 286]],
+    ['corbel', [976, 286]],
+    ['corbel light', [976, 286]],
+    ['courier new', [865, 285]],
+    ['ebrima', [977, 283]],
+    ['franklin gothic medium', [502, 136]],
+    ['freestyle script', [928, 293]],
+    ['french script mt', [215, 412]],
+    ['gadugi', [977, 283]],
+    ['garamond', [469, 189]],
+    ['georgia', [542, 155]],
+    ['kristen itc', [928, 293]],
+    ['leelawadee', [977, 283]],
+    ['leelawadee ui', [977, 283]],
+    ['leelawadee ui semilight', [977, 283]],
+    ['lucida console', [469, 163]],
+    ['lucida sans unicode', [496, 163]],
+    ['malgun gothic', [700, 285]],
+    ['malgun gothic semilight', [700, 285]],
+    ['microsoft jhenghei', [977, 287]],
+    ['microsoft jhenghei light', [700, 285]],
+    ['microsoft jhenghei ui', [977, 287]],
+    ['microsoft jhenghei ui light', [700, 285]],
+    ['microsoft new tai lue', [977, 283]],
+    ['microsoft phagspa', [977, 283]],
+    ['microsoft sans serif', [977, 283]],
+    ['microsoft tai le', [977, 283]],
+    ['microsoft uighur', [976, 286]],
+    ['microsoft yahei', [581, 182]],
+    ['microsoft yahei light', [977, 283]],
+    ['microsoft yahei ui', [581, 182]],
+    ['microsoft yahei ui light', [977, 283]],
+    ['ms outlook', [928, 293]],
+    ['ms reference sans serif', [928, 293]],
+    ['ms reference specialty', [0, 0]],
+    ['mv boli', [0, 0]],
+    ['myanmar text', [977, 283]],
+    ['nirmala text', [977, 283]],
+    ['nirmala text semilight', [977, 283]],
+    ['nirmala ui', [977, 283]],
+    ['nirmala ui semilight', [977, 283]],
+    ['palatino linotype', [560, 0]],
+    ['papyrus', [977, 283]],
+    ['pristina', [928, 293]],
+    ['segoe mdl2 assets', [977, 283]],
+    ['segoe print', [614, 224]],
+    ['segoe script', [534, 173]],
+    ['segoe ui', [977, 283]],
+    ['segoe ui black', [977, 283]],
+    ['segoe ui emoji', [977, 283]],
+    ['segoe ui historic', [977, 283]],
+    ['segoe ui light', [977, 283]],
+    ['segoe ui semibold', [977, 283]],
+    ['segoe ui semilight', [977, 283]],
+    ['segoe ui symbol', [977, 283]],
+    ['sylfaen', [580, 0]],
+    ['symbol', [928, 293]],
+    ['tahoma', [928, 293]],
+    ['tempus sans itc', [634, 213]],
+    ['times new roman', [928, 293]],
+    ['trebuchet ms', [928, 293]],
+    ['verdana', [928, 293]],
+    ['century schoolbook', [527, null]],
+    ['gill sans mt', [424, null]],
+]);
+
 /** The script size of a face of WORD_SCRIPT_1331_FAMILIES at a font size, of the font size. */
 function getWord1331ScriptRatio(family: string, fontSize: number): number {
     const offset = WORD_SCRIPT_LOW_SUPERSCRIPT_OFFSETS.get(family);
@@ -350,6 +441,89 @@ function getWord1331ScriptRatio(family: string, fontSize: number): number {
     return 1331 / 2048;
 }
 
+/** The first family of a run, without quotes. */
+function getRunFamily(textStyle: ITextStyle): string {
+    return (textStyle.ff || DEFAULT_STYLES.ff).split(',')[0].trim().replace(/^['"]|['"]$/g, '');
+}
+
+/**
+ * The size Word gives the scripts of a family, of the font size, and whether it takes them from the face's OS/2 table
+ * (its script offsets then count too, getWordScriptOffsets), or undefined for a face without Word script metrics.
+ */
+function getWordScriptSize(family: string, fontSize: number, policy?: IDocumentCompatibilityPolicy): { ratio: number; os2: boolean } | undefined {
+    if (/^(?:SimSun|宋体|DengXian|等线|PMingLiU)$/i.test(family)) {
+        return { ratio: 0.5, os2: false };
+    }
+    if (WORD_SCRIPT_1331_FAMILIES.has(family.toLowerCase()) ||
+        (policy?.mode === 'traditional' && WORD_OFFICE_SCRIPT_1331_FAMILIES.has(family.toLowerCase()))) {
+        const ratio = getWord1331ScriptRatio(family.toLowerCase(), fontSize);
+        return { ratio, os2: ratio !== WORD_LEGACY_SCRIPT_RATIO };
+    }
+    if (/^Aptos(?: Display| Narrow)?$/i.test(family)) {
+        return { ratio: 1229 / 2048, os2: true };
+    }
+    if (/^Palatino Linotype$/i.test(family)) {
+        return { ratio: 1230 / 2048, os2: true };
+    }
+    if (/^Sylfaen$/i.test(family)) {
+        return { ratio: 1220 / 2048, os2: true };
+    }
+    if (/^Gungsuh$/i.test(family)) {
+        return { ratio: 665 / 1024, os2: true };
+    }
+    if (/^(?:MS Mincho|HGS明朝E)$/i.test(family)) {
+        // Word uses its legacy script scale for these faces despite their OS/2 size.
+        return { ratio: WORD_LEGACY_SCRIPT_RATIO, os2: false };
+    }
+    // shortcut: unverified faces retain existing metrics until their Word script metrics are available, but
+    // their size is rounded to half-points as Word rounds it for every font.
+    return undefined;
+}
+
+/**
+ * How far Word raises a superscript and lowers a subscript of a Word document, in pixels, from the ascent and the
+ * descent of the face's line (FontCache.getLineMetrics) and, for a face whose script sizes Word takes from its OS/2
+ * table, its OS/2 offsets; undefined when the page has no line metrics for the face (the canvas measure stays).
+ * Word moves a script by half points: a face sized from its OS/2 table moves it by its OS/2 offset at the font size,
+ * at most until its ascent (or descent) meets that of the text, each rounded to half points; any other face (three
+ * fifths: Queens Park) moves it that far exactly. Measured in Word 365 (probes apici-corpi and apici-grandi-corpi of
+ * the bench, every half point from 6 to 72 pt, and the verifier's v7-apici and v7-apici2, 19 families): Aptos, Book
+ * Antiqua, Cambria, Century Gothic, Georgia, Palatino Linotype and Sylfaen 593 lines of 595 as Word, Queens Park 49
+ * of 55 and all within half a point (the notes of the Mosaico of Golden Group: 2.5, 3 and 3.5 pt at 8, 9 and 10 pt,
+ * where the layout gave 3.84, 4.42 and 4.50); Arial, Times New Roman and Courier New, whose offsets are high, within
+ * half a point but Word often a half point higher (a top of the face other than its line's: font tables to come).
+ */
+export function getWordScriptOffsets(
+    textStyle: Nullable<ITextStyle>,
+    fontStyle: IDocumentSkeletonFontStyle,
+    policy: IDocumentCompatibilityPolicy,
+    lineMetrics: { ascent: number; descent: number; sizeAdjust?: number } | undefined
+): { superscript: number; subscript: number } | undefined {
+    if (!isTraditionalDocumentCompatibility(policy) || !lineMetrics ||
+        (textStyle?.va !== BaselineOffset.SUPERSCRIPT && textStyle?.va !== BaselineOffset.SUBSCRIPT)) {
+        return undefined;
+    }
+    const family = getRunFamily(textStyle);
+    const halfPoints = Math.round(fontStyle.originFontSize * 2);
+    const scriptHalfPoints = Math.round(fontStyle.fontSize * 2);
+    const scale = lineMetrics.sizeAdjust ?? 1;
+    const ascent = lineMetrics.ascent * scale;
+    const descent = lineMetrics.descent * scale;
+    let raise = Math.round(ascent * halfPoints) - Math.round(ascent * scriptHalfPoints);
+    let drop = Math.round(descent * halfPoints) - Math.round(descent * scriptHalfPoints);
+    const offsets = getWordScriptSize(family, fontStyle.originFontSize, policy)?.os2
+        ? WORD_SCRIPT_OS2_OFFSETS.get(family.toLowerCase())
+        : undefined;
+    if (offsets) {
+        raise = Math.min(raise, Math.round(halfPoints * offsets[0] / 2048));
+        if (offsets[1] != null && offsets[1] >= 0) {
+            drop = Math.min(drop, Math.round(halfPoints * offsets[1] / 2048));
+        }
+    }
+    // half points to pixels
+    return { superscript: Math.max(0, raise) * 2 / 3, subscript: Math.max(0, drop) * 2 / 3 };
+}
+
 export function getDocumentFontStyle(
     textStyle?: Nullable<ITextStyle>,
     fontFamilyFallbacks?: Record<string, string>,
@@ -359,26 +533,7 @@ export function getDocumentFontStyle(
     let wordScriptSizeRatio: number | undefined;
     if ((policy?.mode === 'traditional' || policy?.mode === 'modern') &&
         (textStyle?.va === BaselineOffset.SUPERSCRIPT || textStyle?.va === BaselineOffset.SUBSCRIPT)) {
-        const family = (textStyle.ff || DEFAULT_STYLES.ff).split(',')[0].trim().replace(/^['"]|['"]$/g, '');
-        if (/^(?:SimSun|宋体|DengXian|等线|PMingLiU)$/i.test(family)) {
-            wordScriptSizeRatio = 0.5;
-        } else if (WORD_SCRIPT_1331_FAMILIES.has(family.toLowerCase()) ||
-            (policy?.mode === 'traditional' && WORD_OFFICE_SCRIPT_1331_FAMILIES.has(family.toLowerCase()))) {
-            wordScriptSizeRatio = getWord1331ScriptRatio(family.toLowerCase(), textStyle.fs ?? DEFAULT_STYLES.fs);
-        } else if (/^Aptos(?: Display| Narrow)?$/i.test(family)) {
-            wordScriptSizeRatio = 1229 / 2048;
-        } else if (/^Palatino Linotype$/i.test(family)) {
-            wordScriptSizeRatio = 1230 / 2048;
-        } else if (/^Sylfaen$/i.test(family)) {
-            wordScriptSizeRatio = 1220 / 2048;
-        } else if (/^Gungsuh$/i.test(family)) {
-            wordScriptSizeRatio = 665 / 1024;
-        } else if (/^(?:MS Mincho|HGS明朝E)$/i.test(family)) {
-            // Word uses its legacy script scale for these faces despite their OS/2 size.
-            wordScriptSizeRatio = WORD_LEGACY_SCRIPT_RATIO;
-        }
-        // shortcut: unverified faces retain existing metrics until their Word script metrics are available, but
-        // their size is rounded to half-points as Word rounds it for every font.
+        wordScriptSizeRatio = getWordScriptSize(getRunFamily(textStyle), textStyle.fs ?? DEFAULT_STYLES.fs, policy)?.ratio;
     }
     const scripted = (policy?.mode === 'traditional' || policy?.mode === 'modern') &&
         (textStyle?.va === BaselineOffset.SUPERSCRIPT || textStyle?.va === BaselineOffset.SUBSCRIPT);
