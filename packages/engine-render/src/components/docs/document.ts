@@ -87,6 +87,7 @@ import { FontCache } from './layout/shaping-engine/font-cache';
 import { getColorStyleForCanvas } from './layout/style/color';
 import {
     getCellBorderWidth,
+    getRowFirstLeftBorder,
     getTableCellSpacing,
     getTableCellSpacingInsets,
     getTableOuterBorder,
@@ -2251,12 +2252,15 @@ export class Documents extends DocComponent {
             this._getCompatibilityMode() < 15 || (table?.tableSource && hasTableCellSpacing(table.tableSource))) {
             return position;
         }
-        const first = cells[0];
         const last = cells[cells.length - 1];
         const trailing = getCellBorderWidth(last?.borderRight ?? last?.mergedBorderRight);
         const align = table?.tableSource?.align;
         const outerShift = align === TableAlignmentType.CENTER ? trailing / 2 : align === TableAlignmentType.END ? trailing : 0;
-        const shift = getCellBorderWidth(first?.borderLeft ?? first?.mergedBorderLeft) / 2 - outerShift;
+        // the rows of the table, to find the cell that starts a merge the row's first cell continues
+        const rows = table?.tableSource?.tableRows;
+        const index = row?.index ?? 0;
+        const first = rows && rows[index]?.tableCells === cells ? getRowFirstLeftBorder(rows, index) : cells[0]?.borderLeft;
+        const shift = getCellBorderWidth(first) / 2 - outerShift;
         return shift === 0 ? position : { ...position, startX: position.startX + shift, endX: position.endX + shift };
     }
 

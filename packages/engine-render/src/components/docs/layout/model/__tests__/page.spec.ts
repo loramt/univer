@@ -669,6 +669,41 @@ describe('page model', () => {
         expect(cellConfig.marginRight).toBeCloseTo(right);
     });
 
+    it('moves the lines of a row whose first cell continues a merge by the border of the merge\'s first cell', () => {
+        // the verifier's p29-unioni-lati2: the rows below the first of a merge whose covered cells have no borders keep
+        // their text a quarter of a point right of the margin, as the first row, whose cell has a left border of 0.5 pt
+        const ctx = {
+            dataModel: { documentStyle: { compatibilitySettings: { compatibilityMode: 15 } } },
+            layoutStartPointer: {},
+            skeletonResourceReference: createSkeletonResourceReference(),
+            isDirty: false,
+        } as any;
+        const sectionBreakConfig = {
+            lists: [],
+            localeService: {} as any,
+            drawings: {},
+            pageSize: { width: 300, height: 200 },
+            headerTreeMap: new Map(),
+            footerTreeMap: new Map(),
+            documentCompatibilityPolicy: getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL),
+        } as any;
+        const border = { color: { rgb: '#000000' }, width: { v: 0.5 }, dashStyle: 1 };
+        const margin = { start: { v: 5.4 }, end: { v: 5.4 }, top: { v: 0 }, bottom: { v: 0 } };
+        const tableConfig = {
+            tableId: 'merged-first',
+            align: TableAlignmentType.START,
+            tableRows: [
+                { tableCells: [{ margin, rowSpan: 2, borderLeft: border }, { margin, borderLeft: border }] },
+                { tableCells: [{ margin, rowSpan: 0, columnSpan: 0 }, { margin, borderLeft: border }] },
+            ],
+            tableColumns: [{ size: { width: { v: 120 } } }, { size: { width: { v: 120 } } }],
+        } as any;
+
+        const { sectionBreakConfig: cellConfig } = createNullCellPage(ctx, sectionBreakConfig, tableConfig, 1, 1);
+
+        expect(cellConfig.marginLeft).toBeCloseTo(5.65);
+    });
+
     it('shrinks default cell margins for extremely narrow table columns', () => {
         const ctx = {
             layoutStartPointer: {},

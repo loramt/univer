@@ -124,3 +124,17 @@ export function getTableCellSpacingInsets(table: ITable, row: number, column: nu
         bottom: (getTableCellSpacing(table, lastRow) ?? 0) + getCellBorderWidth(cell.borderBottom) / 2,
     };
 }
+
+/**
+ * The left border of a row's first cell, by which Word 2013 and later move the lines of the row's grid; where the first
+ * cell continues a vertical merge, that of the cell that starts the merge (the verifier's p29-unioni-lati2: rows whose
+ * first cell continues a merge without borders keep their text where the rows of the merge's first cell have it, a
+ * quarter of a point right of the margin).
+ */
+export function getRowFirstLeftBorder(tableRows: readonly ITableRow[], row: number): ITableCellBorder | undefined {
+    let index = row;
+    while (index > 0 && tableRows[index]?.tableCells[0]?.rowSpan === 0) {
+        index--;
+    }
+    return tableRows[index]?.tableCells[0]?.borderLeft;
+}

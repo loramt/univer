@@ -32,7 +32,7 @@ import { getHeaderFooterReferencePageKey } from '../../header-footer-reference';
 import { DocumentViewModel } from '../../view-model/document-view-model';
 import { dealWithSection } from '../block/section';
 import { getHeaderFooterReferenceOffsetMap, remapHeaderFooterReferenceSkeleton } from '../header-footer-reference-projection';
-import { getCellBorderWidth, getTableCellSpacing, getTableCellSpacingInsets } from '../table-cell-spacing';
+import { getCellBorderWidth, getRowFirstLeftBorder, getTableCellSpacing, getTableCellSpacingInsets } from '../table-cell-spacing';
 import {
     getGlyphGroupWidth,
     getLastLine,
@@ -727,9 +727,7 @@ export function createNullCellPage(
         const outerShift = tableConfig.align === TableAlignmentType.CENTER
             ? trailing / 2
             : tableConfig.align === TableAlignmentType.END ? trailing : 0;
-        // the first cell's own border, that of its row where it continues a vertical merge
-        const first = tableRows[row].tableCells[0];
-        const shift = getCellBorderWidth(first?.borderLeft ?? first?.mergedBorderLeft) / 2;
+        const shift = getCellBorderWidth(getRowFirstLeftBorder(tableRows, row)) / 2;
         start = { ...start, v: shift + Math.max(start.v ?? 0, getCellBorderWidth(cellConfig.borderLeft) / 2) - outerShift };
         end = { ...end, v: Math.max(end.v ?? 0, getCellBorderWidth(cellConfig.borderRight) / 2) - shift + outerShift };
     } else if (isTraditionalDocumentCompatibility(documentCompatibilityPolicy) &&
