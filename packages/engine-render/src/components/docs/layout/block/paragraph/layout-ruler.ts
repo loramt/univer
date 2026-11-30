@@ -64,6 +64,7 @@ import {
     isTraditionalDocumentCompatibility,
     shouldAllowImportedTableMarginOverflow,
 } from '../../../document-compatibility';
+import { getBottomMarginShift, getDocTextBox } from '../../../text-box-content';
 import { warnLayout } from '../../layout-warnings';
 import { BreakPointType } from '../../line-breaker/break';
 import {
@@ -3952,6 +3953,14 @@ function __getDrawingPosition(
             absoluteBlockAnchorTop,
             isPageBreak
         ) ?? 0;
+        if (
+            page.type === DocumentSkeletonPageType.BODY &&
+            ctx.dataModel.documentStyle.documentFlavor === DocumentFlavor.TRADITIONAL &&
+            getDocTextBox(drawingOrigin)
+        ) {
+            // a text box of the body anchored to the bottom margin, where the painter draws it (getDocTextBoxFrame)
+            drawing.aTop += getBottomMarginShift(drawingOrigin, page);
+        }
         drawing.width = drawingWidth;
         drawing.height = drawingHeight;
         drawing.angle = angle;

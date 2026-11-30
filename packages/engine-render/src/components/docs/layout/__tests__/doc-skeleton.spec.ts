@@ -1459,6 +1459,86 @@ describe('doc skeleton', () => {
         }
     });
 
+    it.each([true, false])('moves a text box of the body anchored to the bottom margin with the margin a taller footer takes (%s)', (bottomMargin) => {
+        // The bench's probe caselle-testata, F2, for a box of the body: Word measures from the bottom of the body,
+        // which the footer pushes up, and the text goes around the box where the painter draws it
+        // (getDocTextBoxFrame); a box the file places otherwise stays where the converter put it.
+        const univer = new Univer();
+        const story = (lines: string[]) => {
+            const text = `${lines.join('\r')}\r`;
+            return {
+                dataStream: `${text}\n`,
+                paragraphs: [...text.matchAll(/\r/g)].map((match) => ({
+                    paragraphId: `story-${match.index}`,
+                    startIndex: match.index!,
+                    paragraphStyle: { spacingRule: SpacingRule.EXACT, lineSpacing: 80 / 3, snapToGrid: BooleanNumber.FALSE },
+                })),
+                sectionBreaks: [{ startIndex: text.length, sectionId: 'story-section' }],
+            };
+        };
+        const pageHeight = 1600 / 3;
+        const posOffset = pageHeight - 32 + 10;
+        const positionV = { relativeFrom: ObjectRelativeFromV.PAGE, posOffset };
+        const snapshot = {
+            id: 'bottom-margin-box',
+            body: {
+                dataStream: 'A\bB\r\n',
+                customBlocks: [{ startIndex: 1, blockId: 'box' }],
+                paragraphs: [{ startIndex: 3, paragraphId: 'body' }],
+                sectionBreaks: [{ startIndex: 4, sectionId: 'body-section' }],
+            },
+            drawings: {
+                box: {
+                    drawingId: 'box',
+                    unitId: 'bottom-margin-box',
+                    subUnitId: 'bottom-margin-box',
+                    drawingType: DrawingTypeEnum.DRAWING_IMAGE,
+                    layoutType: PositionedObjectLayoutType.WRAP_SQUARE,
+                    behindDoc: BooleanNumber.FALSE,
+                    distT: 0,
+                    distB: 0,
+                    distL: 0,
+                    distR: 0,
+                    docTransform: {
+                        size: { width: 100, height: 20 },
+                        positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 40 },
+                        positionV,
+                        angle: 0,
+                    },
+                    textBox: { body: story(['Casella']) },
+                    ...(bottomMargin ? { wordAnchor: { v: { relativeFrom: 'bottomMargin', align: null }, at: [{}, positionV] } } : {}),
+                },
+            },
+            drawingsOrder: ['box'],
+            footers: { footer: { footerId: 'footer', body: story(['Footer1', 'Footer2']) } },
+            documentStyle: {
+                documentFlavor: DocumentFlavor.TRADITIONAL,
+                pageSize: { width: 400, height: pageHeight },
+                marginTop: 32,
+                marginBottom: 32,
+                marginLeft: 40,
+                marginRight: 40,
+                marginHeader: 40 / 3,
+                marginFooter: 40 / 3,
+                defaultFooterId: 'footer',
+                textStyle: { ff: 'Arial', fs: 12 },
+            },
+        } as unknown as IDocumentData;
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(snapshot)), univer.__getInjector().get(LocaleService));
+        try {
+            skeleton.calculate();
+            const page = skeleton.getSkeletonData()!.pages[0];
+            const box = page.skeDrawings.get('box')!;
+            // the two lines of the footer take more than the margin of the file
+            expect(page.marginBottom).toBeGreaterThan(page.originMarginBottom + 10);
+            const top = bottomMargin ? pageHeight - page.marginBottom + 10 : posOffset;
+            expect(box.aTop + page.marginTop).toBeCloseTo(top, 6);
+        } finally {
+            skeleton.dispose();
+            univer.dispose();
+        }
+    });
+
     it.each([{ xAlign: 'left', left: 0 }, { xAlign: 'center', left: 154 }, { xAlign: 'right', left: 308 }].flatMap((position) => [0, 30].map((y) => ({ ...position, y }))))('positions an unwrapped footer frame without adding a flow line ($xAlign/$y)', ({ xAlign, left, y }) => {
         mockCanvasTextMetrics(9, 6);
         const univer = new Univer();

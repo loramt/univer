@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { IDocDrawingBase, IDocumentData, IDocumentStyle, Nullable } from '@univerjs/core';
+import type { IDocDrawingBase, IDocumentData, IDocumentStyle, IObjectPositionV, Nullable } from '@univerjs/core';
 import type { IDocumentSkeletonPage } from '../../basics/i-document-skeleton-cached';
 import type { IDocTextBox } from './text-box';
 
@@ -103,4 +103,42 @@ export function getDocTextBoxContentSize(page: Nullable<IDocumentSkeletonPage>):
         }
     }
     return { width, height: page?.height ?? 0 };
+}
+
+/** Where the converter put a drawing, and the vertical anchor the file gave it (WordConversion::anchor). */
+interface IWordAnchor {
+    v?: { relativeFrom?: string; align?: Nullable<string> };
+    at?: [unknown, Nullable<Partial<IObjectPositionV>>];
+}
+
+/**
+ * How far Word moves a drawing anchored to the bottom margin from where the converter put it, at the bottom margin
+ * of the file: Word measures from the bottom of the body, which a footer taller than the margin pushes up (the
+ * bench's probe caselle-testata, F2: a box of the footer 7 pt into the bottom margin, 48 pt higher than the margin
+ * of the file puts it). Down by the room the footer takes from the margin, a half of it for a drawing in the middle
+ * of the margin and nothing for one at its foot; only while the drawing is where the converter put it.
+ */
+export function getBottomMarginShift(
+    drawing: IDocDrawingBase,
+    page: Partial<Pick<IDocumentSkeletonPage, 'marginBottom' | 'originMarginBottom'>>
+): number {
+    const anchor = (drawing as IDocDrawingBase & { wordAnchor?: IWordAnchor }).wordAnchor;
+    if (anchor?.v?.relativeFrom !== 'bottomMargin' || page.marginBottom == null || page.originMarginBottom == null) {
+        return 0;
+    }
+    const at = anchor.at?.[1];
+    const now = drawing.docTransform?.positionV;
+    if (
+        at == null ||
+        now == null ||
+        at.relativeFrom !== now.relativeFrom ||
+        (at.align ?? null) !== (now.align ?? null) ||
+        Math.abs((at.posOffset ?? 0) - (now.posOffset ?? 0)) > 0.01
+    ) {
+        return 0;
+    }
+    const pushed = Math.max(0, page.marginBottom - page.originMarginBottom);
+    const align = anchor.v.align;
+    const share = align === 'bottom' || align === 'outside' ? 0 : align === 'center' ? 0.5 : 1;
+    return -pushed * share;
 }

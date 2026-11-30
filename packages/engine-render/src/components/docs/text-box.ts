@@ -27,7 +27,7 @@ import type { IDocumentSkeletonDrawing, IDocumentSkeletonPage } from '../../basi
 import type { UniverRenderingContext } from '../../context';
 import type { IDocumentsConfig } from './doc-component';
 import { DocumentSkeleton } from './layout/doc-skeleton';
-import { createDocTextBoxData, getDocTextBox } from './text-box-content';
+import { createDocTextBoxData, getBottomMarginShift, getDocTextBox } from './text-box-content';
 import { DocumentViewModel } from './view-model/document-view-model';
 
 export { getDocTextBox };
@@ -94,7 +94,8 @@ export function getDocTextBoxFrame(
     drawing: IDocumentSkeletonDrawing,
     segmentTop: number,
     segmentLeft: number,
-    anchorPage?: Pick<IDocumentSkeletonPage, 'pageWidth' | 'pageHeight' | 'marginLeft' | 'marginRight'>
+    anchorPage?: Pick<IDocumentSkeletonPage, 'pageWidth' | 'pageHeight' | 'marginLeft' | 'marginRight'> &
+        Partial<Pick<IDocumentSkeletonPage, 'marginBottom' | 'originMarginBottom'>>
 ): IDocTextBoxFrame {
     const origin = drawing.drawingOrigin;
     const width = origin.docTransform?.size?.width ?? drawing.width;
@@ -125,6 +126,7 @@ export function getDocTextBoxFrame(
                     : positionV.align != null
                         ? 0
                         : positionV.posOffset ?? (positionV.percent ?? 0) * anchorPage.pageHeight;
+            top += getBottomMarginShift(origin, anchorPage);
         }
     }
     return { left, top, width, height };

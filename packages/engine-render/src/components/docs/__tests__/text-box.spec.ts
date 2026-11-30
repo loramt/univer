@@ -83,6 +83,29 @@ describe('text boxes', () => {
         } as Partial<IDocDrawingBase>), 50, 70, page)).toEqual({ left: 80, top: 70, width: 120, height: 40 });
     });
 
+    it('moves a box anchored to the bottom margin by the room a taller footer takes from the margin', () => {
+        // The bench's probe caselle-testata, F2: Word measures a box of the footer 7 pt into the bottom margin from the
+        // bottom of the body, which the footer pushes up, and the converter put it from the margin of the file.
+        const pushed = { ...page, marginBottom: 100, originMarginBottom: 60 };
+        const box = (align: string | null, posOffset = 750) => skeletonDrawing({
+            layoutType: PositionedObjectLayoutType.WRAP_NONE,
+            docTransform: {
+                size: { width: 120, height: 20 },
+                positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 75 },
+                positionV: { relativeFrom: ObjectRelativeFromV.PAGE, posOffset },
+                angle: 0,
+            },
+            wordAnchor: { v: { relativeFrom: 'bottomMargin', align }, at: [{}, { relativeFrom: ObjectRelativeFromV.PAGE, posOffset: 750 }] },
+        } as unknown as Partial<IDocDrawingBase>);
+        expect(getDocTextBoxFrame(box(null), 700, 70, pushed).top).toBeCloseTo(710);
+        // in the middle of the margin by half of it, at its foot not at all
+        expect(getDocTextBoxFrame(box('center'), 700, 70, pushed).top).toBeCloseTo(730);
+        expect(getDocTextBoxFrame(box('bottom'), 700, 70, pushed).top).toBeCloseTo(750);
+        // a margin the footer does not push, and a box moved from where the converter put it, stay where they are
+        expect(getDocTextBoxFrame(box(null), 700, 70, { ...pushed, marginBottom: 60 }).top).toBeCloseTo(750);
+        expect(getDocTextBoxFrame(box(null, 740), 700, 70, pushed).top).toBeCloseTo(740);
+    });
+
     it('draws the shape with its line centred on the frame, the corners of a rounded rectangle as arcs', () => {
         const ctx = {
             save: vi.fn(),
