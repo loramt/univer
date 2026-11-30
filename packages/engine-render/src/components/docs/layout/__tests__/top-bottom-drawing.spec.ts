@@ -78,6 +78,52 @@ function topBottomDrawing(flavor: DocumentFlavor, distT = 20, offset = 0) {
     return { bed, firstEnd: first.length, after: content.length - 1 };
 }
 
+/**
+ * Thirty paragraphs of a line of 16 px, a paragraph with a drawing of 50 px, text above and below it, anchored to that
+ * paragraph 200 px below its top (past the body of 560 px), and a paragraph after it.
+ */
+function bottomDrawing(flavor: DocumentFlavor) {
+    Reflect.set(FontCache, '_context', null);
+    FontCache.invalidateMetrics(() => true);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        font: '',
+        measureText(this: CanvasRenderingContext2D, value: string) {
+            return { width: value.length * 4, fontBoundingBoxAscent: 8, fontBoundingBoxDescent: 2, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 };
+        },
+    } as unknown as CanvasRenderingContext2D);
+    const filler = Array.from({ length: 30 }, (_, index) => `R${index}${P}`).join('');
+    const content = `${filler}${T.CUSTOM_BLOCK}Ancora ${'testo '.repeat(40)}${P}Dopo${P}`;
+    const dataStream = `${content}${T.SECTION_BREAK}`;
+    const bed = createParagraphLayoutTestBed(content, {
+        body: {
+            dataStream,
+            paragraphs: Array.from(dataStream).flatMap((token, startIndex) => token === P
+                ? [{ startIndex, paragraphId: `p-${startIndex}`, paragraphStyle: { lineSpacing: 16, spacingRule: SpacingRule.EXACT, snapToGrid: BooleanNumber.FALSE } }]
+                : []),
+            sectionBreaks: [{ sectionId: 's', startIndex: dataStream.length - 1 }],
+            customBlocks: [{ startIndex: content.indexOf(T.CUSTOM_BLOCK), blockId: 'box' }],
+        },
+        drawings: {
+            box: {
+                drawingId: 'box',
+                layoutType: PositionedObjectLayoutType.WRAP_TOP_AND_BOTTOM,
+                distT: 0,
+                distB: 0,
+                distL: 0,
+                distR: 0,
+                docTransform: {
+                    angle: 0,
+                    positionH: { relativeFrom: ObjectRelativeFromH.COLUMN, posOffset: 0 },
+                    positionV: { relativeFrom: ObjectRelativeFromV.PARAGRAPH, posOffset: 200 },
+                    size: { width: 100, height: 50 },
+                },
+            },
+        },
+        documentStyle: { documentFlavor: flavor, textStyle: { ff: 'Arial', fs: 11 }, pageSize: { width: 440, height: 600 }, marginLeft: 20, marginRight: 20, marginTop: 20, marginBottom: 20 },
+    });
+    return { bed, after: content.indexOf(`Dopo${P}`) - 1, next: content.length - 1 };
+}
+
 function lineTops(page: IDocumentSkeletonPage, paragraphIndex: number): number[] {
     return page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines
         .filter((line) => line.paragraphIndex === paragraphIndex)
@@ -126,22 +172,28 @@ describe('a drawing with the text above and below it, anchored to its paragraph'
         }
     });
 
-    it.skip('ends on the bottom margin where its offset would send it below, in a Word document', () => {
+    it('ends on the bottom margin where its offset would send it below, in a Word document', () => {
         // The bench's probe caselle-flusso, W11: a box 200 pt below its paragraph, past the foot of the page, ends on
-        // the bottom margin in Word, and the text after it goes to the next page; Univer left it below the page.
-        const { bed } = topBottomDrawing(DocumentFlavor.TRADITIONAL, 0, 540);
+        // the bottom margin in Word, its paragraph above it, and the paragraph after it goes to the next page; Univer
+        // left the box below the page and the paragraph after it on the page.
+        const { bed, after, next } = bottomDrawing(DocumentFlavor.TRADITIONAL);
         const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
         try {
             skeleton.calculate();
-            const box = skeleton.getSkeletonData()!.pages[0].skeDrawings.get('box')!;
-            // a body of 600 - 20 - 20 px: the box of 50 ends on it
+            const pages = skeleton.getSkeletonData()!.pages;
+            const box = pages[0].skeDrawings.get('box')!;
+            // a body of 600 - 20 - 20 px: the box of 50 ends on it, not at 480 + 200
             expect(box.aTop + box.height).toBeCloseTo(560, 1);
+            // its paragraph stays above it; the paragraph after it, at 496, would cover it, and below it has no room
+            expect(lineTops(pages[0], after)[0]).toBeCloseTo(480, 0);
+            expect(lineTops(pages[0], next)).toEqual([]);
+            expect(lineTops(pages[1], next)).toEqual([0]);
         } finally {
             bed.viewModel.dispose();
             bed.dataModel.dispose();
         }
         // other documents keep the offset
-        const modern = topBottomDrawing(DocumentFlavor.MODERN, 0, 540);
+        const modern = bottomDrawing(DocumentFlavor.MODERN);
         const other = DocumentSkeleton.create(modern.bed.viewModel, modern.bed.ctx.docsConfig.localeService);
         try {
             other.calculate();
