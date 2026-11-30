@@ -2102,6 +2102,14 @@ export class Documents extends DocComponent {
                 if (source?.rowSpan === 0 || source?.columnSpan === 0) {
                     continue;
                 }
+                // A cell above that draws nothing along its bottom, its border none and the cell below it in its column
+                // covered or without a top border, owns no part of the edge: the place a shorter row of tables that Word
+                // joins leaves empty after its cells (the verifier's v8-ad-A3: the wider row's top over the part of it
+                // that reaches past the row above, GS1 of the twenty-fourth check).
+                if (!this._resolveTableCellBorder(source?.borderBottom, rowSke.rowSource.tableCells[column]?.borderTop) &&
+                    this._isUndrawnTableCell(source)) {
+                    continue;
+                }
                 drawExposedTop(Math.min(right, above.left));
                 left = Math.max(left, above.left + above.pageWidth);
                 if (left >= right) {
@@ -2249,6 +2257,12 @@ export class Documents extends DocComponent {
         }
 
         return DEFAULT_BORDER_COLOR;
+    }
+
+    /** Whether a cell draws no border at all: the empty place before or after the cells of a row (w:gridBefore, w:gridAfter). */
+    private _isUndrawnTableCell(cell?: ITableCell): boolean {
+        return cell != null && [cell.borderTop, cell.borderBottom, cell.borderLeft, cell.borderRight]
+            .every((border) => border != null && !this._isDrawableTableCellBorder(border));
     }
 
     private _isDrawableTableCellBorder(border?: ITableCellBorder): boolean {

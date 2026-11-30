@@ -1763,6 +1763,56 @@ describe('documents render', () => {
         documents.dispose();
     });
 
+    it('draws the top of a wider row over the empty place the shorter row above leaves', () => {
+        // the verifier's v8-ad-A3 (GS1 of the twenty-fourth check): tables that Word joins, a row of 60 with an empty
+        // place after it, then a row of 100 over both
+        const documents = new Documents('docs-joined-rows', {
+            getSkeletonData: () => ({ pages: [] }),
+        } as any);
+        const none = { color: { rgb: 'transparent' }, width: { v: 0 } };
+        const line = { color: { rgb: '#000000' }, width: { v: 1 } };
+        const box = { borderTop: line, borderBottom: line, borderLeft: line, borderRight: line };
+        const empty = { borderTop: none, borderBottom: none, borderLeft: none, borderRight: none };
+        const cellPage = (id: string, left: number, width: number) => {
+            const cell = createPage(DocumentSkeletonPageType.CELL, id);
+            cell.left = left;
+            cell.pageWidth = width;
+            cell.pageHeight = 30;
+            return cell;
+        };
+        const first = { index: 0, cells: [cellPage('a', 0, 60), cellPage('after', 60, 40)], rowSource: { tableCells: [box, empty] } } as any;
+        const second = { index: 1, cells: [cellPage('b', 0, 100)], rowSource: { tableCells: [{ ...box, columnSpan: 2 }, { rowSpan: 0, columnSpan: 0 }] } } as any;
+        const table = { rows: [first, second] };
+        for (const row of table.rows) {
+            row.parent = table;
+            row.cells.forEach((cell: any) => {
+                cell.parent = row;
+            });
+        }
+        const ctx = {
+            save: vi.fn(),
+            restore: vi.fn(),
+            setLineWidthByPrecision: vi.fn(),
+            setLineDash: vi.fn(),
+            beginPath: vi.fn(),
+            closePathByEnv: vi.fn(),
+            stroke: vi.fn(),
+            moveToByPrecision: vi.fn(),
+            lineToByPrecision: vi.fn(),
+        } as any;
+        for (const row of table.rows) {
+            for (const cell of row.cells) {
+                (documents as any)._drawLiquid = { x: cell.left, y: row.index * 30 };
+                (documents as any)._drawTableCellBordersAndBg(ctx, { marginLeft: 0, marginTop: 0 }, cell);
+            }
+        }
+        const segments = ctx.moveToByPrecision.mock.calls.map((from: number[], index: number) => [...from, ...ctx.lineToByPrecision.mock.calls[index]]);
+        // the top of the wider row where nothing is above it, and the bottom of the shorter row where it is
+        expect(segments).toContainEqual([60, 30, 100, 30]);
+        expect(segments).toContainEqual([0, 30, 60, 30]);
+        documents.dispose();
+    });
+
     it('uses neighboring table cell borders for internal canonical edges', () => {
         const skeleton = { getSkeletonData: () => ({ pages: [] }) } as any;
         const documents = new Documents('docs-border-neighbor', skeleton, {
