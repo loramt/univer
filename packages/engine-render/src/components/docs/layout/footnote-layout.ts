@@ -532,6 +532,14 @@ export class DocumentFootnoteLayout {
         let current = { ...page, skeTables: new Map(page.skeTables) };
         const pages = [current];
         this._inherited.set(current, this._getInherited(page, this._ctx.skeleton.pages, config));
+        // The notes the page holds already, of the body before the table: the rows are measured with their plan, as a
+        // probe of the page is (tableContinuesNote). Without it a row without references of its own measured the notes
+        // again below its whole height, found no room for them and went whole to the next page, where Word splits it
+        // with the room the notes leave (probe righe-divise-capoverso of the bench, cases N0-N9).
+        const accepted = this._pages.get(page);
+        if (accepted) {
+            this._pages.set(current, accepted);
+        }
         let top = page.pageHeight - page.marginTop - page.marginBottom - availableHeight;
         return {
             renumberWholeRow: (table: IDocumentSkeletonTable, rows: IDocumentSkeletonTable['rows'], remainingHeight: number): boolean => {
