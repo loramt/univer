@@ -2543,6 +2543,15 @@ function __updateAndPositionDrawings(
             if (layoutType !== PositionedObjectLayoutType.WRAP_TOP_AND_BOTTOM || docTransform.positionV.relativeFrom !== ObjectRelativeFromV.PARAGRAPH) {
                 continue;
             }
+            // Word keeps such a drawing above the bottom margin of the body: one its offset sends below it ends there
+            // (the bench's probe caselle-flusso, W11: a box 200 pt below its paragraph, at the foot of the page in
+            // Word, with the paragraph after it on the next page; Univer left it below the page).
+            if (page.type === DocumentSkeletonPageType.BODY) {
+                const bodyBottom = page.pageHeight - page.marginTop - page.marginBottom;
+                if (drawing.aTop + drawing.height > bodyBottom) {
+                    drawing.aTop = Math.max(0, bodyBottom - drawing.height);
+                }
+            }
             const placed = ctx.floatObjectsCache.get(drawing.drawingId);
             if (placed && placed.floatObject.type === FloatObjectType.IMAGE && placed.page.segmentId === page.segmentId &&
                 placed.page.pageNumber === page.pageNumber) {

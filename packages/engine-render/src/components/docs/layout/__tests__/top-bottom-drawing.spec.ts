@@ -36,7 +36,7 @@ const P = T.PARAGRAPH;
  * A paragraph of a line of 16 px, then a paragraph with a drawing of 50 px, text above and below it, anchored to that
  * paragraph and keeping 20 px from the text above it: it covers the line of the paragraph before.
  */
-function topBottomDrawing(flavor: DocumentFlavor, distT = 20) {
+function topBottomDrawing(flavor: DocumentFlavor, distT = 20, offset = 0) {
     Reflect.set(FontCache, '_context', null);
     FontCache.invalidateMetrics(() => true);
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -68,7 +68,7 @@ function topBottomDrawing(flavor: DocumentFlavor, distT = 20) {
                 docTransform: {
                     angle: 0,
                     positionH: { relativeFrom: ObjectRelativeFromH.COLUMN, posOffset: 0 },
-                    positionV: { relativeFrom: ObjectRelativeFromV.PARAGRAPH, posOffset: 0 },
+                    positionV: { relativeFrom: ObjectRelativeFromV.PARAGRAPH, posOffset: offset },
                     size: { width: 100, height: 50 },
                 },
             },
@@ -123,6 +123,33 @@ describe('a drawing with the text above and below it, anchored to its paragraph'
         } finally {
             bed.viewModel.dispose();
             bed.dataModel.dispose();
+        }
+    });
+
+    it.skip('ends on the bottom margin where its offset would send it below, in a Word document', () => {
+        // The bench's probe caselle-flusso, W11: a box 200 pt below its paragraph, past the foot of the page, ends on
+        // the bottom margin in Word, and the text after it goes to the next page; Univer left it below the page.
+        const { bed } = topBottomDrawing(DocumentFlavor.TRADITIONAL, 0, 540);
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        try {
+            skeleton.calculate();
+            const box = skeleton.getSkeletonData()!.pages[0].skeDrawings.get('box')!;
+            // a body of 600 - 20 - 20 px: the box of 50 ends on it
+            expect(box.aTop + box.height).toBeCloseTo(560, 1);
+        } finally {
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+        // other documents keep the offset
+        const modern = topBottomDrawing(DocumentFlavor.MODERN, 0, 540);
+        const other = DocumentSkeleton.create(modern.bed.viewModel, modern.bed.ctx.docsConfig.localeService);
+        try {
+            other.calculate();
+            const box = other.getSkeletonData()!.pages.flatMap((page) => [...page.skeDrawings.values()]).find((drawing) => drawing.drawingId === 'box')!;
+            expect(box.aTop + box.height).toBeGreaterThan(560 + 1);
+        } finally {
+            modern.bed.viewModel.dispose();
+            modern.bed.dataModel.dispose();
         }
     });
 
