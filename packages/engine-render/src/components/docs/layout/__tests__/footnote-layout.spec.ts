@@ -430,6 +430,61 @@ describe('footnote body layout', () => {
         expect([...outcomes].some((outcome) => outcome === 'whole on page 2')).toBe(true);
     });
 
+    it('splits a row whose note reference ends its cell with its only line', () => {
+        // probe riga-divisa-nota of the bench: a row of two cells below some paragraphs, the first holding only a line
+        // with a note reference, the second many lines. The cell with the reference ends whole in the first part of
+        // the row, so the row splits there with its note, as Word does; it went whole to the next page.
+        const T = DataStreamTreeTokenType;
+        const cell = (text: string) => `${T.TABLE_CELL_START}${text}${T.SECTION_BREAK}${T.TABLE_CELL_END}`;
+        const long = Array.from({ length: 30 }, (_, line) => `Long ${line + 1}${T.PARAGRAPH}`).join('');
+        const tableStream = `${T.TABLE_START}${T.TABLE_ROW_START}${cell(`Note￼${T.PARAGRAPH}`)}${cell(long)}${T.TABLE_ROW_END}${T.TABLE_END}`;
+        const noteStream = 'One line note\r\n';
+        const prefix = Array.from({ length: 10 }, (_, index) => `Line ${index}\r`).join('');
+        const dataStream = `${prefix}${tableStream}\r\n`;
+        const reference = dataStream.indexOf('￼');
+        const bed = createParagraphLayoutTestBed('', {
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, pageSize: { width: 400, height: 400 } },
+            body: {
+                dataStream,
+                paragraphs: [...dataStream.matchAll(/\r/g)].map((match, index) => ({ startIndex: match.index!, paragraphId: `p-${index}` })),
+                sectionBreaks: [...dataStream.matchAll(/\n/g)].map((match, index) => ({ startIndex: match.index!, sectionId: `s-${index}` })),
+                tables: [{ tableId: 'table', startIndex: prefix.length, endIndex: prefix.length + tableStream.length }],
+                customRanges: [{ rangeId: 'reference', rangeType: CustomRangeType.FOOTNOTE, startIndex: reference, endIndex: reference, wholeEntity: true, properties: { noteId: 'note' } }],
+            },
+            tableSource: {
+                table: {
+                    tableId: 'table',
+                    align: 0,
+                    indent: { v: 0 },
+                    textWrap: 0,
+                    size: { type: 0, width: { v: 300 } },
+                    tableRows: [{ cantSplit: 0, tableCells: [{ size: { type: 0, width: { v: 100 } } }, { size: { type: 0, width: { v: 200 } } }], trHeight: { val: { v: 0 }, hRule: 0 } }],
+                    tableColumns: [{ size: { type: 0, width: { v: 100 } } }, { size: { type: 0, width: { v: 200 } } }],
+                },
+            },
+            notes: { note: { type: 'footnote' as const, noteId: 'note', body: {
+                dataStream: noteStream,
+                paragraphs: [{ paragraphId: 'note-0', startIndex: noteStream.length - 2 }],
+                sectionBreaks: [{ sectionId: 'note-section', startIndex: noteStream.length - 1 }],
+            } } },
+        });
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        try {
+            skeleton.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            const at = (raw: string) => pages.findIndex((candidate) => [...candidate.skeTables.values()].some((table) => table.rows.some((row) =>
+                row.cells.some((part) => getPageGlyphs(part).some((glyph) => glyph.raw === raw)))));
+            const notePage = pages.findIndex((page) => (page.notes ?? []).some((note) => note.noteId === 'note'));
+            // the row starts on the first page, below the paragraphs, with its note, and continues on the next one
+            expect(at('N')).toBe(0);
+            expect(notePage).toBe(0);
+            expect(pages.length).toBeGreaterThan(1);
+        } finally {
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+
     it('ends the page with the single reference line of a row whose note continues', () => {
         // The verifier's probes v8r-lunga-40 and -44: a table of eight rows, whose third row has a note of 20 lines
         // referenced in its first line, below other content. The note starts below that line and continues on the next

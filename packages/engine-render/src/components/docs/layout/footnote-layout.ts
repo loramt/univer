@@ -357,6 +357,15 @@ function rowFirstLineHeight(row: IDocumentSkeletonTable['rows'][number]): number
 }
 
 /** How many lines of a cell page end within the given height, those of the tables inside it included. */
+/** Whether a cell of the first part of a row has text past the height of the part, there or in a later part. */
+function cellContinuesPast(rows: IDocumentSkeletonTable['rows'], cell: IDocumentSkeletonPage, height: number): boolean {
+    if (countCellLinesWithin(cell, Number.POSITIVE_INFINITY) > countCellLinesWithin(cell, height)) {
+        return true;
+    }
+    const column = rows[0]?.cells.indexOf(cell) ?? -1;
+    return column >= 0 && rows.slice(1).some((row) => row.cells[column] != null && countCellLinesWithin(row.cells[column], Number.POSITIVE_INFINITY) > 0);
+}
+
 function countCellLinesWithin(page: IDocumentSkeletonPage, height: number, offset = 0): number {
     let count = 0;
     for (const section of page.sections) {
@@ -660,7 +669,11 @@ export class DocumentFootnoteLayout {
                     if (onCurrentPage && endsPastRoom(offset, 0) && (rows.length > 1 || endsPastRoom(row.height, capacity))) {
                         const opensEmpty = lines.some((line) => line.atTop && endsPastRoom(line.bottom, partHeight));
                         const kept = lines.filter((line) => !endsPastRoom(line.bottom, partHeight));
-                        const single = kept.some((line) => countCellLinesWithin(line.cell, partHeight) < 2);
+                        // a single line of a cell whose text continues on the next page: a cell that ends in the part
+                        // with its only line ends there whole, and Word splits the row after it (probe
+                        // riga-divisa-nota of the bench, the page 268 of the Mosaico of Golden Group)
+                        const single = kept.some((line) => countCellLinesWithin(line.cell, partHeight) < 2 &&
+                            cellContinuesPast(rows, line.cell, partHeight));
                         if (opensEmpty || (single && !this._partContinuesNote(measurePage, measurePages, config, offset + partHeight + border, [...kept.flatMap((line) => line.glyphs), ...preceding]))) {
                             // Its first part would hold nothing, or a single line with a reference.
                             return 'next-page';
