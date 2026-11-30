@@ -631,6 +631,44 @@ describe('page model', () => {
         expect(cellConfig.marginRight).toBeCloseTo(right);
     });
 
+    it.each([
+        // the probe celle-interne-15 rendered by Word for Windows (margins of 5.4 pt): an inner border of 12 pt centred on
+        // its line puts the text of its cell 6 pt from it (I3, I5-I7); a first border of 12 pt moves every line of the
+        // row 6 pt right (I10: the second cell's text 11.4 pt from its line)
+        { first: 0, own: 12, left: 6, right: 5.4 },
+        { first: 12, own: 0, left: 11.4, right: -0.6 },
+        { first: 0.5, own: 3, left: 5.65, right: 5.15 },
+    ])('lays the text of an inner Word 2013 cell out from borders centred on the moved lines (first $first, own $own)', ({ first, own, left, right }) => {
+        const ctx = {
+            dataModel: { documentStyle: { compatibilitySettings: { compatibilityMode: 15 } } },
+            layoutStartPointer: {},
+            skeletonResourceReference: createSkeletonResourceReference(),
+            isDirty: false,
+        } as any;
+        const sectionBreakConfig = {
+            lists: [],
+            localeService: {} as any,
+            drawings: {},
+            pageSize: { width: 300, height: 200 },
+            headerTreeMap: new Map(),
+            footerTreeMap: new Map(),
+            documentCompatibilityPolicy: getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL),
+        } as any;
+        const border = (width: number) => ({ color: { rgb: '#000000' }, width: { v: width }, dashStyle: 1 });
+        const margin = { start: { v: 5.4 }, end: { v: 5.4 }, top: { v: 0 }, bottom: { v: 0 } };
+        const tableConfig = {
+            tableId: 'inner-cells',
+            align: TableAlignmentType.START,
+            tableRows: [{ tableCells: [{ margin, borderLeft: border(first) }, { margin, borderLeft: border(own) }] }],
+            tableColumns: [{ size: { width: { v: 120 } } }, { size: { width: { v: 120 } } }],
+        } as any;
+
+        const { sectionBreakConfig: cellConfig } = createNullCellPage(ctx, sectionBreakConfig, tableConfig, 0, 1);
+
+        expect(cellConfig.marginLeft).toBeCloseTo(left);
+        expect(cellConfig.marginRight).toBeCloseTo(right);
+    });
+
     it('shrinks default cell margins for extremely narrow table columns', () => {
         const ctx = {
             layoutStartPointer: {},

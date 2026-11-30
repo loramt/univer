@@ -712,23 +712,24 @@ export function createNullCellPage(
         end = { ...end, v: (end.v ?? 0) + insets.right + getCellBorderWidth(cellConfig.borderRight) / 2 };
     } else if (isTraditionalDocumentCompatibility(documentCompatibilityPolicy) &&
         Number(ctx.dataModel?.documentStyle?.compatibilitySettings?.compatibilityMode) >= 15) {
-        // Word 2013 and later draw a vertical border from its grid line to the right and lay the text of a cell out
-        // between the centres of its borders: half the left border further right, lines as long. A centred or
-        // right-aligned table is placed by its outer edge, which the last border makes half or all of its width
-        // longer: the whole table, text included, sits that much further left (Word 365, borders of 0.5 pt: text
-        // 0.25 pt further right in left-aligned tables, where it was in centred ones; earlier modes do not).
-        // The text never starts inside the left border nor ends past the grid line where the next border begins:
-        // with a margin narrower than half the border, the text starts at its inner side and may end at the line
-        // (the probes celle-senza-stile-15 and -12 rendered by Word: margins of 0.5 pt, borders of 1.5 and 3 pt)
+        // Word 2013 and later move the lines of a row's grid right by half its first left border, so that this border
+        // is drawn from the table's edge to the right, and centre every vertical border on its line; the text of a
+        // cell keeps half its own border or its margin, the wider, from its lines. With borders of 0.5 pt that is the
+        // margin plus a quarter of a point, lines as long. A centred or right-aligned table is placed by its outer
+        // edge, which the last border makes half or all of its width longer: the whole table, text included, sits
+        // that much further left (Word 365, borders of 0.5 pt: text 0.25 pt further right in left-aligned tables,
+        // where it was in centred ones; earlier modes do not). The probes celle-senza-stile-15 and celle-interne-15
+        // rendered by Word: margins of 0.5 pt and borders of 1.5 and 3 pt, the text of the first cell at the inner
+        // side of the border and ending at the line; inner borders of 3 and 12 pt centred on their line, the text of
+        // their cells at 5.4 and 6 pt from it with margins of 5.4 pt; a first border of 12 pt moves every line 6 pt.
         const lastCell = cellConfig && tableRows[row].tableCells[tableRows[row].tableCells.length - 1];
         const trailing = getCellBorderWidth(lastCell?.borderRight);
         const outerShift = tableConfig.align === TableAlignmentType.CENTER
             ? trailing / 2
             : tableConfig.align === TableAlignmentType.END ? trailing : 0;
-        const left = getCellBorderWidth(cellConfig.borderLeft);
-        const right = getCellBorderWidth(cellConfig.borderRight);
-        start = { ...start, v: Math.max((start.v ?? 0) + left / 2, left) - outerShift };
-        end = { ...end, v: Math.max((end.v ?? 0) - right / 2, 0) + outerShift };
+        const shift = getCellBorderWidth(tableRows[row].tableCells[0]?.borderLeft) / 2;
+        start = { ...start, v: shift + Math.max(start.v ?? 0, getCellBorderWidth(cellConfig.borderLeft) / 2) - outerShift };
+        end = { ...end, v: Math.max(end.v ?? 0, getCellBorderWidth(cellConfig.borderRight) / 2) - shift + outerShift };
     } else if (isTraditionalDocumentCompatibility(documentCompatibilityPolicy) &&
         Number(ctx.dataModel?.documentStyle?.compatibilitySettings?.compatibilityMode) > 0) {
         // The modes before Word 2013 draw a border centred on its grid line and keep the text out of its inner half:
