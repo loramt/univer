@@ -676,10 +676,18 @@ function _getParagraphLineRefs(
     return refs;
 }
 
-function _hasPageContent(page: IDocumentSkeletonPage): boolean {
+/**
+ * Whether a page holds content: lines, or tables. With `before`, only the tables of the stream before it count: a
+ * floating table of the paragraph being laid out or of one after it stays on a page that the layout lays out again
+ * from an earlier paragraph, for the lines before it to go around it (_reLayoutCheck), and is no content of the page
+ * for a paragraph that starts it. Counted, it made a paragraph with a page break before it open a new page each
+ * time the body was laid out again, until the layout gave up with the body cut there (probe varchi-tabelle-15 of the
+ * bench: every page after the first lost its text).
+ */
+function _hasPageContent(page: IDocumentSkeletonPage, before = Number.POSITIVE_INFINITY): boolean {
     return (page.sections ?? []).some((section) =>
         section.columns.some((column) => !isBlankColumn(column))
-    ) || (page.skeTables?.size ?? 0) > 0;
+    ) || [...(page.skeTables?.values() ?? [])].some((table) => table.st < before);
 }
 
 function _hasOnlyExplicitPageBoundaryMarkers(page: IDocumentSkeletonPage): boolean {
@@ -1997,7 +2005,7 @@ export function lineBreaking(
     const forcePageBreakBefore =
         traditionalPagination &&
         (resolvedParagraphStyle.pageBreakBefore === BooleanNumber.TRUE || tablePageBreakBefore) &&
-        _hasPageContent(curPage) &&
+        _hasPageContent(curPage, paragraphNode.startIndex) &&
         !_hasOnlyExplicitPageBoundaryMarkers(curPage);
     let allPages = [curPage];
 
