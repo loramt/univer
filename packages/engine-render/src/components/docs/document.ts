@@ -32,6 +32,7 @@ import {
     DashStyleType,
     DocumentFlavor,
     HorizontalAlign,
+    TableAlignmentType,
     TableTextWrapType,
     TabStopAlignment,
     toDisposable,
@@ -2163,9 +2164,9 @@ export class Documents extends DocComponent {
         const tableEdge = pageEdge && bottom?.tableBottomBorder != null;
         const adjacentTop = tableEdge ? undefined : adjacentCellSource?.borderTop;
         if (mergeRows && mergeRows.length > 1) {
-            this._drawMergedCellSides(ctx, mergeRows, index, cellSource, position);
+            this._drawMergedCellSides(ctx, mergeRows, index, cellSource, position, tableSke);
         } else {
-            this._drawBorder(ctx, this._resolveSharedTableCellBorder(cellSource.borderRight, this._getRowLeftBorder(rightCellSource)), BORDER_TYPE.RIGHT, position);
+            this._drawBorder(ctx, this._resolveSharedTableCellBorder(cellSource.borderRight, this._getRowLeftBorder(rightCellSource)), BORDER_TYPE.RIGHT, this._moveVerticalBorder(position, rowSke, tableSke));
         }
         const nextRow = tableSke && (cellSource.rowSpan ?? 1) <= 1 ? tableSke.rows[rowIndex + 1] : undefined;
         if (!this._drawTableCellBottomByParts(ctx, cell, bottomBorder, nextRow, position)) {
@@ -2228,8 +2229,48 @@ export class Documents extends DocComponent {
         }
 
         if (index <= 0 && !(mergeRows && mergeRows.length > 1)) {
-            this._drawBorder(ctx, this._resolveTableCellBorder(cellSource.borderLeft), BORDER_TYPE.LEFT, position);
+            this._drawBorder(ctx, this._resolveTableCellBorder(cellSource.borderLeft), BORDER_TYPE.LEFT, this._moveVerticalBorder(position, rowSke, tableSke));
         }
+    }
+
+    /**
+     * Where Word 2013 and later draw the vertical borders of a row: the lines of its grid move right by half the row's
+     * first left border, so that this border is drawn from the table's edge to the right, and every vertical border is
+     * centred on its moved line; a centred or right-aligned table moves left by half or all of the last right border
+     * (layout/model/page.ts lays the text of the cells out on the same lines; the probes celle-senza-stile-15 and
+     * celle-interne-15 rendered by Word for Windows: borders of 3 pt from the table's edge to the right, inner borders
+     * of 3 and 12 pt centred on their lines). The earlier modes and documents not of Word keep their lines.
+     */
+    private _moveVerticalBorder(
+        position: { startX: number; startY: number; endX: number; endY: number },
+        row: Nullable<IDocumentSkeletonRow>,
+        table: Nullable<IDocumentSkeletonTable>
+    ): { startX: number; startY: number; endX: number; endY: number } {
+        const cells = row?.rowSource.tableCells;
+        if (cells == null || cells.length === 0 || this._getDocumentFlavor() !== DocumentFlavor.TRADITIONAL ||
+            this._getCompatibilityMode() < 15 || (table?.tableSource && hasTableCellSpacing(table.tableSource))) {
+            return position;
+        }
+        const first = cells[0];
+        const last = cells[cells.length - 1];
+        const trailing = getCellBorderWidth(last?.borderRight ?? last?.mergedBorderRight);
+        const align = table?.tableSource?.align;
+        const outerShift = align === TableAlignmentType.CENTER ? trailing / 2 : align === TableAlignmentType.END ? trailing : 0;
+        const shift = getCellBorderWidth(first?.borderLeft ?? first?.mergedBorderLeft) / 2 - outerShift;
+        return shift === 0 ? position : { ...position, startX: position.startX + shift, endX: position.endX + shift };
+    }
+
+    /** The compatibility mode of the Word document drawn, 0 where it has none. */
+    private _getCompatibilityMode(): number {
+        const skeleton = this.getSkeleton() as {
+            getViewModel?: () => {
+                getSnapshot?: () => {
+                    documentStyle?: { compatibilitySettings?: { compatibilityMode?: unknown } };
+                };
+            };
+        } | undefined;
+        const mode = Number(skeleton?.getViewModel?.()?.getSnapshot?.()?.documentStyle?.compatibilitySettings?.compatibilityMode);
+        return Number.isFinite(mode) ? mode : 0;
     }
 
     /**
@@ -2242,7 +2283,8 @@ export class Documents extends DocComponent {
         rows: IDocumentSkeletonRow[],
         index: number,
         startCell: ITableCell,
-        position: { startX: number; startY: number; endX: number; endY: number }
+        position: { startX: number; startY: number; endX: number; endY: number },
+        table?: IDocumentSkeletonTable
     ): void {
         const top = rows[0].top;
         const span = Math.max(1, startCell.columnSpan ?? 1);
@@ -2258,10 +2300,11 @@ export class Documents extends DocComponent {
             }
             const right = offset === 0 ? startCell.borderRight : source?.mergedBorderRight ?? startCell.borderRight;
             const neighbour = row.rowSource.tableCells[index + span];
-            this._drawBorder(ctx, this._resolveSharedTableCellBorder(right, this._getRowLeftBorder(neighbour)), BORDER_TYPE.RIGHT, segment);
+            const moved = this._moveVerticalBorder(segment, row, table);
+            this._drawBorder(ctx, this._resolveSharedTableCellBorder(right, this._getRowLeftBorder(neighbour)), BORDER_TYPE.RIGHT, moved);
             if (index <= 0) {
                 const left = offset === 0 ? startCell.borderLeft : source?.mergedBorderLeft ?? startCell.borderLeft;
-                this._drawBorder(ctx, this._resolveTableCellBorder(left), BORDER_TYPE.LEFT, segment);
+                this._drawBorder(ctx, this._resolveTableCellBorder(left), BORDER_TYPE.LEFT, moved);
             }
         });
     }
@@ -2433,7 +2476,7 @@ export class Documents extends DocComponent {
             ctx,
             this._resolveSharedTableCellBorder(cellSource.mergedBorderRight ?? startCell.borderRight, this._getRowLeftBorder(nextCellSource)),
             BORDER_TYPE.RIGHT,
-            position
+            this._moveVerticalBorder(position, rowSke, tableSke)
         );
 
         if (rowSourceIndex === startRowIndex + rowSpan - 1) {
@@ -2448,7 +2491,7 @@ export class Documents extends DocComponent {
 
         // Interior vertical edges are owned by the preceding cell's right border.
         if (column <= 0) {
-            this._drawBorder(ctx, this._resolveTableCellBorder(cellSource.mergedBorderLeft ?? startCell.borderLeft), BORDER_TYPE.LEFT, position);
+            this._drawBorder(ctx, this._resolveTableCellBorder(cellSource.mergedBorderLeft ?? startCell.borderLeft), BORDER_TYPE.LEFT, this._moveVerticalBorder(position, rowSke, tableSke));
         }
     }
 

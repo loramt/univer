@@ -727,7 +727,9 @@ export function createNullCellPage(
         const outerShift = tableConfig.align === TableAlignmentType.CENTER
             ? trailing / 2
             : tableConfig.align === TableAlignmentType.END ? trailing : 0;
-        const shift = getCellBorderWidth(tableRows[row].tableCells[0]?.borderLeft) / 2;
+        // the first cell's own border, that of its row where it continues a vertical merge
+        const first = tableRows[row].tableCells[0];
+        const shift = getCellBorderWidth(first?.borderLeft ?? first?.mergedBorderLeft) / 2;
         start = { ...start, v: shift + Math.max(start.v ?? 0, getCellBorderWidth(cellConfig.borderLeft) / 2) - outerShift };
         end = { ...end, v: Math.max(end.v ?? 0, getCellBorderWidth(cellConfig.borderRight) / 2) - shift + outerShift };
     } else if (isTraditionalDocumentCompatibility(documentCompatibilityPolicy) &&

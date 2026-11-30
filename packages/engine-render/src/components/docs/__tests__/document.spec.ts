@@ -2590,6 +2590,41 @@ describe('documents render', () => {
         documents.dispose();
     });
 
+    it.each([
+        { mode: 15, width: 3, shift: 1.5 },
+        { mode: 15, width: 0.5, shift: 0.25 },
+        { mode: 12, width: 3, shift: 0 },
+    ])('draws the vertical borders of a Word $mode row on lines moved by half its first border ($width pt)', ({ mode, width, shift }) => {
+        // the probes celle-senza-stile-15 and celle-interne-15 rendered by Word: Word 2013 and later draw the first
+        // border of a row from the table's edge to the right and centre every vertical border on lines moved by half
+        // of it; the earlier modes centre them on the lines
+        const documents = new Documents('docs-moved-borders', { getSkeletonData: () => ({ pages: [] }) } as any);
+        vi.spyOn(documents as any, '_getDocumentFlavor').mockReturnValue(DocumentFlavor.TRADITIONAL);
+        vi.spyOn(documents as any, '_getCompatibilityMode').mockReturnValue(mode);
+        const border = { color: { rgb: '#000000' }, width: { v: width } };
+        const none = { color: { rgb: 'transparent' }, width: { v: 0 } };
+        const cell = createPage(DocumentSkeletonPageType.CELL, 'moved');
+        cell.left = 0;
+        cell.pageWidth = 100;
+        cell.pageHeight = 30;
+        const row = { index: 0, top: 0, height: 30, cells: [cell], rowSource: { tableCells: [{ borderTop: none, borderBottom: none, borderLeft: border, borderRight: border }] } } as any;
+        const table = { rows: [row], tableSource: { tableRows: [row.rowSource, { tableCells: [{ borderTop: none }] }] } };
+        row.parent = table;
+        cell.parent = row;
+        (documents as any)._drawLiquid = { x: 0, y: 0 };
+        const calls: unknown[] = [];
+        const spy = vi.spyOn(documents as any, '_drawBorder').mockImplementation((...args: any[]) => {
+            calls.push([args[2], args[3].startX, args[3].endX]);
+        });
+        (documents as any)._drawTableCellBordersAndBg({}, { marginLeft: 0, marginTop: 0 }, cell);
+        spy.mockRestore();
+        expect(calls.filter((call: any) => call[0] === 'r' || call[0] === 'l')).toEqual([
+            ['r', shift, 100 + shift],
+            ['l', shift, 100 + shift],
+        ]);
+        documents.dispose();
+    });
+
     it('draws the edge between a merge and the continuation beside it with the continuation\'s own side', () => {
         // UV3 of the twenty-ninth check (p29-unioni-lati3, P3): a merge of three rows whose continuations have no sides,
         // beside a cell and a merge whose continuation has a black left side: Word draws the line between them in all
