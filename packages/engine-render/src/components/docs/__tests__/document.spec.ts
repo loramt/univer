@@ -2448,6 +2448,120 @@ describe('documents render', () => {
         documents.dispose();
     });
 
+    it.each([
+        { name: 'the heavier border of the row below', below: { color: { rgb: '#FF0000' }, width: { v: 3 } }, expected: [3] },
+        { name: 'the border of the row above at the same weight and a lighter colour', below: { color: { rgb: '#FF8080' }, width: { v: 1 } }, expected: [1] },
+        { name: 'the darker border of the row below at the same weight', below: { color: { rgb: '#000000' }, width: { v: 1 }, dashStyle: 1 }, expected: [1], colour: '#000000' },
+    ])('draws the edge two rows share with Word\'s border: $name', ({ below, expected, colour }) => {
+        // RE1 of the twenty-eighth check: Word draws the heavier of two borders that meet, its width times the number
+        // of its style, then the darker; the row above drew its own
+        const documents = new Documents('docs-shared-edge', { getSkeletonData: () => ({ pages: [] }) } as any);
+        vi.spyOn(documents as any, '_getDocumentFlavor').mockReturnValue(DocumentFlavor.TRADITIONAL);
+        const none = { color: { rgb: 'transparent' }, width: { v: 0 } };
+        const above = { color: { rgb: '#3060A0' }, width: { v: 1 } };
+        const cellPage = (id: string) => {
+            const cell = createPage(DocumentSkeletonPageType.CELL, id);
+            cell.left = 0;
+            cell.pageWidth = 100;
+            cell.pageHeight = 30;
+            return cell;
+        };
+        const rows = [0, 1].map((index) => ({
+            index,
+            top: index * 30,
+            cells: [cellPage(`edge-${index}`)],
+            rowSource: { tableCells: [index === 0
+                ? { borderTop: none, borderBottom: above, borderLeft: none, borderRight: none }
+                : { borderTop: below, borderBottom: none, borderLeft: none, borderRight: none }] },
+        })) as any[];
+        const table = { rows, tableSource: { tableRows: rows.map((row) => row.rowSource) } };
+        rows.forEach((row) => {
+            row.parent = table;
+            row.cells[0].parent = row;
+        });
+        const lineWidths: number[] = [];
+        const styles: string[] = [];
+        const ctx = {
+            getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+            moveTo: vi.fn(),
+            lineTo: vi.fn(),
+            fillRectByPrecision: vi.fn(),
+            save: vi.fn(),
+            restore: vi.fn(),
+            setLineWidthByPrecision: vi.fn((width: number) => lineWidths.push(width)),
+            setLineDash: vi.fn(),
+            beginPath: vi.fn(),
+            closePathByEnv: vi.fn(),
+            stroke: vi.fn(() => styles.push(ctx.strokeStyle)),
+            moveToByPrecision: vi.fn(),
+            lineToByPrecision: vi.fn(),
+            strokeStyle: '',
+        } as any;
+        (documents as any)._drawLiquid = { x: 0, y: 0 };
+        (documents as any)._drawTableCellBordersAndBg(ctx, { marginLeft: 0, marginTop: 0 }, rows[0].cells[0]);
+        expect(lineWidths).toEqual(expected);
+        if (colour) {
+            expect(styles).toEqual([colour]);
+        }
+        documents.dispose();
+    });
+
+    it('draws the sides and the bottom of a vertical merge row by row', () => {
+        // UV2 of the twenty-eighth check (p28-unioni-tagliate G2): the cell that starts a merge of three rows has black
+        // sides, the covered cells none: Word draws the sides along the first row only and no bottom
+        const documents = new Documents('docs-merge-rows', { getSkeletonData: () => ({ pages: [] }) } as any);
+        vi.spyOn(documents as any, '_getDocumentFlavor').mockReturnValue(DocumentFlavor.TRADITIONAL);
+        const none = { color: { rgb: 'transparent' }, width: { v: 0 } };
+        const black = { color: { rgb: '#000000' }, width: { v: 1 } };
+        const start = { rowSpan: 3, borderTop: none, borderBottom: black, borderLeft: black, borderRight: black };
+        const covered = { rowSpan: 0, columnSpan: 0, mergedBorderTop: none, mergedBorderBottom: none, mergedBorderLeft: none, mergedBorderRight: none };
+        const merged = createPage(DocumentSkeletonPageType.CELL, 'merged');
+        merged.left = 0;
+        merged.pageWidth = 100;
+        merged.pageHeight = 90;
+        const rows = [0, 1, 2].map((index) => ({
+            index,
+            top: index * 30,
+            height: 30,
+            cells: index === 0 ? [merged] : [createPage(DocumentSkeletonPageType.CELL, `covered-${index}`)],
+            rowSource: { tableCells: [index === 0 ? start : covered] },
+        })) as any[];
+        const table = { rows, tableSource: { tableRows: [...rows.map((row) => row.rowSource), { tableCells: [{ borderTop: none }] }] } };
+        rows.forEach((row) => {
+            row.parent = table;
+            row.cells[0].parent = row;
+        });
+        const ctx = {
+            getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+            moveTo: vi.fn(),
+            lineTo: vi.fn(),
+            fillRectByPrecision: vi.fn(),
+            save: vi.fn(),
+            restore: vi.fn(),
+            setLineWidthByPrecision: vi.fn(),
+            setLineDash: vi.fn(),
+            beginPath: vi.fn(),
+            closePathByEnv: vi.fn(),
+            stroke: vi.fn(),
+            moveToByPrecision: vi.fn(),
+            lineToByPrecision: vi.fn(),
+            strokeStyle: '',
+        } as any;
+        (documents as any)._drawLiquid = { x: 0, y: 0 };
+        const calls: unknown[] = [];
+        const spy = vi.spyOn(documents as any, '_drawBorder').mockImplementation((...args: any[]) => {
+            calls.push([args[1]?.color?.rgb ?? null, args[2], args[3]]);
+        });
+        (documents as any)._drawTableCellBordersAndBg(ctx, { marginLeft: 0, marginTop: 0 }, merged);
+        spy.mockRestore();
+        // the right and the left side along the first row only, and no bottom
+        expect(calls.filter((call: any) => call[0] != null)).toEqual([
+            ['#000000', 'r', { startX: 0, startY: 0, endX: 100, endY: 30 }],
+            ['#000000', 'l', { startX: 0, startY: 0, endX: 100, endY: 30 }],
+        ]);
+        documents.dispose();
+    });
+
     it('closes the edges of a table fragment with the table borders, none here', () => {
         // probe tabella-bordi-pagina of the bench: where a page break divides a table between two rows, Word draws the
         // table's own top and bottom borders at the edges of its parts; a table without them has no line there, even

@@ -2076,9 +2076,18 @@ export class Documents extends DocComponent {
         // A table split across pages leaves the row that owns a shared horizontal edge on the other
         // page, which would drop the border on the two fragment edges. Fall back to the source table.
         const adjacentCellSource = bottomCellSource ?? sourceRows?.[rowSourceIndex + 1]?.tableCells[index];
-        const bottom = cellSource.borderBottom;
         const traditional = this._getDocumentFlavor() === DocumentFlavor.TRADITIONAL;
-        const endsPart = traditional && rowIndex === (tableSke?.rows.length ?? 1) - 1;
+        // The rows of a vertical merge on this page: Word draws its sides row by row with the borders of each row's
+        // cell, and its bottom with that of its last row (UV2 of the twenty-eighth check, the verifier's probe
+        // p28-unioni-tagliate: covered cells without borders leave the merge open below its first row).
+        const mergeRows = traditional && tableSke && (cellSource.rowSpan ?? 1) > 1
+            ? tableSke.rows.slice(rowIndex, rowIndex + (cellSource.rowSpan ?? 1))
+            : null;
+        const lastMerged = mergeRows && mergeRows.length > 1
+            ? mergeRows[mergeRows.length - 1].rowSource.tableCells[index]
+            : undefined;
+        const bottom = lastMerged?.mergedBorderBottom ?? cellSource.borderBottom;
+        const endsPart = traditional && rowIndex + (mergeRows?.length ?? 1) - 1 === (tableSke?.rows.length ?? 1) - 1;
         const bottomBorder = endsPart ? bottom?.tableBottomBorder ?? bottom : bottom;
         // At the bottom of a part of the table, the row below opens the next page with the table's top border where it
         // takes the inside one: the edge pairs with that, as Word draws it (probe tabella-bordi-pagina of the bench: a
@@ -2086,10 +2095,18 @@ export class Documents extends DocComponent {
         const adjacentTop = endsPart && bottomCellSource == null
             ? adjacentCellSource?.borderTop?.tableTopBorder ?? adjacentCellSource?.borderTop
             : adjacentCellSource?.borderTop;
-        this._drawBorder(ctx, this._resolveTableCellBorder(cellSource.borderRight, rightCellSource?.borderLeft), BORDER_TYPE.RIGHT, position);
+        if (mergeRows && mergeRows.length > 1) {
+            this._drawMergedCellSides(ctx, mergeRows, index, cellSource, position);
+        } else {
+            this._drawBorder(ctx, this._resolveSharedTableCellBorder(cellSource.borderRight, rightCellSource?.borderLeft), BORDER_TYPE.RIGHT, position);
+        }
         const nextRow = tableSke && (cellSource.rowSpan ?? 1) <= 1 ? tableSke.rows[rowIndex + 1] : undefined;
         if (!this._drawTableCellBottomByParts(ctx, cell, bottomBorder, nextRow, position)) {
-            this._drawBorder(ctx, this._resolveTableCellBorder(bottomBorder, adjacentTop), BORDER_TYPE.BOTTOM, position);
+            // the edge of a part of the table is not shared with the row on the other page
+            const resolved = endsPart && bottomCellSource == null
+                ? this._resolveTableCellBorder(bottomBorder, adjacentTop)
+                : this._resolveSharedTableCellBorder(bottomBorder, adjacentTop);
+            this._drawBorder(ctx, resolved, BORDER_TYPE.BOTTOM, position);
         }
 
         if (rowIndex <= 0) {
@@ -2138,9 +2155,43 @@ export class Documents extends DocComponent {
             drawExposedTop(right);
         }
 
-        if (index <= 0) {
+        if (index <= 0 && !(mergeRows && mergeRows.length > 1)) {
             this._drawBorder(ctx, this._resolveTableCellBorder(cellSource.borderLeft), BORDER_TYPE.LEFT, position);
         }
+    }
+
+    /**
+     * The sides of a vertically merged cell on a page, row by row: the first row with the borders of the cell that
+     * starts the merge, the others with those of their covered cells (mergedBorderLeft, mergedBorderRight), as Word
+     * draws them; the left side only in the first column, as for the other cells.
+     */
+    private _drawMergedCellSides(
+        ctx: UniverRenderingContext,
+        rows: IDocumentSkeletonRow[],
+        index: number,
+        startCell: ITableCell,
+        position: { startX: number; startY: number; endX: number; endY: number }
+    ): void {
+        const top = rows[0].top;
+        const span = Math.max(1, startCell.columnSpan ?? 1);
+        rows.forEach((row, offset) => {
+            const source = offset === 0 ? startCell : row.rowSource.tableCells[index];
+            const segment = {
+                ...position,
+                startY: Math.min(position.endY, position.startY + row.top - top),
+                endY: offset === rows.length - 1 ? position.endY : Math.min(position.endY, position.startY + row.top - top + row.height),
+            };
+            if (segment.endY <= segment.startY) {
+                return;
+            }
+            const right = offset === 0 ? startCell.borderRight : source?.mergedBorderRight ?? startCell.borderRight;
+            const neighbour = row.rowSource.tableCells[index + span];
+            this._drawBorder(ctx, this._resolveSharedTableCellBorder(right, neighbour?.borderLeft), BORDER_TYPE.RIGHT, segment);
+            if (index <= 0) {
+                const left = offset === 0 ? startCell.borderLeft : source?.mergedBorderLeft ?? startCell.borderLeft;
+                this._drawBorder(ctx, this._resolveTableCellBorder(left), BORDER_TYPE.LEFT, segment);
+            }
+        });
     }
 
     private _drawSpacedTableFrame(ctx: UniverRenderingContext, page: IDocumentSkeletonPage, table: IDocumentSkeletonTable): void {
@@ -2195,7 +2246,7 @@ export class Documents extends DocComponent {
             const start = Math.max(left, below.left);
             const end = Math.min(right, below.left + below.pageWidth);
             if (end - start > 0.01) {
-                parts.push({ start, end, border: this._resolveTableCellBorder(bottomBorder ?? undefined, source.borderTop) });
+                parts.push({ start, end, border: this._resolveSharedTableCellBorder(bottomBorder ?? undefined, source.borderTop) });
             }
         }
         const same = (a: Nullable<ITableCellBorder>, b: Nullable<ITableCellBorder>) =>
@@ -2294,9 +2345,10 @@ export class Documents extends DocComponent {
             );
         }
 
+        // each row of the merge with the sides and the bottom of its own cell, where the converter gives them (UV2)
         this._drawBorder(
             ctx,
-            this._resolveTableCellBorder(startCell.borderRight, nextCellSource?.borderLeft),
+            this._resolveSharedTableCellBorder(cellSource.mergedBorderRight ?? startCell.borderRight, nextCellSource?.borderLeft),
             BORDER_TYPE.RIGHT,
             position
         );
@@ -2305,7 +2357,7 @@ export class Documents extends DocComponent {
             const nextRowCellSource = tableRows[rowSourceIndex + 1]?.tableCells[column];
             this._drawBorder(
                 ctx,
-                this._resolveTableCellBorder(startCell.borderBottom, nextRowCellSource?.borderTop),
+                this._resolveSharedTableCellBorder(cellSource.mergedBorderBottom ?? startCell.borderBottom, nextRowCellSource?.borderTop),
                 BORDER_TYPE.BOTTOM,
                 position
             );
@@ -2313,8 +2365,34 @@ export class Documents extends DocComponent {
 
         // Interior vertical edges are owned by the preceding cell's right border.
         if (column <= 0) {
-            this._drawBorder(ctx, this._resolveTableCellBorder(startCell.borderLeft), BORDER_TYPE.LEFT, position);
+            this._drawBorder(ctx, this._resolveTableCellBorder(cellSource.mergedBorderLeft ?? startCell.borderLeft), BORDER_TYPE.LEFT, position);
         }
+    }
+
+    /**
+     * The border of an edge two cells share. In a Word document, where both have one, the one Word draws (ECMA-376
+     * 17.4.66, conflicting cell borders): the heavier, its width times the number of its style (single 1, dotted 4,
+     * dashed 5); at the same weight the darker colour (R + B + 2G); else the first, the cell above or on the left.
+     * The verifier's probe p28-unioni-tagliate, G8 (RE1 of the twenty-eighth check): rows with exceptions of red
+     * borders of 1.5 pt below rows with black ones of 0.5 pt are drawn red at the edge between them, as in Word; the
+     * line of the row above was drawn.
+     */
+    private _resolveSharedTableCellBorder(first?: ITableCellBorder, second?: ITableCellBorder): Nullable<ITableCellBorder> {
+        if (this._getDocumentFlavor() !== DocumentFlavor.TRADITIONAL ||
+            !this._isDrawableTableCellBorder(first) || !this._isDrawableTableCellBorder(second)) {
+            return this._resolveTableCellBorder(first, second);
+        }
+        const weight = (border: ITableCellBorder) => (border.width?.v ?? 1) *
+            (border.dashStyle === DashStyleType.DOT ? 4 : border.dashStyle === DashStyleType.DASH ? 5 : 1);
+        const brightness = (border: ITableCellBorder) => {
+            const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(border.color?.rgb ?? '');
+            return match ? Number.parseInt(match[1], 16) + 2 * Number.parseInt(match[2], 16) + Number.parseInt(match[3], 16) : 0;
+        };
+        const [a, b] = [weight(first!), weight(second!)];
+        if (Math.abs(a - b) > 1e-6) {
+            return a > b ? first! : second!;
+        }
+        return brightness(second!) < brightness(first!) ? second! : first!;
     }
 
     private _resolveTableCellBorder(primary?: ITableCellBorder, secondary?: ITableCellBorder): Nullable<ITableCellBorder> {

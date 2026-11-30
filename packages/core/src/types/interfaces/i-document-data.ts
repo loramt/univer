@@ -1681,6 +1681,9 @@ export interface ITableCell {
      */
     mergedBorderTop?: ITableCellBorder;
     mergedBorderBottom?: ITableCellBorder;
+    /** The left and right borders of the row of a covered cell of a vertical merge, which Word draws row by row. */
+    mergedBorderLeft?: ITableCellBorder;
+    mergedBorderRight?: ITableCellBorder;
     // hAlign: use paragraph align to instead.
     vAlign?: VerticalAlignmentType; // 17.4.83 vAlign (Table Cell Vertical Alignment)
 }
