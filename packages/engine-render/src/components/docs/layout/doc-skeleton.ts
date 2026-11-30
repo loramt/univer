@@ -112,7 +112,7 @@ import {
 } from './document-layout-page-patch';
 import { DocumentEndnoteLayout, getEndnoteFlowBottom } from './endnote-layout';
 import { DocumentFootnoteLayout } from './footnote-layout';
-import { formatFieldNumber, getPageReferenceBookmark } from './header-footer-field';
+import { formatFieldNumber, getBodyPageFieldKey, getPageReferenceBookmark } from './header-footer-field';
 import { getHeaderFooterReferenceOffsetMap } from './header-footer-reference-projection';
 import { Hyphen } from './hyphenation/hyphen';
 import { Lang } from './hyphenation/lang';
@@ -5436,20 +5436,40 @@ export class DocumentSkeleton extends Skeleton {
     private _measurePageReferences(ctx: ILayoutContext): Map<string, IPageReference> | undefined {
         const ranges = ctx.viewModel.getBody()?.customRanges ?? [];
         const names = new Set<string>();
+        // the PAGE and NUMPAGES fields of the body of a Word document (getBodyPageFieldKey)
+        const pageFields: ICustomRange[] = [];
+        const traditional = isTraditionalDocumentCompatibility(ctx.docsConfig.documentCompatibilityPolicy);
         for (const range of ranges) {
-            if (range.rangeType === CustomRangeType.FIELD && String(range.properties?.fieldType ?? '').toUpperCase() === 'PAGEREF') {
+            if (range.rangeType !== CustomRangeType.FIELD) {
+                continue;
+            }
+            const type = String(range.properties?.fieldType ?? '').toUpperCase();
+            if (type === 'PAGEREF') {
                 const name = getPageReferenceBookmark(range.properties?.instruction);
                 if (name) {
                     names.add(name);
                 }
+            } else if (traditional && (type === 'PAGE' || type === 'NUMPAGES')) {
+                pageFields.push(range);
             }
         }
-        if (names.size === 0) {
+        if (names.size === 0 && pageFields.length === 0) {
             return undefined;
         }
         const measuredPages = ctx.skeleton.pages.map(clonePageFlowForPublish);
         updateBlockIndex(measuredPages, -1, ctx.docsConfig.documentCompatibilityPolicy);
         const pages = new Map<string, IPageReference>();
+        for (const range of pageFields) {
+            const key = getBodyPageFieldKey(range)!;
+            if (String(range.properties?.fieldType).toUpperCase() === 'NUMPAGES') {
+                pages.set(key, { pageNumber: measuredPages.length });
+                continue;
+            }
+            const page = measuredPages.find((candidate) => candidate.st <= range.startIndex && range.startIndex <= candidate.ed);
+            if (page) {
+                pages.set(key, { pageNumber: page.pageNumber, pageNumberFormat: page.pageNumberFormat });
+            }
+        }
         for (const range of ranges) {
             const name = range.rangeType === CustomRangeType.BOOKMARK ? String(range.properties?.name ?? '') : '';
             if (!names.has(name) || pages.has(name)) {
@@ -5471,8 +5491,13 @@ export class DocumentSkeleton extends Skeleton {
      * text for it: the document is laid out again.
      */
     private _applyPageReferencesInPlace(ctx: ILayoutContext, references: Map<string, IPageReference>): boolean {
-        const ranges = (ctx.viewModel.getBody()?.customRanges ?? []).filter((range) =>
-            range.rangeType === CustomRangeType.FIELD && String(range.properties?.fieldType ?? '').toUpperCase() === 'PAGEREF');
+        const ranges = (ctx.viewModel.getBody()?.customRanges ?? []).filter((range) => {
+            if (range.rangeType !== CustomRangeType.FIELD) {
+                return false;
+            }
+            const key = getBodyPageFieldKey(range);
+            return key != null && (String(range.properties?.fieldType ?? '').toUpperCase() === 'PAGEREF' || references.has(key));
+        });
         if (ranges.length === 0) {
             return true;
         }
@@ -5514,7 +5539,7 @@ export class DocumentSkeleton extends Skeleton {
         const updates: Array<{ group: IDocumentSkeletonGlyph[]; position: number; content: string }> = [];
         for (const range of ranges) {
             const instruction = String(range.properties?.instruction ?? '');
-            const bookmark = getPageReferenceBookmark(instruction);
+            const bookmark = getBodyPageFieldKey(range);
             const page = bookmark == null ? undefined : references.get(bookmark);
             if (page == null || /\\[pP]\b/.test(instruction)) {
                 continue;

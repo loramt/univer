@@ -98,6 +98,21 @@ export function getPageReferenceBookmark(instruction: unknown): string | undefin
 }
 
 /**
+ * The key of the page a field of the body of a Word document shows, worked out by the last layout
+ * (DocumentSkeleton._measurePageReferences): the bookmark of a PAGEREF field; for a PAGE or a NUMPAGES field, the field
+ * itself, whose page is the one its text is on, or the number of the pages of the document. Word works them all out
+ * when it makes its PDF (probe campi-aggiornati of the bench: a PAGE and a NUMPAGES field of the body that keep 99 in
+ * the file show 1 and 4); the layout kept the values of the file.
+ */
+export function getBodyPageFieldKey(range: ICustomRange): string | undefined {
+    const type = String(range.properties?.fieldType ?? '').toUpperCase();
+    if (type === 'PAGEREF') {
+        return getPageReferenceBookmark(range.properties?.instruction);
+    }
+    return type === 'PAGE' || type === 'NUMPAGES' ? `\u0000${type}:${range.rangeId}` : undefined;
+}
+
+/**
  * The glyph of a PAGEREF field with the page of its bookmark, worked out by the last layout (`pages`): the number
  * replaces the value the file keeps, as Word shows it in its PDF, where the table of contents of the Mosaico of Golden
  * Group has the pages of its headings and not those the file saved (pages 35 and 36: 36 for 34, 38 for 36). A field
@@ -114,17 +129,18 @@ export function resolvePageReferenceFieldGlyph(
         glyph.raw === DataStreamTreeTokenType.CUSTOM_RANGE_END) {
         return glyph;
     }
-    const fieldRange = customRanges.find((customRange) =>
-        customRange.rangeType === CustomRangeType.FIELD &&
-        customRange.startIndex <= startIndex &&
-        customRange.endIndex >= endIndex &&
-        String(customRange.properties?.fieldType ?? '').toUpperCase() === 'PAGEREF'
-    );
+    const fieldRange = customRanges.find((customRange) => {
+        if (customRange.rangeType !== CustomRangeType.FIELD || customRange.startIndex > startIndex || customRange.endIndex < endIndex) {
+            return false;
+        }
+        const key = getBodyPageFieldKey(customRange);
+        return key != null && (String(customRange.properties?.fieldType ?? '').toUpperCase() === 'PAGEREF' || pages.has(key));
+    });
     if (!fieldRange) {
         return glyph;
     }
     const instruction = String(fieldRange.properties?.instruction ?? '');
-    const bookmark = getPageReferenceBookmark(instruction);
+    const bookmark = getBodyPageFieldKey(fieldRange);
     const page = bookmark == null ? undefined : pages.get(bookmark);
     if (page == null || /\\[pP]\b/.test(instruction)) {
         return glyph;

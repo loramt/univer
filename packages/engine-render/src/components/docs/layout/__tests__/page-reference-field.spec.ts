@@ -134,3 +134,73 @@ describe('PAGEREF fields of the body', () => {
         expect(toc).toEqual([['I', 'II', 'III', 'IV', 'V', 'VI'][headings[0] - 1]]);
     });
 });
+
+/**
+ * `filler` lines of 16 on pages of 200 (160 of body), then a line with a PAGE and a NUMPAGES field that saved 99, then
+ * `after` lines: the values the fields show, the page of their line and the pages of the document.
+ */
+function pageFields(filler: number, after: number, flavor = DocumentFlavor.TRADITIONAL) {
+    Reflect.set(FontCache, '_context', null);
+    FontCache.invalidateMetrics(() => true);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        font: '',
+        measureText(this: CanvasRenderingContext2D, value: string) {
+            return { width: value.length * 4, fontBoundingBoxAscent: 8, fontBoundingBoxDescent: 2, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 };
+        },
+    } as unknown as CanvasRenderingContext2D);
+    let dataStream = Array.from({ length: filler }, (_, k) => `R${k}${P}`).join('');
+    const customRanges: ICustomRange[] = [];
+    dataStream += 'Pagina ';
+    let start = dataStream.length;
+    dataStream += `${T.CUSTOM_RANGE_START}99${T.CUSTOM_RANGE_END}`;
+    customRanges.push({ rangeId: 'page', rangeType: CustomRangeType.FIELD, startIndex: start, endIndex: dataStream.length - 1, properties: { fieldType: 'PAGE', instruction: 'PAGE' } });
+    dataStream += ' di ';
+    start = dataStream.length;
+    dataStream += `${T.CUSTOM_RANGE_START}99${T.CUSTOM_RANGE_END}`;
+    customRanges.push({ rangeId: 'count', rangeType: CustomRangeType.FIELD, startIndex: start, endIndex: dataStream.length - 1, properties: { fieldType: 'NUMPAGES', instruction: 'NUMPAGES' } });
+    dataStream += P;
+    dataStream += Array.from({ length: after }, (_, k) => `S${k}${P}`).join('');
+    const content = dataStream;
+    dataStream += T.SECTION_BREAK;
+    const bed = createParagraphLayoutTestBed(content.slice(0, -1), {
+        body: {
+            dataStream,
+            textRuns: [{ st: 0, ed: dataStream.length, ts: {} }],
+            paragraphs: Array.from(dataStream).flatMap((token, startIndex) => token === P
+                ? [{ startIndex, paragraphId: `p-${startIndex}`, paragraphStyle: { lineSpacing: 16, spacingRule: SpacingRule.EXACT, snapToGrid: BooleanNumber.FALSE } }]
+                : []),
+            sectionBreaks: [{ startIndex: dataStream.length - 1, sectionId: 'body' }],
+            customRanges,
+        },
+        documentStyle: { documentFlavor: flavor, textStyle: { ff: 'Arial', fs: 11 }, pageSize: { width: 400, height: 200 }, marginLeft: 20, marginRight: 20, marginTop: 20, marginBottom: 20 },
+    });
+    const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+    try {
+        skeleton.calculate();
+        const pages = skeleton.getSkeletonData()!.pages;
+        const index = pages.findIndex((page) => pageText(page).some((line) => line.startsWith('Pagina ')));
+        const line = pageText(pages[index]).find((text) => text.startsWith('Pagina '))!.replace(/[\u001E\u001F\r]/g, '');
+        return { line, page: index + 1, count: pages.length };
+    } finally {
+        bed.viewModel.dispose();
+        bed.dataModel.dispose();
+    }
+}
+
+describe('PAGE and NUMPAGES fields of the body', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    // Word works them out when it makes its PDF (probe campi-aggiornati of the bench: saved 99, shown 1 and 4).
+    it('show the page of their text and the pages of the document in a Word document', () => {
+        const { line, page, count } = pageFields(14, 20);
+        expect(page).toBe(2);
+        expect(count).toBe(4);
+        expect(line).toBe('Pagina 2 di 4');
+        const first = pageFields(0, 2);
+        expect(first.line).toBe('Pagina 1 di 1');
+    });
+
+    it('keep the saved values outside a Word document', () => {
+        expect(pageFields(14, 20, DocumentFlavor.MODERN).line).toBe('Pagina 99 di 99');
+    });
+});
