@@ -801,6 +801,28 @@ export class DocumentFootnoteLayout {
         return planBodyLimit(contentHeight, plan);
     }
 
+    /**
+     * Keeps for the notes that continue there from the page before a page that a paragraph starting a new page leaves
+     * empty, as Word does (the verifier's probe v8-nota-interruzione-b: pageBreakBefore after a note that continues):
+     * true when there are any, and the paragraph starts the page after.
+     */
+    keepContinuation(page: IDocumentSkeletonPage, pages: IDocumentSkeletonPage[], config: ISectionBreakConfig): boolean {
+        if (
+            page.type !== DocumentSkeletonPageType.BODY ||
+            page.segmentId !== '' ||
+            !isTraditionalDocumentCompatibility(config.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy())
+        ) {
+            return false;
+        }
+        const inherited = this._getInherited(page, pages, config);
+        if (inherited.fragments.length === 0) {
+            return false;
+        }
+        this._pages.set(page, inherited);
+        this._position(page, inherited, 0);
+        return true;
+    }
+
     /** Whether the lines hold the reference of a note laid out at the foot of the page. */
     holdsReference(lines: readonly IDocumentSkeletonLine[]): boolean {
         return lines.some((line) => line.divides.some((divide) => divide.glyphGroup.some((glyph) =>

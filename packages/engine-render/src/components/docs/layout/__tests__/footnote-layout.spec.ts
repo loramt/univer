@@ -272,6 +272,54 @@ describe('footnote body layout', () => {
         }
     });
 
+    it.each([true, false])('gives the continuation of a note a page of its own before a paragraph that starts a new page (%s)', (pageBreakBefore) => {
+        // The verifier's probe v8-nota-interruzione-b: after a note that continues on the next page, Word starts a
+        // paragraph with pageBreakBefore on the page after, and the continuation takes the next page alone, as before a
+        // section that starts on a new page; a paragraph without it shares the next page with the continuation.
+        const lines = Array.from({ length: 8 }, (_, index) => `Line ${index + 1}\r`).join('');
+        const content = `${lines}Reference\uFFFC\rAfter`;
+        const reference = lines.length + 9;
+        const noteStream = `${Array.from({ length: 30 }, (_, i) => `Explanation ${i + 1} with enough text to wrap onto another line.\r`).join('')}\n`;
+        const marks = [...`${content}\r`.matchAll(/\r/g)];
+        const bed = createParagraphLayoutTestBed(content, {
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, pageSize: { width: 400, height: 400 } },
+            body: {
+                dataStream: `${content}\r\n`,
+                paragraphs: marks.map((match, index) => ({
+                    startIndex: match.index!,
+                    paragraphId: `p-${index}`,
+                    ...(index === marks.length - 1 && pageBreakBefore ? { paragraphStyle: { pageBreakBefore: BooleanNumber.TRUE } } : {}),
+                })),
+                sectionBreaks: [{ sectionId: 'main', startIndex: content.length + 1 }],
+                customRanges: [{ rangeId: 'reference', rangeType: CustomRangeType.FOOTNOTE, startIndex: reference, endIndex: reference, wholeEntity: true, properties: { noteId: 'note' } }],
+            },
+            notes: {
+                note: { type: 'footnote' as const, noteId: 'note', body: {
+                    dataStream: noteStream,
+                    paragraphs: [...noteStream.matchAll(/\r/g)].map((match, index) => ({ paragraphId: `note-${index}`, startIndex: match.index! })),
+                    sectionBreaks: [{ sectionId: 'note-section', startIndex: noteStream.length - 1 }],
+                } },
+            },
+        });
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        try {
+            skeleton.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            const at = (raw: string) => pages.findIndex((page) => getPageGlyphs(page).some((glyph) => glyph.raw === raw));
+            const referencePage = at('R');
+            expect(pages[referencePage + 1].notes?.some((fragment) => fragment.continued)).toBe(true);
+            expect(at('A')).toBe(referencePage + (pageBreakBefore ? 2 : 1));
+            if (pageBreakBefore) {
+                expect(getPageGlyphs(pages[referencePage + 1]).filter((glyph) => glyph.count > 0)).toEqual([]);
+            }
+            const noteText = pages.flatMap((page) => page.notes ?? []).flatMap((fragment) => getPageGlyphs(fragment.page)).filter((glyph) => glyph.count > 0).map((glyph) => glyph.raw).join('');
+            expect(noteText).toBe(noteStream);
+        } finally {
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+
     it.each([[30, 1], [1, 0]])('moves a line to the next page when a note of its own would start a page later (%s lines)', (firstLines, page) => {
         // The verifier's probe v8m-due-lunghe: Word starts each note on the page of its reference, so a line with two
         // notes, the first longer than the rest of the page, goes to the next page, where it opens the page and the

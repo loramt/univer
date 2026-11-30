@@ -1838,7 +1838,7 @@ export function lineBreaking(
     let allPages = [curPage];
 
     if (forcePageBreakBefore) {
-        const nextPage = createSkeletonPage(
+        let nextPage = createSkeletonPage(
             ctx,
             sectionBreakConfig,
             ctx.skeletonResourceReference,
@@ -1848,6 +1848,21 @@ export function lineBreaking(
         );
         nextPage.isExplicitPageBreak = true;
         allPages.push(nextPage);
+        // The notes that continue from the page keep the next page for themselves, and the paragraph starts the page
+        // after it, as in Word (the verifier's probe v8-nota-interruzione-b: a paragraph with pageBreakBefore after a
+        // note that continues; Word lays it out as after a section that starts on a new page).
+        if (ctx.footnoteLayout?.keepContinuation(nextPage, allPages, sectionBreakConfig)) {
+            nextPage = createSkeletonPage(
+                ctx,
+                sectionBreakConfig,
+                ctx.skeletonResourceReference,
+                getNextSkeletonPageNumber(nextPage, sectionBreakConfig),
+                BreakType.PAGE,
+                nextPage
+            );
+            nextPage.isExplicitPageBreak = true;
+            allPages.push(nextPage);
+        }
         ctx.paragraphsOpenNewPage.add(endIndex);
     }
 
