@@ -309,6 +309,62 @@ export interface IDocumentGlyphPaint {
     draw(context: UniverRenderingContext): void;
 }
 
+/** The styles of the borders of Word in the order of their precedence at the same weight (MS-OI29500 2.1.169). */
+const WORD_BORDER_STYLES = [
+    'single',
+    'thick',
+    'double',
+    'dotted',
+    'dashed',
+    'dotDash',
+    'dotDotDash',
+    'triple',
+    'thinThickSmallGap',
+    'thickThinSmallGap',
+    'thinThickThinSmallGap',
+    'thinThickMediumGap',
+    'thickThinMediumGap',
+    'thinThickThinMediumGap',
+    'thinThickLargeGap',
+    'thickThinLargeGap',
+    'thinThickThinLargeGap',
+    'wave',
+    'doubleWave',
+    'dashSmallGap',
+    'dashDotStroked',
+    'threeDEmboss',
+    'threeDEngrave',
+    'outset',
+    'inset',
+];
+
+/** The numbers of the borders of Word, by which their widths weigh where two meet (MS-OI29500 2.1.169). */
+const WORD_BORDER_NUMBERS: Record<string, number> = {
+    single: 1,
+    thick: 2,
+    double: 3,
+    dotDash: 8,
+    dotDotDash: 9,
+    triple: 10,
+    thinThickSmallGap: 11,
+    thickThinSmallGap: 12,
+    thinThickThinSmallGap: 13,
+    thinThickMediumGap: 14,
+    thickThinMediumGap: 15,
+    thinThickThinMediumGap: 16,
+    thinThickLargeGap: 17,
+    thickThinLargeGap: 18,
+    thinThickThinLargeGap: 19,
+    wave: 20,
+    doubleWave: 21,
+    dashSmallGap: 22,
+    dashDotStroked: 23,
+    threeDEmboss: 24,
+    threeDEngrave: 25,
+    outset: 26,
+    inset: 27,
+};
+
 export class Documents extends DocComponent {
     private _glyphPaintSink?: (paints: readonly IDocumentGlyphPaint[]) => void;
     private _glyphPaints: IDocumentGlyphPaint[] = [];
@@ -2397,29 +2453,51 @@ export class Documents extends DocComponent {
     }
 
     /**
-     * The border of an edge two cells share. In a Word document, where both have one, the one Word draws (ECMA-376
-     * 17.4.66, conflicting cell borders): the heavier, its width times the number of its style (single 1, dotted 4,
-     * dashed 5); at the same weight the darker colour (R + B + 2G); else the first, the cell above or on the left.
-     * The verifier's probe p28-unioni-tagliate, G8 (RE1 of the twenty-eighth check): rows with exceptions of red
-     * borders of 1.5 pt below rows with black ones of 0.5 pt are drawn red at the edge between them, as in Word; the
-     * line of the row above was drawn.
+     * The border of an edge two cells share. In a Word document, where both have one, the one Word draws (MS-OI29500
+     * 2.1.169, on ECMA-376 17.4.66): the heavier, its width in eighths of a point times the number of its style
+     * (WORD_BORDER_NUMBERS), dotted and dashed weighing 1 whatever their width; at the same weight the style later in
+     * Word's list (WORD_BORDER_STYLES); with the same style the darker colour by R + B + 2G, then B + 2G, then G; else
+     * the first, the cell above or on the left. The verifier's probes p28-unioni-tagliate, G8 (RE1 of the
+     * twenty-eighth check: red borders of 1.5 pt below black ones of 0.5 pt) and p29-bordi-conflitto (RE1 of the
+     * twenty-ninth: C3, a double border of 0.5 pt against a single one of 1.5 pt, the same weight, is double in Word;
+     * C4, dotted against single of 1.5 pt, single; C8, blue against red of 1.5 pt, red), and the probe re1-stili
+     * rendered by Word for Windows (thick against single and dashed against dotted at the same weight: the later style;
+     * green 00FF00 against magenta FF00FF: magenta; dotDash and triple by their numbers, not as dashed and single).
      */
     private _resolveSharedTableCellBorder(first?: ITableCellBorder, second?: ITableCellBorder): Nullable<ITableCellBorder> {
         if (this._getDocumentFlavor() !== DocumentFlavor.TRADITIONAL ||
             !this._isDrawableTableCellBorder(first) || !this._isDrawableTableCellBorder(second)) {
             return this._resolveTableCellBorder(first, second);
         }
-        const weight = (border: ITableCellBorder) => (border.width?.v ?? 1) *
-            (border.dashStyle === DashStyleType.DOT ? 4 : border.dashStyle === DashStyleType.DASH ? 5 : 1);
-        const brightness = (border: ITableCellBorder) => {
-            const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(border.color?.rgb ?? '');
-            return match ? Number.parseInt(match[1], 16) + 2 * Number.parseInt(match[2], 16) + Number.parseInt(match[3], 16) : 0;
+        const style = (border: ITableCellBorder) => border.wordStyle && WORD_BORDER_STYLES.includes(border.wordStyle)
+            ? border.wordStyle
+            : border.dashStyle === DashStyleType.DOT ? 'dotted' : border.dashStyle === DashStyleType.DASH ? 'dashed' : 'single';
+        // the width of a border of Word in whole twips, as the converter keeps it (WordConversion::borderWidth), in
+        // eighths of a point
+        const eighths = (border: ITableCellBorder) => Math.ceil(Math.round((border.width?.v ?? 1) * 15) / 2.5 - 1e-6);
+        const weight = (border: ITableCellBorder) => {
+            const name = style(border);
+            return name === 'dotted' || name === 'dashed' ? 1 : eighths(border) * (WORD_BORDER_NUMBERS[name] ?? 1);
         };
         const [a, b] = [weight(first!), weight(second!)];
-        if (Math.abs(a - b) > 1e-6) {
+        if (a !== b) {
             return a > b ? first! : second!;
         }
-        return brightness(second!) < brightness(first!) ? second! : first!;
+        const [p, q] = [WORD_BORDER_STYLES.indexOf(style(first!)), WORD_BORDER_STYLES.indexOf(style(second!))];
+        if (p !== q) {
+            return q > p ? second! : first!;
+        }
+        const rgb = (border: ITableCellBorder) => {
+            const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(border.color?.rgb ?? '');
+            return match ? [1, 2, 3].map((group) => Number.parseInt(match[group], 16)) : [0, 0, 0];
+        };
+        const [[r1, g1, b1], [r2, g2, b2]] = [rgb(first!), rgb(second!)];
+        for (const [x, y] of [[r1 + b1 + 2 * g1, r2 + b2 + 2 * g2], [b1 + 2 * g1, b2 + 2 * g2], [g1, g2]]) {
+            if (x !== y) {
+                return y < x ? second! : first!;
+            }
+        }
+        return first!;
     }
 
     private _resolveTableCellBorder(primary?: ITableCellBorder, secondary?: ITableCellBorder): Nullable<ITableCellBorder> {

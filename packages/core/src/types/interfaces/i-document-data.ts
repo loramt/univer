@@ -1720,6 +1720,11 @@ export interface ITableCellBorder {
     tableTopBorder?: ITableCellBorder;
     /** Resolved outer bottom for an inherited insideH edge; follows the same editing rules as tableTopBorder. */
     tableBottomBorder?: ITableCellBorder;
+    /**
+     * The style of the border in a Word document (ST_Border: double, thick, dotDash...) where it is not single, by
+     * which Word chooses between the borders of two cells that meet; dashStyle draws it.
+     */
+    wordStyle?: string;
 }
 
 // 17.18.101ST_VerticalJc (Vertical Alignment Type)

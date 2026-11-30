@@ -2506,6 +2506,34 @@ describe('documents render', () => {
         documents.dispose();
     });
 
+    it.each([
+        // the verifier's p29-bordi-conflitto (RE1 of the twenty-ninth check) and the probe re1-stili rendered by Word
+        { name: 'C3: double 0.5 pt black against single 1.5 pt blue, the same weight: double', first: ['double', 4, '#000000'], second: ['single', 12, '#0000FF'], expected: 'first' },
+        { name: 'C4: dotted 1.5 pt against single 1.5 pt: single', first: ['dotted', 12, '#000000'], second: ['single', 12, '#000000'], expected: 'second' },
+        { name: 'C8: blue against red, both single 1.5 pt: red, by B + 2G', first: ['single', 12, '#0000FF'], second: ['single', 12, '#FF0000'], expected: 'second' },
+        { name: 'D1: double 0.25 pt against single 1.5 pt: single', first: ['double', 2, '#000000'], second: ['single', 12, '#0000FF'], expected: 'second' },
+        { name: 'D6: thick 0.75 pt against single 1.5 pt, the same weight: thick', first: ['thick', 6, '#000000'], second: ['single', 12, '#0000FF'], expected: 'first' },
+        { name: 'D7: dashed 3 pt against single 0.25 pt: single', first: ['dashed', 24, '#000000'], second: ['single', 2, '#0000FF'], expected: 'second' },
+        { name: 'D8: dotted against dashed: dashed', first: ['dotted', 4, '#000000'], second: ['dashed', 4, '#0000FF'], expected: 'second' },
+        { name: 'D9: green 00FF00 against magenta FF00FF: magenta', first: ['single', 12, '#00FF00'], second: ['single', 12, '#FF00FF'], expected: 'second' },
+        { name: 'D11: dotDash 0.5 pt against single 3 pt: dotDash', first: ['dotDash', 4, '#000000'], second: ['single', 24, '#0000FF'], expected: 'first' },
+        { name: 'D18: double 0.25 pt against single 0.75 pt, the same weight: double', first: ['double', 2, '#000000'], second: ['single', 6, '#0000FF'], expected: 'first' },
+        { name: 'single 0.5 pt black against single 1.5 pt red: red', first: ['single', 4, '#000000'], second: ['single', 12, '#FF0000'], expected: 'second' },
+    ])('chooses the border Word draws on an edge two cells share: $name', ({ first, second, expected }) => {
+        const documents = new Documents('docs-border-conflict', { getSkeletonData: () => ({ pages: [] }) } as any);
+        vi.spyOn(documents as any, '_getDocumentFlavor').mockReturnValue(DocumentFlavor.TRADITIONAL);
+        // a border as the Word converter writes it: its width in whole twips, its style where it is not single
+        const border = ([style, eighths, rgb]: (string | number)[]) => ({
+            color: { rgb },
+            width: { v: Math.floor((eighths as number) * 5 / 2) / 15 },
+            dashStyle: style === 'dotted' ? 2 : style === 'dashed' || String(style).toLowerCase().includes('dash') ? 3 : 1,
+            ...(style === 'single' ? {} : { wordStyle: style }),
+        });
+        const [a, b] = [border(first), border(second)];
+        expect((documents as any)._resolveSharedTableCellBorder(a, b)).toBe(expected === 'first' ? a : b);
+        documents.dispose();
+    });
+
     it('draws the sides and the bottom of a vertical merge row by row', () => {
         // UV2 of the twenty-eighth check (p28-unioni-tagliate G2): the cell that starts a merge of three rows has black
         // sides, the covered cells none: Word draws the sides along the first row only and no bottom
