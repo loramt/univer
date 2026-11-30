@@ -481,6 +481,23 @@ function getWordScriptSize(family: string, fontSize: number, policy?: IDocumentC
 }
 
 /**
+ * The ascent and the descent (shares of the em) Word aligns the scripts of these faces to, where they are not those of
+ * the face's line (font-metrics.json of Gianna): measured in Word 365, probe apici-facce of the bench (12 faces at every
+ * half point from 6 to 40 pt) with apici-corpi and apici-grandi-corpi for Arial. A superscript of Arial or Times New
+ * Roman reaches the top of the em, not the ascent of its line (0.938 and 0.934): Arial 174 raises of 208 as Word, 31
+ * with the line's ascent, at most half a point off where it was 2 pt at 50 pt and above (AP1 of the twenty-third check);
+ * Times New Roman 59 of 75 (17), and its subscripts drop by its descent 0.204, not 0.216 of its line (52 of 75, 42);
+ * Segoe UI raises by an ascent of 1.074, not 1.079 (56 of 75, 46). The other faces keep those of their lines (Calibri,
+ * Candara, Constantia, Corbel, Consolas, Tahoma and Verdana as Word in 90% of the sizes); Courier New and Trebuchet MS
+ * follow no ascent and stay as they are.
+ */
+const WORD_SCRIPT_ALIGNMENT = new Map<string, { ascent?: number; descent?: number }>([
+    ['arial', { ascent: 1 }],
+    ['times new roman', { ascent: 1, descent: 0.204 }],
+    ['segoe ui', { ascent: 1.074 }],
+]);
+
+/**
  * How far Word raises a superscript and lowers a subscript of a Word document, in pixels, from the ascent and the
  * descent of the face's line (FontCache.getLineMetrics) and, for a face whose script sizes Word takes from its OS/2
  * table, its OS/2 offsets; undefined when the page has no line metrics for the face (the canvas measure stays).
@@ -490,8 +507,8 @@ function getWordScriptSize(family: string, fontSize: number, policy?: IDocumentC
  * the bench, every half point from 6 to 72 pt, and the verifier's v7-apici and v7-apici2, 19 families): Aptos, Book
  * Antiqua, Cambria, Century Gothic, Georgia, Palatino Linotype and Sylfaen 593 lines of 595 as Word, Queens Park 49
  * of 55 and all within half a point (the notes of the Mosaico of Golden Group: 2.5, 3 and 3.5 pt at 8, 9 and 10 pt,
- * where the layout gave 3.84, 4.42 and 4.50); Arial, Times New Roman and Courier New, whose offsets are high, within
- * half a point but Word often a half point higher (a top of the face other than its line's: font tables to come).
+ * where the layout gave 3.84, 4.42 and 4.50); Arial, Times New Roman and Segoe UI align to other metrics
+ * (WORD_SCRIPT_ALIGNMENT).
  */
 export function getWordScriptOffsets(
     textStyle: Nullable<ITextStyle>,
@@ -507,8 +524,9 @@ export function getWordScriptOffsets(
     const halfPoints = Math.round(fontStyle.originFontSize * 2);
     const scriptHalfPoints = Math.round(fontStyle.fontSize * 2);
     const scale = lineMetrics.sizeAdjust ?? 1;
-    const ascent = lineMetrics.ascent * scale;
-    const descent = lineMetrics.descent * scale;
+    const aligned = WORD_SCRIPT_ALIGNMENT.get(family.toLowerCase());
+    const ascent = aligned?.ascent ?? lineMetrics.ascent * scale;
+    const descent = aligned?.descent ?? lineMetrics.descent * scale;
     let raise = Math.round(ascent * halfPoints) - Math.round(ascent * scriptHalfPoints);
     let drop = Math.round(descent * halfPoints) - Math.round(descent * scriptHalfPoints);
     const offsets = getWordScriptSize(family, fontStyle.originFontSize, policy)?.os2
