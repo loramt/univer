@@ -2562,6 +2562,54 @@ describe('documents render', () => {
         documents.dispose();
     });
 
+    it('draws the edge between a merge and the continuation beside it with the continuation\'s own side', () => {
+        // UV3 of the twenty-ninth check (p29-unioni-lati3, P3): a merge of three rows whose continuations have no sides,
+        // beside a cell and a merge whose continuation has a black left side: Word draws the line between them in all
+        // three rows, the engine left the last one without it once those rows had a height (VR1)
+        const documents = new Documents('docs-merge-neighbour', { getSkeletonData: () => ({ pages: [] }) } as any);
+        vi.spyOn(documents as any, '_getDocumentFlavor').mockReturnValue(DocumentFlavor.TRADITIONAL);
+        const none = { color: { rgb: 'transparent' }, width: { v: 0 } };
+        const black = { color: { rgb: '#000000' }, width: { v: 1 } };
+        const start = { rowSpan: 3, borderTop: none, borderBottom: none, borderLeft: none, borderRight: none };
+        const covered = { rowSpan: 0, columnSpan: 0, mergedBorderTop: none, mergedBorderBottom: none, mergedBorderLeft: none, mergedBorderRight: none };
+        const sources = [
+            [start, { borderTop: none, borderBottom: none, borderLeft: black, borderRight: none }],
+            [covered, { rowSpan: 2, borderTop: none, borderBottom: none, borderLeft: black, borderRight: none }],
+            [covered, { ...covered, mergedBorderLeft: black }],
+        ];
+        const merged = createPage(DocumentSkeletonPageType.CELL, 'merged-left');
+        merged.left = 0;
+        merged.pageWidth = 100;
+        merged.pageHeight = 90;
+        const rows = [0, 1, 2].map((index) => ({
+            index,
+            top: index * 30,
+            height: 30,
+            cells: [index === 0 ? merged : createPage(DocumentSkeletonPageType.CELL, `left-${index}`), createPage(DocumentSkeletonPageType.CELL, `right-${index}`)],
+            rowSource: { tableCells: sources[index] },
+        })) as any[];
+        const table = { rows, tableSource: { tableRows: [...rows.map((row) => row.rowSource), { tableCells: [{ borderTop: none }, { borderTop: none }] }] } };
+        rows.forEach((row) => {
+            row.parent = table;
+            row.cells.forEach((cell: any) => {
+                cell.parent = row;
+            });
+        });
+        (documents as any)._drawLiquid = { x: 0, y: 0 };
+        const calls: unknown[] = [];
+        const spy = vi.spyOn(documents as any, '_drawBorder').mockImplementation((...args: any[]) => {
+            calls.push([args[1]?.color?.rgb ?? null, args[2], args[3]]);
+        });
+        (documents as any)._drawTableCellBordersAndBg({}, { marginLeft: 0, marginTop: 0 }, merged);
+        spy.mockRestore();
+        expect(calls.filter((call: any) => call[0] != null && call[1] === 'r')).toEqual([
+            ['#000000', 'r', { startX: 0, startY: 0, endX: 100, endY: 30 }],
+            ['#000000', 'r', { startX: 0, startY: 30, endX: 100, endY: 60 }],
+            ['#000000', 'r', { startX: 0, startY: 60, endX: 100, endY: 90 }],
+        ]);
+        documents.dispose();
+    });
+
     it('closes a table fragment with the table bottom border alone, not the top border of the next page', () => {
         // probe tabella-bordi-pagina2 of the bench, T5: a table with a red top border and no bottom border has no line
         // at the bottom of a part; the row below opens the next page with the red line, an edge of its own

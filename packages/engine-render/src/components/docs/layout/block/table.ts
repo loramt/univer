@@ -230,6 +230,10 @@ function _stepUnslicedTableRow(state: ITableSkeletonBuildState): boolean {
                 col,
                 rowSkeleton
             );
+            const coveredRowHeight = measureCoveredRowHeight(ctx, viewModel, cellNode, sectionBreakConfig, table, row, col);
+            if (coveredRowHeight > 0) {
+                (cellPageSkeleton as IDocumentSkeletonPage & { coveredRowHeight?: number }).coveredRowHeight = coveredRowHeight;
+            }
             _appendUnslicedCell(state, [cellPageSkeleton]);
         } else {
             state.currentCellBuild ??= startSkeletonCellPagesBuild(
@@ -277,12 +281,12 @@ function _appendUnslicedCell(state: ITableSkeletonBuildState, cellPageSkeletons:
     if (cellPageSkeletons.slice(1).some((page) => page.isExplicitPageBreak === true)) {
         state.tableSkeleton.hasPageBreak = true;
     }
-    const pageHeight = getCellPagesLayoutHeight(
+    const pageHeight = Math.max(getCellPagesLayoutHeight(
         cellPageSkeletons,
         state.curPage.type === DocumentSkeletonPageType.CELL,
         state.viewModel,
         state.table.tableRows[row]
-    );
+    ), getCoveredRowHeight(cellPageSkeleton));
     cellPageSkeleton.left = state.currentRowLeft;
     if (shouldAdvanceTableCellLeft(state.table, row, col)) {
         state.currentRowLeft += cellPageSkeleton.pageWidth;
@@ -1530,6 +1534,13 @@ function dealWithTableRow(
                     isRepeatRow
                 ));
             }
+            // a row without cells of its own, as the table laid out whole measured it (VR1)
+            rowHeights[0] = Math.max(
+                rowHeights[0],
+                precomputedRow?.cells[col] != null
+                    ? getCoveredRowHeight(precomputedRow.cells[col])
+                    : measureCoveredRowHeight(ctx, viewModel, cellNode, sectionBreakConfig, table, row, col)
+            );
             continue;
         }
 
@@ -1935,10 +1946,14 @@ function resolveMergedRowHeights(tableSkeleton: IDocumentSkeletonTable): boolean
     for (const row of rows) {
         const source = sources[row.index];
         const { hRule, val } = source.trHeight;
+        // the cell that opens a merge has no height here: its content is shared by the rows it spans, below; a covered
+        // cell only as the first of a row without cells of its own (measureCoveredRowHeight)
         const contentHeight = row.cells.reduce((height, cell, column) =>
-            (source.tableCells[column].rowSpan ?? 1) > 1 || isCoveredTableCell(source.tableCells[column])
+            (source.tableCells[column].rowSpan ?? 1) > 1
                 ? height
-                : Math.max(height, cellHeight(cell)), 0);
+                : isCoveredTableCell(source.tableCells[column])
+                    ? Math.max(height, getCoveredRowHeight(cell))
+                    : Math.max(height, cellHeight(cell)), 0);
         row.height = contentHeight;
         if (hRule === TableRowHeightRule.EXACT) {
             row.height = val.v + getSeparatedRowHeightInset(tableSkeleton.tableSource, row.index);
@@ -2046,6 +2061,51 @@ function findMergedMasterCell(table: ITable, row: number, col: number): Nullable
     }
 
     return null;
+}
+
+/**
+ * The height of a row of a Word document without cells of its own, whose first cell continues a vertical merge and
+ * whose other cells start or continue one, on that first cell (VR1 of the twenty-ninth check: such rows had no
+ * height, and tables of 120 pt in Word were 36 pt in the verifier's p29-unioni-lati3 and -lati4). Word makes the row as
+ * high as the last paragraph of its first cell, empty, with its spacing and line spacing, plus the largest margins of
+ * the row's cells; the text and the other paragraphs of that cell and the other cells count for nothing, and in a row
+ * with cells of its own the covered cells add nothing (probes vr1-coperte to vr1-coperte5 rendered by Word for Windows:
+ * the mark in Arial 20 of the last paragraph of the first cell makes the row 23.5 pt high, that of the second cell or of
+ * an earlier paragraph 12 pt). The converter keeps that paragraph in the covered cell (WordConversion::
+ * coveredRowParagraph), which draws nothing; the margins of a cell page are the largest of its row, with the borders
+ * (getRowVerticalInset). A row whose first cell starts a merge is as high as its own last paragraph in Word too, which
+ * this does not lay out: no such row in the documents of the bench. 0 for every other cell and in documents not of
+ * Word.
+ */
+function measureCoveredRowHeight(
+    ctx: ILayoutContext,
+    viewModel: DocumentViewModel,
+    cellNode: DataStreamTreeNode,
+    sectionBreakConfig: ISectionBreakConfig,
+    table: ITable,
+    row: number,
+    col: number
+): number {
+    const cells = table.tableRows[row]?.tableCells ?? [];
+    if (
+        col !== 0 ||
+        !isCoveredTableCell(cells[0]) ||
+        !cells.every((cell) => isCoveredTableCell(cell) || (cell.rowSpan ?? 1) > 1) ||
+        !isTraditionalDocumentCompatibility(sectionBreakConfig.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy())
+    ) {
+        return 0;
+    }
+    return getCellPagesLayoutHeight(
+        createSkeletonCellPages(ctx, viewModel, cellNode, sectionBreakConfig, table, row, col),
+        false,
+        viewModel,
+        table.tableRows[row]
+    );
+}
+
+/** The height measureCoveredRowHeight gave a covered cell, 0 for the others. */
+function getCoveredRowHeight(cellPage: IDocumentSkeletonPage | undefined): number {
+    return (cellPage as (IDocumentSkeletonPage & { coveredRowHeight?: number }) | undefined)?.coveredRowHeight ?? 0;
 }
 
 function isCoveredTableCell(cellConfig: ITableCell | undefined): boolean {

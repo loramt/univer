@@ -772,6 +772,49 @@ describe('docs table layout', () => {
         expect(skeleton?.rows[0].cells[0].pageHeight).toBe(102);
     });
 
+    it.each([
+        // before: [12, 0, 7], the rows of the merges without height and what the second needed in its last row
+        { flavor: DocumentFlavor.TRADITIONAL, heights: [12, 20, 20] },
+        // documents that are not Word keep their layout
+        { flavor: DocumentFlavor.MODERN, heights: [12, 12, 12] },
+    ])('makes a row without cells of its own as high as its first covered cell ($flavor)', ({ flavor, heights }) => {
+        // VR1 of the twenty-ninth check (the verifier's p29-unioni-lati3 and -lati4, probes vr1-coperte to
+        // vr1-coperte5 rendered by Word): a row whose cells all start or continue vertical merges is as high as the
+        // paragraph the converter keeps in its first cell, when that cell continues a merge; the other cells count for
+        // nothing (the second covered cell of the last row is higher), and those rows had no height
+        const { ctx, curPage, viewModel, tableNode, sectionBreakConfig, tableSource } = createContextAndTable();
+        useDocumentFlavor(sectionBreakConfig, flavor);
+        tableSource.tableRows[1].trHeight.hRule = TableRowHeightRule.AUTO;
+        tableSource.tableRows[1].cantSplit = BooleanNumber.FALSE;
+        tableSource.tableRows.push({
+            repeatHeaderRow: BooleanNumber.FALSE,
+            trHeight: { hRule: TableRowHeightRule.AUTO, val: { v: 0 } },
+            cantSplit: BooleanNumber.FALSE,
+            tableCells: [],
+        });
+        tableNode.children.push(createRowNode(41, 60, 2));
+        tableSource.tableRows[0].tableCells = [
+            { rowSpan: 3, vAlign: VerticalAlignmentType.TOP },
+            { vAlign: VerticalAlignmentType.TOP },
+        ];
+        tableSource.tableRows[1].tableCells = [
+            { rowSpan: 0, columnSpan: 0, vAlign: VerticalAlignmentType.TOP },
+            { rowSpan: 2, vAlign: VerticalAlignmentType.TOP },
+        ];
+        tableSource.tableRows[2].tableCells = [
+            { rowSpan: 0, columnSpan: 0, vAlign: VerticalAlignmentType.TOP },
+            { rowSpan: 0, columnSpan: 0, vAlign: VerticalAlignmentType.TOP },
+        ];
+        createSkeletonCellPagesMock.mockImplementation(
+            (_ctx: unknown, _viewModel: unknown, _cellNode: unknown, _section: unknown, _table: unknown, row: number, col: number) =>
+                [makeCellPage(60, row === 0 && col === 1 ? 10 : row > 0 && col === 0 ? 18 : row === 2 ? 30 : 5)]
+        );
+
+        const skeleton = createTableSkeleton(ctx, curPage, viewModel, tableNode, sectionBreakConfig);
+
+        expect(skeleton?.rows.map((row) => row.height)).toEqual(heights);
+    });
+
     it('treats at-least row height as a minimum so wrapped cell content remains visible', () => {
         const { ctx, curPage, viewModel, tableNode, sectionBreakConfig, tableSource } = createContextAndTable();
         tableSource.tableRows[0].trHeight = {

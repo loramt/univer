@@ -2109,7 +2109,7 @@ export class Documents extends DocComponent {
         if (mergeRows && mergeRows.length > 1) {
             this._drawMergedCellSides(ctx, mergeRows, index, cellSource, position);
         } else {
-            this._drawBorder(ctx, this._resolveSharedTableCellBorder(cellSource.borderRight, rightCellSource?.borderLeft), BORDER_TYPE.RIGHT, position);
+            this._drawBorder(ctx, this._resolveSharedTableCellBorder(cellSource.borderRight, this._getRowLeftBorder(rightCellSource)), BORDER_TYPE.RIGHT, position);
         }
         const nextRow = tableSke && (cellSource.rowSpan ?? 1) <= 1 ? tableSke.rows[rowIndex + 1] : undefined;
         if (!this._drawTableCellBottomByParts(ctx, cell, bottomBorder, nextRow, position)) {
@@ -2202,7 +2202,7 @@ export class Documents extends DocComponent {
             }
             const right = offset === 0 ? startCell.borderRight : source?.mergedBorderRight ?? startCell.borderRight;
             const neighbour = row.rowSource.tableCells[index + span];
-            this._drawBorder(ctx, this._resolveSharedTableCellBorder(right, neighbour?.borderLeft), BORDER_TYPE.RIGHT, segment);
+            this._drawBorder(ctx, this._resolveSharedTableCellBorder(right, this._getRowLeftBorder(neighbour)), BORDER_TYPE.RIGHT, segment);
             if (index <= 0) {
                 const left = offset === 0 ? startCell.borderLeft : source?.mergedBorderLeft ?? startCell.borderLeft;
                 this._drawBorder(ctx, this._resolveTableCellBorder(left), BORDER_TYPE.LEFT, segment);
@@ -2285,6 +2285,17 @@ export class Documents extends DocComponent {
     }
 
     /**
+     * The left border of a cell in its own row, which the cell on its left shares: for a cell that continues a
+     * vertical merge, that of its row (mergedBorderLeft, UV2). The verifier's p29-unioni-lati3, P3 (UV3 of the
+     * twenty-ninth check): rows of a merge whose continuations have black sides beside a merge whose continuations have
+     * none; Word draws the line between them in every row, the engine only where the right cell had a border of its
+     * own, once those rows had a height (VR1).
+     */
+    private _getRowLeftBorder(cell: Nullable<ITableCell>): ITableCellBorder | undefined {
+        return cell?.mergedBorderLeft ?? cell?.borderLeft ?? undefined;
+    }
+
+    /**
      * A vertically merged cell is painted once, by the cell that starts the merge. A page break can
      * cut that cell in two, and then the start cell only covers the first page: the covered cells on
      * the following pages have to paint the merge's side borders (and its closing edge) themselves.
@@ -2364,7 +2375,7 @@ export class Documents extends DocComponent {
         // each row of the merge with the sides and the bottom of its own cell, where the converter gives them (UV2)
         this._drawBorder(
             ctx,
-            this._resolveSharedTableCellBorder(cellSource.mergedBorderRight ?? startCell.borderRight, nextCellSource?.borderLeft),
+            this._resolveSharedTableCellBorder(cellSource.mergedBorderRight ?? startCell.borderRight, this._getRowLeftBorder(nextCellSource)),
             BORDER_TYPE.RIGHT,
             position
         );
