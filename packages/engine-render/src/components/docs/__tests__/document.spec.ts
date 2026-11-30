@@ -2458,7 +2458,10 @@ describe('documents render', () => {
         { name: 'leaves them to the merge start cell on the same page', split: false, expected: [] },
         // the Word converter writes a cell covered by a vertical merge with columnSpan 0 too (Mosaico, page 110)
         { name: 'paints them for a covered cell of the Word converter', split: true, expected: [4, 4, 4], columnSpan: 0 },
-    ])('draws the merged cell side borders across a page break: $name', ({ split, expected, columnSpan }) => {
+        // the top of the part is the top border of the covered cell's row, which the Word converter keeps on the cell
+        // (mergedBorderTop), not the default grey line (GB1 of the twenty-seventh check: the Mosaico, page 110)
+        { name: 'tops the part with the merged top border of its row', split: true, expected: [0.5, 4, 4], columnSpan: 0, merged: true },
+    ])('draws the merged cell side borders across a page break: $name', ({ split, expected, columnSpan, merged }) => {
         const skeleton = { getSkeletonData: () => ({ pages: [] }) } as any;
         const documents = new Documents('docs-merged-border', skeleton, {
             pageLayoutType: PageLayoutType.VERTICAL,
@@ -2481,14 +2484,16 @@ describe('documents render', () => {
             borderLeft: visible,
             borderRight: visible,
         };
-        const coveredCell = {
-            rowSpan: 0,
-            ...(columnSpan == null ? {} : { columnSpan }),
-            borderTop: noBorder,
-            borderBottom: noBorder,
-            borderLeft: noBorder,
-            borderRight: noBorder,
-        };
+        const coveredCell = merged
+            ? { rowSpan: 0, columnSpan: 0, mergedBorderTop: { color: { rgb: '#000000' }, width: { v: 0.5 } } }
+            : {
+                rowSpan: 0,
+                ...(columnSpan == null ? {} : { columnSpan }),
+                borderTop: noBorder,
+                borderBottom: noBorder,
+                borderLeft: noBorder,
+                borderRight: noBorder,
+            };
         const tableRows = Array.from({ length: 10 }, (_value, index) => ({
             tableCells: [index === 4 ? startCell : index >= 5 && index <= 9 ? coveredCell : { ...noBorder }],
         }));

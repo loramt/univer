@@ -2213,16 +2213,23 @@ export class Documents extends DocComponent {
         const nextCellSource = rowSke.rowSource.tableCells[column + 1];
 
         // Word closes the fragment with the row edge at the page split, including across a merged
-        // cell that continues from the previous page, so the top line does not break off there.
+        // cell that continues from the previous page, so the top line does not break off there. Its border is the
+        // top border of the cell of the merge in that row, which the Word converter keeps on the covered cell
+        // (mergedBorderTop), or else that of the cell that starts the merge: a covered cell has no border of its
+        // own, and the edge took the default grey line (GB1 of the twenty-seventh check: the Mosaico of Golden Group,
+        // page 110, and the probe righe-minime-bordi, page 6, where Word draws the cell's black line).
         if (rowSourceIndex === firstRowInPage) {
-            const top = cellSource.borderTop;
+            const merged = cellSource.mergedBorderTop;
+            const top = merged ?? cellSource.borderTop ?? startCell.borderTop;
             const topBorder = this._getDocumentFlavor() === DocumentFlavor.TRADITIONAL
                 ? top?.tableTopBorder ?? top
                 : top;
             const previousRowCellSource = tableRows[rowSourceIndex - 1]?.tableCells[column];
             this._drawBorder(
                 ctx,
-                this._resolveTableCellBorder(topBorder, previousRowCellSource?.borderBottom),
+                merged != null
+                    ? this._resolveTableCellBorder(topBorder)
+                    : this._resolveTableCellBorder(topBorder, previousRowCellSource?.borderBottom),
                 BORDER_TYPE.TOP,
                 position
             );
