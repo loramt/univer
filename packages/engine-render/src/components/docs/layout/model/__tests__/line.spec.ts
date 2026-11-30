@@ -45,6 +45,26 @@ function createTopBottomDrawing(top: number, height: number, angle = 0) {
 }
 
 describe('line model', () => {
+    // Word leaves empty the room beside a drawing narrower than 18pt (24px), whatever the word, and fills one of 18pt
+    // (probe varchi-minimi of the bench, D3).
+    it.each([
+        { flavor: DocumentFlavor.TRADITIONAL, gap: 23, expected: [[73, 300]] },
+        { flavor: DocumentFlavor.TRADITIONAL, gap: 24, expected: [[0, 24], [74, 300]] },
+        { flavor: DocumentFlavor.MODERN, gap: 13, expected: [[0, 13], [63, 300]] },
+    ])('leaves the room beside a drawing empty under 18pt in Word documents: %j', ({ flavor, gap, expected }) => {
+        const drawing = {
+            aTop: 0,
+            aLeft: gap,
+            width: 50,
+            height: 30,
+            angle: 0,
+            drawingOrigin: { layoutType: PositionedObjectLayoutType.WRAP_SQUARE, wrapText: WrapTextType.BOTH_SIDES },
+        };
+        const page = { skeDrawings: new Map([['picture', drawing]]), skeTables: new Map() } as unknown as IDocumentSkeletonPage;
+        const line = createSkeletonLine(0, LineType.PARAGRAPH, { lineHeight: 16, contentHeight: 16, lineTop: 0, paddingLeft: 0, paddingRight: 0 }, 300, 0, true, { documentCompatibilityPolicy: getDocumentCompatibilityPolicy(flavor) } as never, page, null, null);
+        expect(line.divides.map((divide) => [divide.left, divide.left + divide.width])).toEqual(expected);
+    });
+
     it('includes legacy paragraph spacing only in top-bottom drawing collisions', () => {
         const drawing = createTopBottomDrawing(60, 80);
         const page = { skeDrawings: new Map([['picture', drawing]]), skeTables: new Map() } as unknown as IDocumentSkeletonPage;

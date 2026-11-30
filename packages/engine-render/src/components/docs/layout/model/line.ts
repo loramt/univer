@@ -35,10 +35,15 @@ import { isTraditionalDocumentCompatibility } from '../../document-compatibility
 // Word reserves at least 18pt for text beside a floating table. Narrower gaps
 // move the line below the table, including empty paragraphs.
 export const TRADITIONAL_TABLE_WRAP_MIN_WIDTH = 24;
+// Word leaves empty the room beside a drawing narrower than 18pt (24px) and fills one of 18pt, whatever the word
+// (probe varchi-minimi of the bench: "ii" of 4.4pt and "G1" of 13.3pt beside pictures 10 to 22pt from the margin).
+const TRADITIONAL_DRAWING_WRAP_MIN_WIDTH = 24;
 
 interface IDrawingsSplit {
     left: number;
     width: number;
+    /** A drawing, whose room beside it a Word document leaves empty when narrower than 18pt. */
+    drawing?: boolean;
 }
 
 enum WrapTextRuler {
@@ -451,7 +456,7 @@ function _calculateDividesByDrawings(
             const split = _calculateSplit(transformedDrawing, lineHeight, lineTop, columnLeft, columnWidth);
 
             if (split) {
-                drawingsMix.push(split);
+                drawingsMix.push({ ...split, drawing: true });
             }
         });
     }
@@ -462,7 +467,7 @@ function _calculateDividesByDrawings(
             const split = _calculateSplit(transformedDrawing, lineHeight, lineTop, columnLeft, columnWidth);
 
             if (split) {
-                drawingsMix.push(split);
+                drawingsMix.push({ ...split, drawing: true });
             }
         });
     }
@@ -471,7 +476,7 @@ function _calculateDividesByDrawings(
         const split = _calculateSplit(drawing, lineHeight, lineTop, columnLeft, columnWidth);
 
         if (split) {
-            drawingsMix.push(split);
+            drawingsMix.push({ ...split, drawing: true });
         }
     });
 
@@ -490,14 +495,15 @@ function _calculateDividesByDrawings(
     // indent placeholder is not an obstacle and would otherwise be discarded.
     const left = traditionalLayout ? Math.min(0, paddingLeft) : 0;
     const right = traditionalLayout ? Math.min(0, paddingRight) : 0;
+    const minimumBesideDrawing = traditionalLayout ? TRADITIONAL_DRAWING_WRAP_MIN_WIDTH : 0;
     if (left < 0 || right < 0) {
-        const divides = _calculateDivideByDrawings(columnWidth - left - right, drawingsMix.map((split) => ({ ...split, left: split.left - left })));
+        const divides = _calculateDivideByDrawings(columnWidth - left - right, drawingsMix.map((split) => ({ ...split, left: split.left - left })), minimumBesideDrawing);
         for (const divide of divides) {
             divide.left += left;
         }
         return divides;
     }
-    return _calculateDivideByDrawings(columnWidth, drawingsMix);
+    return _calculateDivideByDrawings(columnWidth, drawingsMix, minimumBesideDrawing);
 }
 
 export function updateDivideInfo(divide: IDocumentSkeletonDivide, states: Partial<IDocumentSkeletonDivide>) {
@@ -738,7 +744,11 @@ function ___getWrapTextRuler(wrapText: WrapTextType, resultLeft: number, resultW
     return ruler;
 }
 
-function _calculateDivideByDrawings(columnWidth: number, drawingSplit: IDrawingsSplit[]): IDocumentSkeletonDivide[] {
+/**
+ * The divides of a line between its obstacles. With `minimumBesideDrawing`, a divide narrower than it beside a drawing
+ * is left empty, as Word leaves it (TRADITIONAL_DRAWING_WRAP_MIN_WIDTH), as long as another divide stays for the text.
+ */
+function _calculateDivideByDrawings(columnWidth: number, drawingSplit: IDrawingsSplit[], minimumBesideDrawing = 0): IDocumentSkeletonDivide[] {
     if (!Number.isFinite(columnWidth) || columnWidth <= 0) {
         return [__getDivideSKe(0, Math.max(1, columnWidth || 1))];
     }
@@ -759,20 +769,35 @@ function _calculateDivideByDrawings(columnWidth: number, drawingSplit: IDrawings
     });
 
     const divideSkeleton: IDocumentSkeletonDivide[] = [];
+    // whether a drawing borders each divide, on its left or on its right
+    const besideDrawing: boolean[] = [];
     let start = 0;
+    let previousDrawing = false;
 
-    for (const { left, width } of drawingSplit) {
+    for (const { left, width, drawing = false } of drawingSplit) {
         if (left > start) {
             divideSkeleton.push(__getDivideSKe(start, left - start));
+            besideDrawing.push(previousDrawing || drawing);
+        }
+        if (left + width >= start) {
+            previousDrawing = drawing;
         }
         start = Math.max(left + width, start);
     }
     if (start < columnWidth) {
         divideSkeleton.push(__getDivideSKe(start, columnWidth - start));
+        besideDrawing.push(previousDrawing);
     }
 
     if (divideSkeleton.length === 0 && columnWidth > 0) {
         return [__getDivideSKe(0, columnWidth)];
+    }
+
+    if (minimumBesideDrawing > 0) {
+        const kept = divideSkeleton.filter((divide, index) => !besideDrawing[index] || divide.width >= minimumBesideDrawing - 1e-6);
+        if (kept.length > 0) {
+            return kept;
+        }
     }
 
     return divideSkeleton;
