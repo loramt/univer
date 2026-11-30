@@ -988,6 +988,17 @@ export class DocumentFootnoteLayout {
                 continue;
             }
             if (delayed) {
+                // Word starts a note on the page of its reference: a line whose note would start on a later page, after
+                // a note that continues there, goes to the next page, unless it opens the page (the verifier's probe
+                // v8m-due-lunghe: a line with two notes longer than a page; Word moves it to the next page, where it
+                // opens the page and the second note starts a page later).
+                if (
+                    !keepReferences &&
+                    isTraditionalDocumentCompatibility(config.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy()) &&
+                    page.sections.some((section) => section.columns.some((column) => column.lines.length > 0))
+                ) {
+                    return undefined;
+                }
                 target.push({ noteId: id, referenceIndex: reference.referenceIndex, continued: false, left: page.marginLeft, top: 0, page: first });
                 this._appendFollowing(plan.following, notePages.slice(1), reference, true);
                 continue;

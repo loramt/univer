@@ -272,6 +272,55 @@ describe('footnote body layout', () => {
         }
     });
 
+    it.each([[30, 1], [1, 0]])('moves a line to the next page when a note of its own would start a page later (%s lines)', (firstLines, page) => {
+        // The verifier's probe v8m-due-lunghe: Word starts each note on the page of its reference, so a line with two
+        // notes, the first longer than the rest of the page, goes to the next page, where it opens the page and the
+        // second note starts a page later. With a first note that ends on the page (v8m-due-corta-lunga) both start
+        // there, and the line stays.
+        const lines = Array.from({ length: 8 }, (_, index) => `Line ${index + 1}\r`).join('');
+        const content = `${lines}Reference\uFFFC\uFFFC\rAfter`;
+        const reference = lines.length + 9;
+        const noteBody = (count: number) => {
+            const dataStream = `${Array.from({ length: count }, (_, i) => `Explanation ${i + 1} with enough text to wrap onto another line.\r`).join('')}\n`;
+            return {
+                dataStream,
+                paragraphs: [...dataStream.matchAll(/\r/g)].map((match, index) => ({ paragraphId: `n-${count}-${index}`, startIndex: match.index! })),
+                sectionBreaks: [{ sectionId: `note-${count}`, startIndex: dataStream.length - 1 }],
+            };
+        };
+        const bed = createParagraphLayoutTestBed(content, {
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, pageSize: { width: 400, height: 400 } },
+            body: {
+                dataStream: `${content}\r\n`,
+                paragraphs: [...`${content}\r`.matchAll(/\r/g)].map((match, index) => ({ startIndex: match.index!, paragraphId: `p-${index}` })),
+                sectionBreaks: [{ sectionId: 'main', startIndex: content.length + 1 }],
+                customRanges: [
+                    { rangeId: 'one', rangeType: CustomRangeType.FOOTNOTE, startIndex: reference, endIndex: reference, wholeEntity: true, properties: { noteId: 'one' } },
+                    { rangeId: 'two', rangeType: CustomRangeType.FOOTNOTE, startIndex: reference + 1, endIndex: reference + 1, wholeEntity: true, properties: { noteId: 'two' } },
+                ],
+            },
+            notes: {
+                one: { type: 'footnote' as const, noteId: 'one', body: noteBody(firstLines) },
+                two: { type: 'footnote' as const, noteId: 'two', body: noteBody(30) },
+            },
+        });
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        try {
+            skeleton.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            const at = (raw: string) => pages.findIndex((candidate) => getPageGlyphs(candidate).some((glyph) => glyph.raw === raw));
+            expect(at('R')).toBe(page);
+            // the first note starts on the page of the line, with the line
+            expect(pages[page].notes?.some((fragment) => fragment.noteId === 'one' && !fragment.continued)).toBe(true);
+            // no text of the notes is lost
+            const noteText = pages.flatMap((candidate) => candidate.notes ?? []).flatMap((fragment) => getPageGlyphs(fragment.page)).filter((glyph) => glyph.count > 0).map((glyph) => glyph.raw).join('');
+            expect(noteText).toBe(noteBody(firstLines).dataStream + noteBody(30).dataStream);
+        } finally {
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+
     it('splits a row that fits but not with its note, and never leaves its reference line alone at the foot of a page', () => {
         // Word's probes righe-orfane and righe-minime-note: a row of five lines below some paragraphs, with a one-line
         // note referenced in its first line. Where its first lines and the note fit, Word splits the row there, as
