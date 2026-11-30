@@ -142,7 +142,26 @@ describe('text boxes on the page', () => {
     });
 
     /** Draws a page with a text box anchored at the given place: the glyphs where they land, the rectangles. */
-    function drawBox(verticalAlign: 'top' | 'middle' | 'bottom') {
+    function drawBox(
+        verticalAlign: 'top' | 'middle' | 'bottom',
+        { lines = ['Casella'], height = 80, width = 200, autoFit = false, wrap = true }: {
+            lines?: string[];
+            height?: number;
+            width?: number;
+            autoFit?: boolean;
+            wrap?: boolean;
+        } = {}
+    ) {
+        const dataStream = `${lines.join('\r')}\r\n`;
+        let index = -1;
+        const paragraphs = lines.map((line, number) => {
+            index += line.length + 1;
+            return {
+                startIndex: index,
+                paragraphId: `box-paragraph-${number}`,
+                paragraphStyle: { spacingRule: SpacingRule.EXACT, lineSpacing: 14, snapToGrid: BooleanNumber.FALSE },
+            };
+        });
         const box = {
             drawingId: 'box',
             unitId: 'test-doc',
@@ -150,9 +169,9 @@ describe('text boxes on the page', () => {
             drawingType: 0,
             imageSourceType: 'BASE64',
             source: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=',
-            transform: { width: 200, height: 80, left: 0, top: 0, angle: 0 },
+            transform: { width, height, left: 0, top: 0, angle: 0 },
             docTransform: {
-                size: { width: 200, height: 80 },
+                size: { width, height },
                 positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 100 },
                 positionV: { relativeFrom: ObjectRelativeFromV.PAGE, posOffset: 300 },
                 angle: 0,
@@ -165,13 +184,15 @@ describe('text boxes on the page', () => {
             distR: 0,
             textBox: {
                 body: {
-                    dataStream: 'Casella\r\n',
-                    textRuns: [{ st: 0, ed: 9, ts: { fs: 12 } }],
-                    paragraphs: [{ startIndex: 7, paragraphId: 'box-paragraph' }],
-                    sectionBreaks: [{ startIndex: 8, sectionId: 'box-section' }],
+                    dataStream,
+                    textRuns: [{ st: 0, ed: dataStream.length, ts: { fs: 12 } }],
+                    paragraphs,
+                    sectionBreaks: [{ startIndex: dataStream.length - 1, sectionId: 'box-section' }],
                 },
                 insets: { left: 10, top: 6, right: 10, bottom: 6 },
                 verticalAlign,
+                autoFit,
+                wrap,
                 shape: { geometry: 'rect', line: { color: '#196B24', width: 2 } },
             },
         };
@@ -187,7 +208,7 @@ describe('text boxes on the page', () => {
             drawingsOrder: ['box'],
         });
         const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
-        const documents = bed.injector.createInstance(Documents, `text-box-${verticalAlign}`, skeleton, { pageMarginLeft: 0, pageMarginTop: 0 });
+        const documents = bed.injector.createInstance(Documents, `text-box-${verticalAlign}-${lines.length}-${height}`, skeleton, { pageMarginLeft: 0, pageMarginTop: 0 });
         try {
             skeleton.calculate();
             const ctx = canvas.getContext();
@@ -228,6 +249,22 @@ describe('text boxes on the page', () => {
         expect(middle).toBeGreaterThan(0);
         expect(bottom).toBeCloseTo(2 * middle, 5);
         expect(at(top).y + bottom).toBeLessThanOrEqual(374);
+    });
+
+    it('starts a content taller than its box at the top inset, and draws no line that starts below the room', () => {
+        // D3 and D4 of the verifier's probe v3-caselle-stili: with the text at the bottom or in the middle of a box too
+        // low for it, Word starts it at the top inset and hides what does not fit below; the first lines went above
+        // the box and were lost.
+        const lines = ['R1 riga', 'R2 riga', 'R3 riga', 'R4 riga', 'R5 riga', 'R6 riga', 'R7 riga', 'R8 riga'];
+        const first = (drawn: ReturnType<typeof drawBox>) => drawn.glyphs.find((glyph) => glyph.text.startsWith('R'))!;
+        const top = drawBox('top', { lines, height: 60 });
+        for (const align of ['middle', 'bottom'] as const) {
+            expect(first(drawBox(align, { lines, height: 60 })).y).toBeCloseTo(first(top).y, 5);
+        }
+        const text = top.glyphs.map((glyph) => glyph.text).join('');
+        // the room is 48 px: the lines that start in it are drawn, cut at its bottom, the others not at all
+        expect(text).toContain('R1');
+        expect(text).not.toContain('R8');
     });
 
     it('flows the text of the first box of a chain into the next box, as Word', () => {
