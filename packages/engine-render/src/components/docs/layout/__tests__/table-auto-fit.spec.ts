@@ -321,6 +321,18 @@ describe('autofit tables of Word', () => {
         expect(columnsOf(['aa', 'bb'], { width: { type: 'auto', value: 0 }, columns: [length(100), length(150)] }, [300, 300]))
             .toEqual([100, 150]);
     });
+
+    it('divides a share of the room Word gives a table, its outer borders inside it from Word 2013 on', () => {
+        // the converter's tableArea: a table at 100% of 600 px with outer borders of 4 and 2 px takes 597 px
+        // (percento-bordi-15 of the bench, TP1 of the thirty-first check), at 50% half of that
+        const pct = (value: number) => ({ width: { type: 'pct' as const, value }, columns: [auto, auto, auto], shareDelta: -3, fitDelta: -3 });
+        expect(columnsOf(['aa', 'bbbb', 'cccccc'], pct(1))).toEqual([99.5, 199, 298.5]);
+        expect(columnsOf(['aa', 'bbbb', 'cccccc'], pct(0.5))).toEqual([49.75, 99.5, 149.25]);
+        // a table without a width of its own fits that room at most
+        const length = (value: number) => ({ type: 'dxa' as const, value });
+        expect(columnsOf(['aa', 'bb'], { width: { type: 'auto', value: 0 }, columns: [length(300), length(300)], fitDelta: -3 }, [300, 300]))
+            .toEqual([298.5, 298.5]);
+    });
 });
 
 describe('table auto fit', () => {

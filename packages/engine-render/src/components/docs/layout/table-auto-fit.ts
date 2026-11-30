@@ -40,6 +40,14 @@ import { clearFontCreateConfigCache, getNumberUnitValue, resolveParagraphCharact
 export interface IWordAutoFit {
     width: { type: 'pct' | 'dxa' | 'auto'; value: number };
     columns: Array<{ type: 'pct' | 'dxa' | 'auto'; value: number }>;
+    /**
+     * How much wider than the width available (px, negative: narrower) the room is that a share of it takes
+     * (shareDelta) and the widest a table without a width of its own fits (fitDelta): Word 2013 and later lay the
+     * outer borders of a table inside that room, the older modes reach out by the cell padding at a share (the
+     * converter of Word documents, tableArea).
+     */
+    shareDelta?: number;
+    fitDelta?: number;
 }
 
 /**
@@ -218,7 +226,8 @@ export function resolveTableAutoFitColumns(
  * The columns of an autofit table of Word (`wordAutoFit`, from the converter of Word documents), divided as Word 365
  * divides them (sonde autofit, autofit2 and vi-larghe-pct of the Mosaico bench):
  * - the table is as wide as it asks (a share of the width available, a length), or, without a width of its own, as
- *   wide as its columns want, at most the width available;
+ *   wide as its columns want, at most the width available; the width available of a share and of that most is the
+ *   room Word gives a table (shareDelta, fitDelta: the outer borders inside it from Word 2013 on);
  * - a column in percent takes its share of the table, while the shares add up to 100% (the column after gets none),
  *   a column with a length that length, and the others the width of their text on one line; never less than the
  *   narrowest their text allows (the widest word, with the padding);
@@ -267,12 +276,13 @@ export function resolveWordAutoFitColumns(
         return column.type === 'dxa' && column.value > 0 ? Math.max(minimum[index], column.value) : maximum[index];
     });
     let target = tableWidth.type === 'pct' && tableWidth.value > 0
-        ? tableWidth.value * availableWidth
+        ? tableWidth.value * Math.max(0, availableWidth + (autoFit.shareDelta ?? 0))
         : tableWidth.type === 'dxa' && tableWidth.value > 0 ? tableWidth.value : 0;
     if (target === 0) {
         // without a width of its own: as wide as its columns want, at most the width available
-        const wanted = desiredFor(availableWidth).reduce((sum, width) => sum + width, 0);
-        target = Math.min(availableWidth, wanted);
+        const fitWidth = Math.max(0, availableWidth + (autoFit.fitDelta ?? 0));
+        const wanted = desiredFor(fitWidth).reduce((sum, width) => sum + width, 0);
+        target = Math.min(fitWidth, wanted);
     }
     const minTotal = minimum.reduce((sum, width) => sum + width, 0);
     target = Math.max(target, minTotal);
