@@ -17,6 +17,7 @@
 import type { ITable } from '@univerjs/core';
 import {
     BooleanNumber,
+    DataStreamTreeNodeType,
     DocumentFlavor,
     NumberUnitType,
     ObjectRelativeFromV,
@@ -808,6 +809,59 @@ describe('docs table layout', () => {
         createSkeletonCellPagesMock.mockImplementation(
             (_ctx: unknown, _viewModel: unknown, _cellNode: unknown, _section: unknown, _table: unknown, row: number, col: number) =>
                 [makeCellPage(60, row === 0 && col === 1 ? 10 : row > 0 && col === 0 ? 18 : row === 2 ? 30 : 5)]
+        );
+
+        const skeleton = createTableSkeleton(ctx, curPage, viewModel, tableNode, sectionBreakConfig);
+
+        expect(skeleton?.rows.map((row) => row.height)).toEqual(heights);
+    });
+
+    it.each([
+        // before: [0, 20, 22], the first row without height and what the merges' text needed in their last row
+        { flavor: DocumentFlavor.TRADITIONAL, heights: [12, 20, 20] },
+        // documents that are not Word keep their layout
+        { flavor: DocumentFlavor.MODERN, heights: [0, 12, 30] },
+    ])('makes a row whose first cell opens a merge, without cells of its own, as high as that cell\'s mark ($flavor)', ({ flavor, heights }) => {
+        // VR2 (probes vr1-coperte3 and vr1-coperte4 rendered by Word): a row whose cells all open or continue vertical
+        // merges, the first opening one, is as high as the mark of the last paragraph of that cell laid out alone, in a
+        // cell of that row only; the merges' text, higher than their rows, is shared by them as before
+        const { ctx, curPage, viewModel, tableNode, sectionBreakConfig, tableSource } = createContextAndTable();
+        useDocumentFlavor(sectionBreakConfig, flavor);
+        viewModel.getParagraph = vi.fn(() => ({}));
+        tableSource.tableRows[1].trHeight.hRule = TableRowHeightRule.AUTO;
+        tableSource.tableRows[1].cantSplit = BooleanNumber.FALSE;
+        tableSource.tableRows[0].trHeight.hRule = TableRowHeightRule.AUTO;
+        tableSource.tableRows.push({
+            repeatHeaderRow: BooleanNumber.FALSE,
+            trHeight: { hRule: TableRowHeightRule.AUTO, val: { v: 0 } },
+            cantSplit: BooleanNumber.FALSE,
+            tableCells: [],
+        });
+        tableSource.tableRows[0].repeatHeaderRow = BooleanNumber.FALSE;
+        tableNode.children.push(createRowNode(41, 60, 2));
+        // the first cell of the first row has a paragraph, whose mark is measured alone
+        tableNode.children[0].children[0].children = [{
+            nodeType: DataStreamTreeNodeType.SECTION_BREAK,
+            startIndex: 2,
+            endIndex: 6,
+            children: [{ nodeType: DataStreamTreeNodeType.PARAGRAPH, startIndex: 2, endIndex: 5, children: [] }],
+        }];
+        tableSource.tableRows[0].tableCells = [
+            { rowSpan: 3, vAlign: VerticalAlignmentType.TOP },
+            { rowSpan: 3, vAlign: VerticalAlignmentType.TOP },
+        ];
+        tableSource.tableRows[1].tableCells = [
+            { rowSpan: 0, columnSpan: 0, vAlign: VerticalAlignmentType.TOP },
+            { rowSpan: 0, columnSpan: 0, vAlign: VerticalAlignmentType.TOP },
+        ];
+        tableSource.tableRows[2].tableCells = [
+            { rowSpan: 0, columnSpan: 0, vAlign: VerticalAlignmentType.TOP },
+            { rowSpan: 0, columnSpan: 0, vAlign: VerticalAlignmentType.TOP },
+        ];
+        createSkeletonCellPagesMock.mockImplementation(
+            (_ctx: unknown, _viewModel: unknown, _cellNode: unknown, _section: unknown, table: ITable, row: number, col: number) =>
+                // the mark alone, in a cell of its row only; the merges' text; the covered cells' paragraphs (VR1)
+                [makeCellPage(60, table.tableRows[row].tableCells[col].rowSpan === 1 ? 10 : row === 0 ? 40 : 18)]
         );
 
         const skeleton = createTableSkeleton(ctx, curPage, viewModel, tableNode, sectionBreakConfig);

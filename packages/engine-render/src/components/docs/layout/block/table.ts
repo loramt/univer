@@ -36,7 +36,6 @@ import type {
     IParagraphList,
 } from '../../../../basics/i-document-skeleton-cached';
 import type { ISectionBreakConfig } from '../../../../basics/interfaces';
-import type { DataStreamTreeNode } from '../../view-model/data-stream-tree-node';
 import type { DocumentViewModel } from '../../view-model/document-view-model';
 import type { DocumentFootnoteLayout } from '../footnote-layout';
 import type { ICellSkeletonBuildState } from '../model/page';
@@ -47,6 +46,7 @@ import {
     isTraditionalDocumentCompatibility,
     shouldAllowImportedTableMarginOverflow,
 } from '../../document-compatibility';
+import { DataStreamTreeNode } from '../../view-model/data-stream-tree-node';
 import { warnLayout } from '../layout-warnings';
 import {
     createNullCellPage,
@@ -260,6 +260,10 @@ function _stepUnslicedTableRow(state: ITableSkeletonBuildState): boolean {
                 )
                 : state.currentCellBuild.pages;
             state.currentCellBuild = null;
+            const markRowHeight = measureMarkRowHeight(ctx, viewModel, cellNode, sectionBreakConfig, table, row, col);
+            if (markRowHeight > 0) {
+                (cellPageSkeletons[0] as IDocumentSkeletonPage & { coveredRowHeight?: number }).coveredRowHeight = markRowHeight;
+            }
             _appendUnslicedCell(state, cellPageSkeletons);
         }
         state.currentColumnIndex++;
@@ -1984,14 +1988,13 @@ function resolveMergedRowHeights(tableSkeleton: IDocumentSkeletonTable): boolean
     for (const row of rows) {
         const source = sources[row.index];
         const { hRule, val } = source.trHeight;
-        // the cell that opens a merge has no height here: its content is shared by the rows it spans, below; a covered
-        // cell only as the first of a row without cells of its own (measureCoveredRowHeight)
+        // the cell that opens a merge has no height here: its content is shared by the rows it spans, below, but as the
+        // first of a row without cells of its own the height of its last paragraph's mark (measureMarkRowHeight); a
+        // covered cell only as the first of a row without cells of its own (measureCoveredRowHeight)
         const contentHeight = row.cells.reduce((height, cell, column) =>
-            (source.tableCells[column].rowSpan ?? 1) > 1
-                ? height
-                : isCoveredTableCell(source.tableCells[column])
-                    ? Math.max(height, getCoveredRowHeight(cell))
-                    : Math.max(height, cellHeight(cell)), 0);
+            (source.tableCells[column].rowSpan ?? 1) > 1 || isCoveredTableCell(source.tableCells[column])
+                ? Math.max(height, getCoveredRowHeight(cell))
+                : Math.max(height, cellHeight(cell)), 0);
         row.height = contentHeight;
         if (hRule === TableRowHeightRule.EXACT) {
             row.height = val.v + getSeparatedRowHeightInset(tableSkeleton.tableSource, row.index);
@@ -2135,6 +2138,79 @@ function measureCoveredRowHeight(
     }
     return getCellPagesLayoutHeight(
         createSkeletonCellPages(ctx, viewModel, cellNode, sectionBreakConfig, table, row, col),
+        false,
+        viewModel,
+        table.tableRows[row]
+    );
+}
+
+/**
+ * VR2: a row of a Word table without cells of its own whose first cell opens a vertical merge is as high in Word as the
+ * mark of the last paragraph of that cell laid out alone, empty, with the cell's margins and borders (Word for Windows,
+ * probes vr1-coperte3 and vr1-coperte4 of the bench, W1-W4 and X1-X3: text in Arial 20 with its mark in 10 makes the row
+ * 12 pt high, text in 10 with its mark in 20 23.5 pt, and a paragraph of three lines counts one); the merge's text is
+ * shared by its rows as before. The mark is laid out alone in a cell of its own, of that row only (the padding below it
+ * that of the row, not of the merge's last row), in a context with caches of its own, so that the layout of the merge's
+ * text does not see it; not for a paragraph of a list, whose number Word's measure leaves out and this would count. 0
+ * for every other cell.
+ */
+function measureMarkRowHeight(
+    ctx: ILayoutContext,
+    viewModel: DocumentViewModel,
+    cellNode: DataStreamTreeNode,
+    sectionBreakConfig: ISectionBreakConfig,
+    table: ITable,
+    row: number,
+    col: number
+): number {
+    const cells = table.tableRows[row]?.tableCells ?? [];
+    const sectionNode = cellNode.children[0];
+    const last = sectionNode?.children.findLast((node) => node.nodeType === DataStreamTreeNodeType.PARAGRAPH);
+    if (
+        col !== 0 ||
+        !((cells[0]?.rowSpan ?? 1) > 1) ||
+        !cells.every((cell) => isCoveredTableCell(cell) || (cell.rowSpan ?? 1) > 1) ||
+        last == null ||
+        viewModel.getParagraph(last.endIndex)?.bullet != null ||
+        !isTraditionalDocumentCompatibility(sectionBreakConfig.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy())
+    ) {
+        return 0;
+    }
+    const mark = DataStreamTreeNode.create(DataStreamTreeNodeType.PARAGRAPH, DataStreamTreeTokenType.PARAGRAPH);
+    mark.startIndex = last.endIndex;
+    mark.endIndex = last.endIndex;
+    const section = DataStreamTreeNode.create(DataStreamTreeNodeType.SECTION_BREAK, `${DataStreamTreeTokenType.PARAGRAPH}${DataStreamTreeTokenType.SECTION_BREAK}`);
+    section.startIndex = last.endIndex;
+    section.endIndex = sectionNode.endIndex;
+    section.children = [mark];
+    mark.parent = section;
+    const cell = DataStreamTreeNode.create(DataStreamTreeNodeType.TABLE_CELL);
+    cell.startIndex = cellNode.startIndex;
+    cell.endIndex = cellNode.endIndex;
+    cell.children = [section];
+    section.parent = cell;
+    const isolated: ILayoutContext = {
+        ...ctx,
+        isDirty: false,
+        layoutStartPointer: {},
+        floatObjectsCache: new Map(),
+        paragraphConfigCache: new Map(),
+        paragraphsOpenNewPage: new Set(),
+        footnoteLayout: undefined,
+        skeletonResourceReference: {
+            ...ctx.skeletonResourceReference,
+            skeListLevel: new Map(),
+            drawingAnchor: new Map(),
+        },
+    };
+    const ownRow = {
+        ...table,
+        tableRows: table.tableRows.map((source, index) => index === row
+            ? { ...source, tableCells: source.tableCells.map((own, column) => column === col ? { ...own, rowSpan: 1 } : own) }
+            : source),
+    };
+    return getCellPagesLayoutHeight(
+        createSkeletonCellPages(isolated, viewModel, cell, sectionBreakConfig, ownRow, row, col),
         false,
         viewModel,
         table.tableRows[row]
