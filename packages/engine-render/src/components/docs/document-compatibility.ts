@@ -15,7 +15,7 @@
  */
 
 import type { IDocumentStyle, ITable, ITextStyle, Nullable } from '@univerjs/core';
-import { BaselineOffset, DEFAULT_STYLES, DocumentFlavor } from '@univerjs/core';
+import { BaselineOffset, BooleanNumber, DEFAULT_STYLES, DocumentFlavor } from '@univerjs/core';
 import type {
     IDocumentSkeletonBoundingBox,
     IDocumentSkeletonFontStyle,
@@ -335,6 +335,35 @@ const WORD_SCRIPT_LOW_SUPERSCRIPT_OFFSETS = new Map([
     ['mv boli', 0],
 ]);
 
+/**
+ * The OS/2 ySuperscriptYOffset and ySubscriptYOffset, in units of 2048, of the bold, italic and bold italic faces that
+ * GDI gives Word where they are not those of the regular face of WORD_SCRIPT_OS2_OFFSETS (and of
+ * WORD_SCRIPT_LOW_SUPERSCRIPT_OFFSETS), as the VM of the bench read them (step 09, 30/11): Word takes the script
+ * metrics of the face it draws. A variant the family lacks takes the face Word draws it with (Garamond bold italic,
+ * the bold slanted). The probe apici-grandi-corpi of the bench: Garamond bold and italic keep scripts of 1331/2048 or
+ * of three fifths by the quarter of their own faces, 465 and 460, at 49 sizes of 49 (the regular 469 got 8 wrong).
+ */
+const WORD_SCRIPT_FACE_OS2_OFFSETS = new Map<string, readonly (readonly [number, number] | null)[]>([
+    // [bold, italic, bold italic]
+    ['book antiqua', [[496, 173], [496, 200], [523, 200]]],
+    ['bookman old style', [[475, 153], [488, 152], [488, 153]]],
+    ['century gothic', [[530, 133], [530, 134], [530, 130]]],
+    ['consolas', [[976, 286], null, [976, 286]]],
+    ['ebrima', [[977, 287], null, [977, 287]]],
+    ['garamond', [[465, 179], [460, 176], [465, 179]]],
+    ['microsoft yahei', [[582, 182], null, [582, 182]]],
+    ['microsoft yahei ui', [[582, 182], null, [582, 182]]],
+    ['segoe print', [[609, 223], null, [609, 223]]],
+    ['segoe script', [[535, 173], null, [535, 173]]],
+    ['segoe ui black', [null, [539, 168], [539, 168]]],
+]);
+
+/** The OS/2 script offsets of the face of a run, of WORD_SCRIPT_FACE_OS2_OFFSETS, or undefined for the regular face. */
+function getWordFaceScriptOffsets(family: string, textStyle: Nullable<ITextStyle>): readonly [number, number] | undefined {
+    const variant = (textStyle?.bl === BooleanNumber.TRUE ? 1 : 0) + (textStyle?.it === BooleanNumber.TRUE ? 2 : 0);
+    return variant === 0 ? undefined : WORD_SCRIPT_FACE_OS2_OFFSETS.get(family)?.[variant - 1] ?? undefined;
+}
+
 /** The size of Word's scripts in faces without valid script metrics, of the font size. */
 const WORD_LEGACY_SCRIPT_RATIO = 0.6;
 
@@ -430,8 +459,11 @@ const WORD_SCRIPT_OS2_OFFSETS = new Map<string, readonly [number, number | null]
 ]);
 
 /** The script size of a face of WORD_SCRIPT_1331_FAMILIES at a font size, of the font size. */
-function getWord1331ScriptRatio(family: string, fontSize: number): number {
-    const offset = WORD_SCRIPT_LOW_SUPERSCRIPT_OFFSETS.get(family);
+function getWord1331ScriptRatio(family: string, fontSize: number, textStyle?: Nullable<ITextStyle>): number {
+    const low = WORD_SCRIPT_LOW_SUPERSCRIPT_OFFSETS.get(family);
+    const face = low == null ? undefined : getWordFaceScriptOffsets(family, textStyle);
+    // the threshold of the face Word draws, which may be above the quarter (Book Antiqua bold italic, 523)
+    const offset = face ? face[0] : low;
     if (offset != null) {
         const halfPoints = Math.round(fontSize * 2);
         if (Math.round(halfPoints * offset / 2048) < Math.floor(halfPoints / 4)) {
@@ -450,13 +482,18 @@ function getRunFamily(textStyle: ITextStyle): string {
  * The size Word gives the scripts of a family, of the font size, and whether it takes them from the face's OS/2 table
  * (its script offsets then count too, getWordScriptOffsets), or undefined for a face without Word script metrics.
  */
-function getWordScriptSize(family: string, fontSize: number, policy?: IDocumentCompatibilityPolicy): { ratio: number; os2: boolean } | undefined {
+function getWordScriptSize(
+    family: string,
+    fontSize: number,
+    policy?: IDocumentCompatibilityPolicy,
+    textStyle?: Nullable<ITextStyle>
+): { ratio: number; os2: boolean } | undefined {
     if (/^(?:SimSun|宋体|DengXian|等线|PMingLiU)$/i.test(family)) {
         return { ratio: 0.5, os2: false };
     }
     if (WORD_SCRIPT_1331_FAMILIES.has(family.toLowerCase()) ||
         (policy?.mode === 'traditional' && WORD_OFFICE_SCRIPT_1331_FAMILIES.has(family.toLowerCase()))) {
-        const ratio = getWord1331ScriptRatio(family.toLowerCase(), fontSize);
+        const ratio = getWord1331ScriptRatio(family.toLowerCase(), fontSize, textStyle);
         return { ratio, os2: ratio !== WORD_LEGACY_SCRIPT_RATIO };
     }
     if (/^Aptos(?: Display| Narrow)?$/i.test(family)) {
@@ -539,8 +576,8 @@ export function getWordScriptOffsets(
     const descent = aligned?.descent ?? lineMetrics.descent * scale;
     let raise = Math.round(ascent * halfPoints) - Math.round(ascent * scriptHalfPoints);
     let drop = Math.round(descent * halfPoints) - Math.round(descent * scriptHalfPoints);
-    const offsets = getWordScriptSize(family, fontStyle.originFontSize, policy)?.os2
-        ? WORD_SCRIPT_OS2_OFFSETS.get(family.toLowerCase())
+    const offsets = getWordScriptSize(family, fontStyle.originFontSize, policy, textStyle)?.os2
+        ? getWordFaceScriptOffsets(family.toLowerCase(), textStyle) ?? WORD_SCRIPT_OS2_OFFSETS.get(family.toLowerCase())
         : undefined;
     if (offsets) {
         raise = Math.min(raise, Math.round(halfPoints * offsets[0] / 2048));
@@ -564,7 +601,7 @@ export function getDocumentFontStyle(
     let wordScriptSizeRatio: number | undefined;
     if ((policy?.mode === 'traditional' || policy?.mode === 'modern') &&
         (textStyle?.va === BaselineOffset.SUPERSCRIPT || textStyle?.va === BaselineOffset.SUBSCRIPT)) {
-        wordScriptSizeRatio = getWordScriptSize(getRunFamily(textStyle), textStyle.fs ?? DEFAULT_STYLES.fs, policy)?.ratio;
+        wordScriptSizeRatio = getWordScriptSize(getRunFamily(textStyle), textStyle.fs ?? DEFAULT_STYLES.fs, policy, textStyle)?.ratio;
     }
     const scripted = (policy?.mode === 'traditional' || policy?.mode === 'modern') &&
         (textStyle?.va === BaselineOffset.SUPERSCRIPT || textStyle?.va === BaselineOffset.SUBSCRIPT);

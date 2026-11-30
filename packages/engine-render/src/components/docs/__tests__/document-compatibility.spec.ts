@@ -15,7 +15,7 @@
  */
 
 import type { ITextStyle } from '@univerjs/core';
-import { BaselineOffset, DocumentFlavor } from '@univerjs/core';
+import { BaselineOffset, BooleanNumber, DocumentFlavor } from '@univerjs/core';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -319,6 +319,30 @@ describe('Word document script font sizes', () => {
         ['Gill Sans MT', 31, 18.48],
     ])('rounds the superscripts of %s at %s pt as Word (%s pt)', (family, size, word) => {
         const style = { ff: family as string, fs: size as number, va: BaselineOffset.SUPERSCRIPT };
+        const actual = getDocumentFontStyle(style, undefined, undefined, getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL));
+        expect(Math.abs(actual.fontSize - (word as number))).toBeLessThan(0.061);
+    });
+
+    // probe apici-grandi-corpi of the bench (Word 365, Garamond bold and italic at every half point from 6 to 30 pt):
+    // Word sizes the scripts of a bold or an italic run by the OS/2 superscript offset of the face it draws, 465 for the
+    // bold and 460 for the italic (the regular 469), at the 182 sizes of the probe; the regular's gave 11 others
+    it.each([
+        ['bold', 16.5, 9.96],
+        ['bold', 23, 14.04],
+        ['bold', 27.5, 16.56],
+        ['bold', 29.5, 17.52],
+        ['bold', 12, 6.96],
+        ['italic', 10, 6],
+        ['italic', 21, 12.48],
+        ['italic', 25.5, 15.48],
+        ['italic', 13, 8.52],
+    ])('sizes the superscripts of Garamond %s at %s pt by its own face, as Word (%s pt)', (face, size, word) => {
+        const style = {
+            ff: 'Garamond',
+            fs: size as number,
+            va: BaselineOffset.SUPERSCRIPT,
+            ...(face === 'bold' ? { bl: BooleanNumber.TRUE } : { it: BooleanNumber.TRUE }),
+        };
         const actual = getDocumentFontStyle(style, undefined, undefined, getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL));
         expect(Math.abs(actual.fontSize - (word as number))).toBeLessThan(0.061);
     });
