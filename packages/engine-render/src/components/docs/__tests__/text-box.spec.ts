@@ -15,7 +15,7 @@
  */
 
 import type { IDocDrawingBase } from '@univerjs/core';
-import { AlignTypeH, BooleanNumber, DocumentFlavor, ObjectRelativeFromH, ObjectRelativeFromV, PositionedObjectLayoutType, SpacingRule } from '@univerjs/core';
+import { AlignTypeH, BooleanNumber, DataStreamTreeTokenType, DocumentFlavor, ObjectRelativeFromH, ObjectRelativeFromV, PositionedObjectLayoutType, SpacingRule } from '@univerjs/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IDocumentSkeletonDrawing } from '../../../basics/i-document-skeleton-cached';
 import type { UniverRenderingContext } from '../../../context';
@@ -417,6 +417,114 @@ describe('text boxes on the page', () => {
             expect(secondClip[3]).toBe(100);
             expect(inSecond.some((glyph) => glyph.text === 'U' || glyph.text === 'D')).toBe(false);
             expect(inFirst.some((glyph) => glyph.text === 'T' || glyph.text === 'Q')).toBe(false);
+        } finally {
+            documents.dispose();
+            skeleton.dispose();
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+    it('draws a box anchored in a table cell, from where the text of the cell starts', () => {
+        // CT1 of the twentieth check: a box anchored to a paragraph of a cell (caselle-flusso W10, v3-caselle-flusso
+        // W8) is laid out in the cell's page; it was not drawn, and its text was missing. Word draws it in the cell.
+        vi.spyOn(FontCache, 'getTextSize').mockImplementation((content: string) => ({
+            width: content.length * 5,
+            ba: 9,
+            bd: 3,
+            aba: 9,
+            abd: 3,
+            sp: 0,
+            sbr: 0,
+            sbo: 0,
+            spr: 0,
+            spo: 0,
+        }));
+        const T = DataStreamTreeTokenType;
+        const tableStream = `${T.TABLE_START}${T.TABLE_ROW_START}${T.TABLE_CELL_START}\bCell\r\n${T.TABLE_CELL_END}${T.TABLE_ROW_END}${T.TABLE_END}`;
+        const dataStream = `${tableStream}\rAfter\r\n`;
+        const boxStream = 'Wbox\r\n';
+        const box = {
+            drawingId: 'cell-box',
+            unitId: 'test-doc',
+            subUnitId: 'test-doc',
+            drawingType: 0,
+            imageSourceType: 'BASE64',
+            source: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=',
+            transform: { width: 60, height: 30, left: 0, top: 0, angle: 0 },
+            docTransform: {
+                size: { width: 60, height: 30 },
+                positionH: { relativeFrom: ObjectRelativeFromH.COLUMN, posOffset: 0 },
+                positionV: { relativeFrom: ObjectRelativeFromV.PARAGRAPH, posOffset: 0 },
+                angle: 0,
+            },
+            layoutType: PositionedObjectLayoutType.WRAP_SQUARE,
+            behindDoc: 0,
+            distT: 0,
+            distB: 0,
+            distL: 0,
+            distR: 0,
+            textBox: {
+                body: {
+                    dataStream: boxStream,
+                    textRuns: [{ st: 0, ed: boxStream.length, ts: { fs: 12 } }],
+                    paragraphs: [{ startIndex: 4, paragraphId: 'box-paragraph', paragraphStyle: { spacingRule: SpacingRule.EXACT, lineSpacing: 14 } }],
+                    sectionBreaks: [{ startIndex: boxStream.length - 1, sectionId: 'box-section' }],
+                },
+                insets: { left: 4, top: 4, right: 4, bottom: 4 },
+                verticalAlign: 'top',
+                shape: { geometry: 'rect', line: { color: '#196B24', width: 1 } },
+            },
+        };
+        const bed = createParagraphLayoutTestBed('', {
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, pageSize: { width: 600, height: 800 } },
+            body: {
+                dataStream,
+                customBlocks: [{ startIndex: 3, blockId: 'cell-box' }],
+                textRuns: [{ st: 0, ed: dataStream.length, ts: { fs: 12 } }],
+                paragraphs: [...dataStream.matchAll(/\r/g)].filter((match) => match.index !== tableStream.length).map((match, index) => ({ paragraphId: `p-${index}`, startIndex: match.index })),
+                sectionBreaks: [{ sectionId: 'cell', startIndex: dataStream.indexOf('\n') }, { sectionId: 'body', startIndex: dataStream.length - 1 }],
+                tables: [{ tableId: 'table', startIndex: 0, endIndex: tableStream.length }],
+            },
+            tableSource: { table: {
+                tableId: 'table',
+                align: 0,
+                indent: { v: 0 },
+                textWrap: 0,
+                size: { type: 0, width: { v: 300 } },
+                cellMargin: { top: { v: 6 }, bottom: { v: 0 }, start: { v: 8 }, end: { v: 0 } },
+                tableRows: [{ tableCells: [{}], trHeight: { val: { v: 0 }, hRule: 0 } }],
+                tableColumns: [{ size: { type: 0, width: { v: 300 } } }],
+            } },
+            drawings: { 'cell-box': box },
+            drawingsOrder: ['cell-box'],
+        });
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        const documents = bed.injector.createInstance(Documents, 'text-box-in-cell', skeleton, { pageMarginLeft: 0, pageMarginTop: 0 });
+        try {
+            skeleton.calculate();
+            const page = skeleton.getSkeletonData()!.pages[0];
+            const table = page.skeTables.get('table')!;
+            const cell = table.rows[0].cells[0];
+            const drawing = cell.skeDrawings.get('cell-box')!;
+            expect(drawing).toBeDefined();
+            const ctx = canvas.getContext();
+            const glyphs: Array<{ text: string; x: number; y: number }> = [];
+            const fillText = ctx.fillText.bind(ctx);
+            const text = vi.spyOn(ctx, 'fillText').mockImplementation((value: string, x: number, y: number) => {
+                const m = ctx.getTransform();
+                glyphs.push({ text: String(value), x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f });
+                fillText(value, x, y);
+            });
+            documents.draw(ctx);
+            text.mockRestore();
+            const w = glyphs.find((glyph) => glyph.text === 'W');
+            expect(w).toBeDefined();
+            // the box's left: the page margin, the table, the cell and its margin, and where the layout put the box
+            const left = page.marginLeft + table.left + cell.left + cell.marginLeft + drawing.aLeft;
+            expect(w!.x).toBeCloseTo(left + 4, 1);
+            const top = page.marginTop + table.top + table.rows[0].top + cell.marginTop + drawing.aTop;
+            expect(w!.y).toBeGreaterThan(top + 4);
+            expect(w!.y).toBeLessThan(top + 4 + 14 + 1);
         } finally {
             documents.dispose();
             skeleton.dispose();

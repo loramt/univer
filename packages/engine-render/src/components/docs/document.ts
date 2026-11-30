@@ -781,7 +781,7 @@ export class Documents extends DocComponent {
         }
         const header = page.headerId ? skeletonData.skeHeaders.get(page.headerId)?.get(page.headerLayoutKey ?? page.pageWidth) : undefined;
         const footer = page.footerId ? skeletonData.skeFooters.get(page.footerId)?.get(page.footerLayoutKey ?? page.pageWidth) : undefined;
-        const segments: Array<[{ skeDrawings: Map<string, IDocumentSkeletonDrawing> }, number]> = [];
+        const segments: Array<[Pick<IDocumentSkeletonPage, 'skeDrawings' | 'skeTables'>, number]> = [];
         if (header) {
             segments.push([header, header.marginTop]);
         }
@@ -789,39 +789,58 @@ export class Documents extends DocComponent {
             segments.push([footer, page.pageHeight - footer.height - footer.marginBottom]);
         }
         segments.push([page, page.marginTop]);
-        for (const [segment, segmentTop] of segments) {
-            for (const drawing of segment.skeDrawings?.values() ?? []) {
-                const textBox = getDocTextBox(drawing.drawingOrigin);
-                const metafile = textBox ? undefined : this._metafileOf(drawing.drawingOrigin);
-                if ((!textBox && !metafile) || (drawing.drawingOrigin.behindDoc === BooleanNumber.TRUE) !== behind) {
-                    continue;
-                }
-                const frame = getDocTextBoxFrame(drawing, segmentTop, page.marginLeft, page);
-                const placed = { ...frame, left: frame.left + pageOriginX, top: frame.top + pageOriginY };
-                if (metafile) {
-                    // a Windows metafile, which no browser draws: its records played on the page
-                    const crop = (drawing.drawingOrigin as { srcRect?: { left?: number; top?: number; right?: number; bottom?: number } }).srcRect;
-                    drawEmf(ctx, metafile, placed, { crop });
-                    continue;
-                }
-                if (!textBox) {
-                    continue;
-                }
-                drawDocTextBoxShape(ctx, textBox.shape, placed);
-                this._textBoxes ??= new DocTextBoxPainter((key, child) => new Documents(key, child, { pageMarginLeft: 0, pageMarginTop: 0 }));
-                // a box of a chain of linked boxes shows the text of the first box of the chain
-                const flow = textBox.flow;
-                const head = flow
-                    ? flow.head === drawing.drawingId
-                        ? textBox
-                        : getDocTextBox(skeleton.getViewModel().getSnapshot().drawings?.[flow.head])
-                    : undefined;
-                this._textBoxes.draw(ctx, drawing.drawingId, textBox, placed, skeleton, {
-                    pageNumber: page.pageNumber,
-                    pageNumberFormat: page.pageNumberFormat,
-                    pageCount,
-                }, head);
+        // The drawings of a story, with the left and top of the page or cell they are laid out in. A drawing anchored
+        // in a table cell is laid out in the cell's page, from where its text starts (CT1 of the twentieth check:
+        // the boxes of a cell were not drawn, and their text was missing; caselle-flusso and v3-caselle-flusso).
+        const placedDrawings: Array<[IDocumentSkeletonDrawing, number, number, IDocumentSkeletonPage | undefined]> = [];
+        const collect = (container: Pick<IDocumentSkeletonPage, 'skeDrawings' | 'skeTables'>, top: number, left: number, anchorPage?: IDocumentSkeletonPage) => {
+            for (const drawing of container.skeDrawings?.values() ?? []) {
+                placedDrawings.push([drawing, top, left, anchorPage]);
             }
+            for (const table of container.skeTables?.values() ?? []) {
+                for (const row of table.rows) {
+                    for (const cell of row.cells) {
+                        if (!cell.isMergedCellCovered) {
+                            collect(cell, top + table.top + row.top + cell.marginTop, left + table.left + cell.left + cell.marginLeft);
+                        }
+                    }
+                }
+            }
+        };
+        for (const [segment, segmentTop] of segments) {
+            collect(segment, segmentTop, page.marginLeft, page);
+        }
+        for (const [drawing, segmentTop, segmentLeft, anchorPage] of placedDrawings) {
+            const textBox = getDocTextBox(drawing.drawingOrigin);
+            const metafile = textBox ? undefined : this._metafileOf(drawing.drawingOrigin);
+            if ((!textBox && !metafile) || (drawing.drawingOrigin.behindDoc === BooleanNumber.TRUE) !== behind) {
+                continue;
+            }
+            const frame = getDocTextBoxFrame(drawing, segmentTop, segmentLeft, anchorPage);
+            const placed = { ...frame, left: frame.left + pageOriginX, top: frame.top + pageOriginY };
+            if (metafile) {
+                // a Windows metafile, which no browser draws: its records played on the page
+                const crop = (drawing.drawingOrigin as { srcRect?: { left?: number; top?: number; right?: number; bottom?: number } }).srcRect;
+                drawEmf(ctx, metafile, placed, { crop });
+                continue;
+            }
+            if (!textBox) {
+                continue;
+            }
+            drawDocTextBoxShape(ctx, textBox.shape, placed);
+            this._textBoxes ??= new DocTextBoxPainter((key, child) => new Documents(key, child, { pageMarginLeft: 0, pageMarginTop: 0 }));
+            // a box of a chain of linked boxes shows the text of the first box of the chain
+            const flow = textBox.flow;
+            const head = flow
+                ? flow.head === drawing.drawingId
+                    ? textBox
+                    : getDocTextBox(skeleton.getViewModel().getSnapshot().drawings?.[flow.head])
+                : undefined;
+            this._textBoxes.draw(ctx, drawing.drawingId, textBox, placed, skeleton, {
+                pageNumber: page.pageNumber,
+                pageNumberFormat: page.pageNumberFormat,
+                pageCount,
+            }, head);
         }
     }
 
