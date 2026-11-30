@@ -1243,6 +1243,11 @@ export interface ITextStyle extends IStyleBase {
      * preserve and render the value without exposing dedicated authoring controls.
      */
     outerShadow?: IShadowEffect;
+    /**
+     * A Word character border (OOXML w:bdr): a box around the text of the run, `padding` from it, as wide as
+     * `width`. In a Word document the run takes the box's room beside and above and below its text. Absent: none.
+     */
+    textBorder?: IParagraphBorder;
 }
 
 export interface IIndentStart {

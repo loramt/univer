@@ -81,6 +81,7 @@ import { Line } from './extensions/line';
 import { getTableIdAndSliceIndex } from './layout/block/table';
 import { resolveHeaderFooterFieldGlyph } from './layout/header-footer-field';
 import { getTextHorizontalScale } from './layout/model/glyph';
+import { collectTextBorderBoxes, getTextBorderRoom } from './layout/model/text-border';
 import { FontCache } from './layout/shaping-engine/font-cache';
 import { getColorStyleForCanvas } from './layout/style/color';
 import {
@@ -1047,7 +1048,7 @@ export class Documents extends DocComponent {
                     || !style || !glyph.fontStyle?.fontString || !box || glyph.fontStyle.fontSize <= 0
                     || style.pos || (style.va !== undefined && style.va !== BaselineOffset.NORMAL)
                     || style.ul?.s === BooleanNumber.TRUE || style.st?.s === BooleanNumber.TRUE || style.ol?.s === BooleanNumber.TRUE
-                    || style.bbl || style.bd
+                    || style.bbl || style.bd || style.textBorder
                     || style.textOutline || style.textFill || style.glow || style.outerShadow
                     || style.fontRenderScale || style.textPaintOffsets?.length || style.customGlyphKey || style.textAdvance
                     || glyph.noteSeparator || glyph.fauxBoldStrokeWidth) {
@@ -1149,6 +1150,9 @@ export class Documents extends DocComponent {
         const { asc = 0, lineHeight = 0 } = line;
         const maxLineAscSin = asc * Math.sin(centerAngle);
         const maxLineAscCos = asc * Math.cos(centerAngle);
+        if (!centerAngle && !vertexAngle && !renderConfig.stackedText && this._getDocumentFlavor() === DocumentFlavor.TRADITIONAL) {
+            this._drawTextBorders(ctx, glyphGroup, asc, alignOffset);
+        }
 
         for (const glyph of glyphGroup) {
             if (!glyph.content) {
@@ -1188,6 +1192,40 @@ export class Documents extends DocComponent {
             };
 
             this._paintGlyph(ctx, parentScale, glyph, extensionOffset, extensions, drawInfo);
+        }
+    }
+
+    /**
+     * The boxes of the Word character borders (w:bdr) of a line's glyphs, behind their text: around the characters of
+     * each run with a border, the room of the border away (layout/model/text-border.ts).
+     */
+    private _drawTextBorders(ctx: UniverRenderingContext, glyphGroup: IDocumentSkeletonGlyph[], ascent: number, alignOffset: Vector2): void {
+        if (this._drawLiquid == null) {
+            return;
+        }
+        const left = this._drawLiquid.x + alignOffset.x;
+        const baseline = this._drawLiquid.y + alignOffset.y + ascent;
+        for (const box of collectTextBorderBoxes(glyphGroup)) {
+            const width = getDocumentBorderWidth(box.border);
+            const room = getTextBorderRoom(box.border);
+            const position = {
+                startX: left + box.left,
+                startY: baseline - box.ascent - room,
+                endX: left + box.right,
+                endY: baseline + box.descent + room,
+            };
+            const stroke = {
+                width: { v: width },
+                color: { rgb: box.border.color.rgb === 'auto' ? COLOR_BLACK_RGB : getColorStyleForCanvas(box.border.color) ?? COLOR_BLACK_RGB },
+                dashStyle: box.border.dashStyle,
+            };
+            // The line of each side lies inside the box; the top and bottom ones reach its corners.
+            const horizontal = { ...position, startY: position.startY + width / 2, endY: position.endY - width / 2 };
+            const vertical = { ...position, startX: position.startX + width / 2, endX: position.endX - width / 2 };
+            this._drawBorder(ctx, stroke, BORDER_TYPE.TOP, horizontal);
+            this._drawBorder(ctx, stroke, BORDER_TYPE.BOTTOM, horizontal);
+            this._drawBorder(ctx, stroke, BORDER_TYPE.LEFT, vertical);
+            this._drawBorder(ctx, stroke, BORDER_TYPE.RIGHT, vertical);
         }
     }
 

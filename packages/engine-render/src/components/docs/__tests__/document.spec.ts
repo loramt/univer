@@ -1358,6 +1358,81 @@ describe('documents render', () => {
         }
     });
 
+    it('draws the box of a Word character border around its run, the room of the border away from its text', () => {
+        // corpus/mosaico/bordi-carattere: Word draws the box of a run with a border its space away from the text,
+        // around the ascent and descent of its characters, and the text of the run starts the room further right.
+        const text = 'AB CD EF';
+        const border = { color: { rgb: '#112233' }, width: 1, padding: 2, dashStyle: DashStyleType.SOLID };
+        // the test environment measures no ascent: the characters are 5 wide, 8 above and 2 below their baseline
+        vi.spyOn(FontCache, 'getTextSize').mockImplementation((content: string) => ({
+            width: content.length * 5,
+            ba: 8,
+            bd: 2,
+            aba: 8,
+            abd: 2,
+            sp: 0,
+            sbr: 0,
+            sbo: 0,
+            spr: 0,
+            spo: 0,
+        }));
+        const bed = createParagraphLayoutTestBed(text, {
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL },
+            body: { textRuns: [{ st: 0, ed: 3, ts: {} }, { st: 3, ed: 5, ts: { textBorder: border } }, { st: 5, ed: text.length + 2, ts: {} }] },
+        });
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        const documents = bed.injector.createInstance(Documents, 'character-border', skeleton);
+        const context = canvas.getContext();
+        const move = vi.spyOn(context, 'moveTo');
+        const to = vi.spyOn(context, 'lineTo');
+        const fill = vi.spyOn(context, 'fillText');
+        const nativeStroke = context.stroke.bind(context);
+        const strokes: Array<{ width: number; from: number[]; to: number[] }> = [];
+        const stroke = vi.spyOn(context, 'stroke').mockImplementation((path) => {
+            if (context.strokeStyle === border.color.rgb && move.mock.lastCall && to.mock.lastCall) {
+                strokes.push({ width: context.lineWidth, from: [...move.mock.lastCall], to: [...to.mock.lastCall] });
+            }
+            nativeStroke(path);
+        });
+        try {
+            skeleton.calculate();
+            documents.draw(context);
+            const line = skeleton.getSkeletonData()!.pages[0].sections[0].columns[0].lines[0];
+            const glyphs = line.divides.flatMap((divide) => divide.glyphGroup);
+            const [c, d] = ['C', 'D'].map((content) => glyphs.find((glyph) => glyph.content === content)!);
+            expect(strokes).toHaveLength(4);
+            const [top, bottom, left, right] = strokes;
+            expect(strokes.every((item) => item.width === 1)).toBe(true);
+            // where the text of C is drawn: the room (3) right of the box's left, on the baseline
+            const drawn = fill.mock.calls.find(([content]) => content === 'C')!;
+            const box = {
+                left: Number(drawn[1]) - 3,
+                right: Number(drawn[1]) - 3 + c.width + d.width,
+                top: Number(drawn[2]) - 8 - 3,
+                bottom: Number(drawn[2]) + 2 + 3,
+            };
+            // the lines are snapped to the device pixels: within half a pixel of the box, inside it
+            const near = (actual: number, expected: number) => expect(Math.abs(actual - expected)).toBeLessThanOrEqual(0.5 + 1e-9);
+            near(top.from[1], box.top + 0.5);
+            near(bottom.from[1], box.bottom - 0.5);
+            near(top.from[0], box.left);
+            near(top.to[0], box.right);
+            near(left.from[0], box.left + 0.5);
+            near(right.from[0], box.right - 0.5);
+            near(left.from[1], box.top);
+            near(left.to[1], box.bottom);
+        } finally {
+            move.mockRestore();
+            to.mockRestore();
+            fill.mockRestore();
+            stroke.mockRestore();
+            documents.dispose();
+            skeleton.dispose();
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+
     it('paints the thick stroke, gap and thin stroke of a Word compound paragraph border', () => {
         const text = 'Paragraph';
         const border = {

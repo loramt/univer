@@ -65,6 +65,7 @@ import {
     isEastAsianFontCharacter,
 } from '../../model/glyph';
 import { getBoundingBox } from '../../model/line';
+import { addTextBorderRoom } from '../../model/text-border';
 import { FontCache } from '../../shaping-engine/font-cache';
 import {
     getCharSpaceApply,
@@ -911,6 +912,11 @@ export function shaping(
     // Preserve the legacy default, but honor documents that explicitly disable mixed-script spacing.
     if (!sectionBreakConfig.renderConfig?.stackedText && sectionBreakConfig.spaceWidthEastAsian !== BooleanNumber.FALSE) {
         addCJKLatinSpacing(shapedTextList);
+    }
+
+    if (traditionalLayout) {
+        // Word gives a run with a character border the room of its box beside its text.
+        addTextBorderRoom(shapedTextList.flatMap((shapedText) => shapedText.glyphs));
     }
 
     setTabAlignedTextWidths(shapedTextList, traditionalLayout, paragraphStyle.fixedTabStops, resolvedParagraphStyle.tabStops);

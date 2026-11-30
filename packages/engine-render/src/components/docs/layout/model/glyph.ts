@@ -47,6 +47,7 @@ import {
 import { preloadDocumentImage } from '../../extensions/document-image-preload';
 import { FontCache } from '../shaping-engine/font-cache';
 import { validationGrid } from '../tools';
+import { getGlyphTextBorder, getTextBorderRoom } from './text-border';
 
 export function isSpace(char: string) {
     const SPACE_CHARS = [' ', '\u{00A0}', '　'];
@@ -83,13 +84,15 @@ export function getGlyphGroupFontBoundingBox(
                 markNormalLineHeight = Math.max(markNormalLineHeight, glyph.bBox.normalLineHeight ?? 0);
                 continue;
             }
-            boundingBoxAscent = Math.max(boundingBoxAscent, ba);
-            boundingBoxDescent = Math.max(boundingBoxDescent, bd);
+            // A run with a character border takes the room of its box above and below its text (text-border.ts).
+            const borderRoom = traditional ? getTextBorderRoom(getGlyphTextBorder(glyph)) : 0;
+            boundingBoxAscent = Math.max(boundingBoxAscent, ba + borderRoom);
+            boundingBoxDescent = Math.max(boundingBoxDescent, bd + borderRoom);
             if (traditional && glyph.bBox.lineLeading) {
-                leadingAscent = Math.max(leadingAscent, ba + glyph.bBox.lineLeading / 2);
-                leadingDescent = Math.max(leadingDescent, bd + glyph.bBox.lineLeading / 2);
+                leadingAscent = Math.max(leadingAscent, ba + borderRoom + glyph.bBox.lineLeading / 2);
+                leadingDescent = Math.max(leadingDescent, bd + borderRoom + glyph.bBox.lineLeading / 2);
             }
-            normalLineHeight = Math.max(normalLineHeight, glyph.bBox.normalLineHeight ?? 0);
+            normalLineHeight = Math.max(normalLineHeight, glyph.bBox.normalLineHeight == null ? 0 : glyph.bBox.normalLineHeight + 2 * borderRoom);
             hasListMarker ||= glyph.glyphType === GlyphType.LIST;
             if (glyph.streamType === DataStreamTreeTokenType.CUSTOM_BLOCK && glyph.width > 0) {
                 hasInlineObject = true;
