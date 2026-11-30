@@ -36,7 +36,7 @@ const P = T.PARAGRAPH;
  * A paragraph of a line of 16 px, then a paragraph with a drawing of 50 px, text above and below it, anchored to that
  * paragraph and keeping 20 px from the text above it: it covers the line of the paragraph before.
  */
-function topBottomDrawing(flavor: DocumentFlavor) {
+function topBottomDrawing(flavor: DocumentFlavor, distT = 20) {
     Reflect.set(FontCache, '_context', null);
     FontCache.invalidateMetrics(() => true);
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -61,7 +61,7 @@ function topBottomDrawing(flavor: DocumentFlavor) {
             box: {
                 drawingId: 'box',
                 layoutType: PositionedObjectLayoutType.WRAP_TOP_AND_BOTTOM,
-                distT: 20,
+                distT,
                 distB: 0,
                 distL: 0,
                 distR: 0,
@@ -102,6 +102,24 @@ describe('a drawing with the text above and below it, anchored to its paragraph'
             const first = lineTops(page, firstEnd);
             expect(first[0]).toBeGreaterThanOrEqual(box.aTop + box.height - 0.01);
             expect(lineTops(page, after)[0]).toBeCloseTo(first[0] + 16, 1);
+        } finally {
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+
+    it('leaves above it, in a Word document, the line that only touches it', () => {
+        // The verifier's probes v9-ad-casella and vi-ancore: a drawing anchored to a paragraph with no room above it
+        // begins where the line before ends; that line keeps its place, and the drawing its paragraph's.
+        const { bed, firstEnd, after } = topBottomDrawing(DocumentFlavor.TRADITIONAL, 0);
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        try {
+            skeleton.calculate();
+            const page = skeleton.getSkeletonData()!.pages[0];
+            const box = page.skeDrawings.get('box')!;
+            expect(lineTops(page, firstEnd)[0]).toBeCloseTo(0, 1);
+            expect(box.aTop).toBeCloseTo(16, 1);
+            expect(lineTops(page, after)[0]).toBeGreaterThanOrEqual(box.aTop + box.height - 0.01);
         } finally {
             bed.viewModel.dispose();
             bed.dataModel.dispose();

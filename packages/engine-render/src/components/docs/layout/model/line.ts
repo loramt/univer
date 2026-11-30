@@ -157,7 +157,8 @@ export function calculateLineTopByDrawings(
     columnWidth: number = 0,
     sectionTop: number = 0,
     minimumTableWrapWidth: number = 0,
-    paragraphAfterSpacing: number = 0
+    paragraphAfterSpacing: number = 0,
+    traditionalLayout = false
 ) {
     const absoluteLineTop = sectionTop + lineTop;
     let maxTop = absoluteLineTop;
@@ -179,7 +180,8 @@ export function calculateLineTopByDrawings(
                 lineHeight + paragraphAfterSpacing,
                 absoluteLineTop,
                 columnLeft,
-                columnWidth
+                columnWidth,
+                traditionalLayout
             );
             if (top) {
                 maxTop = Math.max(maxTop, top);
@@ -195,7 +197,8 @@ export function calculateLineTopByDrawings(
                 lineHeight + paragraphAfterSpacing,
                 absoluteLineTop,
                 columnLeft,
-                columnWidth
+                columnWidth,
+                traditionalLayout
             );
             if (top) {
                 maxTop = Math.max(maxTop, top);
@@ -204,7 +207,7 @@ export function calculateLineTopByDrawings(
     }
 
     pageSkeDrawings?.forEach((drawing) => {
-        const top = _getLineTopWidthWrapTopBottom(drawing, lineHeight + paragraphAfterSpacing, absoluteLineTop, columnLeft, columnWidth);
+        const top = _getLineTopWidthWrapTopBottom(drawing, lineHeight + paragraphAfterSpacing, absoluteLineTop, columnLeft, columnWidth, traditionalLayout);
         if (top) {
             maxTop = Math.max(maxTop, top);
         }
@@ -373,12 +376,16 @@ function _getLineTopWidthWrapNone(
     return top + height;
 }
 
+/** A line closer than this to a top and bottom drawing only touches its room (px). */
+const TOP_BOTTOM_TOUCH_TOLERANCE = 0.01;
+
 function _getLineTopWidthWrapTopBottom(
     drawing: IDocumentSkeletonDrawing,
     lineHeight: number,
     lineTop: number,
     columnLeft: number,
-    columnWidth: number
+    columnWidth: number,
+    traditionalLayout = false
 ) {
     const { drawingOrigin } = drawing;
     const { layoutType, distT = 0, distB = 0 } = drawingOrigin;
@@ -399,6 +406,11 @@ function _getLineTopWidthWrapTopBottom(
     const top = bounds.top - distT;
     const bottom = bounds.top + bounds.height + distB;
     if (bottom < lineTop || top > lineHeight + lineTop) {
+        return;
+    }
+    // In Word a line that only touches the room of the drawing, ending where it begins, stays above it (the verifier's
+    // probes v9-ad-casella and vi-ancore: the line before a drawing anchored to the next paragraph keeps its place).
+    if (traditionalLayout && top >= lineHeight + lineTop - TOP_BOTTOM_TOUCH_TOLERANCE) {
         return;
     }
     return bottom;

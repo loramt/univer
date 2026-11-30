@@ -782,7 +782,7 @@ function _appendOverflowingGlyphs(
             // not than another divide of the line goes to the next line, never split across it (Word 365, sonde
             // vi-quadrato-stretto and vi-ritagli of the independent verification).
             (line.divides.some((other) => other !== divide && other.width + 0.001 >= wordWidth) ||
-                calculateLineTopByDrawings(line.lineHeight, line.top, lastPage, null, null, column.left, column.width, section.top, wordWidth - 0.001) > line.top)
+                calculateLineTopByDrawings(line.lineHeight, line.top, lastPage, null, null, column.left, column.width, section.top, wordWidth - 0.001, 0, true) > line.top)
         ) {
             // Preserve the shaped word when the obstacle, rather than the
             // column, is too narrow. Normal long-word breaking still applies.
@@ -1182,7 +1182,8 @@ function _getExpandedLineMetrics(
             column.width,
             section.top,
             0,
-            wrapAfterSpacing
+            wrapAfterSpacing,
+            isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy)
         ) > currentLine.top;
     const cellContinuationSpacingOverflows = paragraphEnd && !currentLine.paragraphStart &&
         page?.type === DocumentSkeletonPageType.CELL && section != null && column != null && column.lines.length > 1 &&
@@ -2323,7 +2324,8 @@ function _lineOperator(
             isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy!)
                 ? Math.max(TRADITIONAL_TABLE_WRAP_MIN_WIDTH, Math.min(__getGlyphGroupWidth(glyphGroup) - 0.001, column.width - 1))
                 : 0,
-            _getLegacyParagraphWrapSpacing(ctx, paragraphConfig, paragraphEnd, spaceBelowApply)
+            _getLegacyParagraphWrapSpacing(ctx, paragraphConfig, paragraphEnd, spaceBelowApply),
+            isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy!)
         )); // WRAP_TOP_AND_BOTTOM drawing and WRAP NONE table will change the starting top of the line
     // An empty anchor keeps its mark height, but has no text to wrap below its own picture.
     const emptyTraditionalAnchor = isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy!) &&
