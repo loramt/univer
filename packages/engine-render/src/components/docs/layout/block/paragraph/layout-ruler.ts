@@ -118,14 +118,15 @@ const FLOAT_OBJECT_RELAYOUT_LIMIT = 5;
 const MIN_LINE_WIDTH_TOLERANCE = 1;
 /**
  * How much each space of a justified line of a Word document may narrow to keep a word, as a share of what each space
- * of the shorter line would widen: a provisional value, between the bounds the PDFs of Word give with the widths of
- * the font files. Word keeps the word up to 0.500383 (Mosaico of Golden Group, page 356), 0.500138 (page 146) and
- * 0.500062 (probe giustifica, page 5), and moves it from 0.501492 (giustifica2, page 2); its first measurement on 171
- * probe paragraphs kept up to 0.500 and moved from 0.501 (1351c88ba). Half exactly moved the three words Word keeps.
- * The probe with ratios in fine steps between 0.5000 and 0.5020 is in the list of the measurements for Word, which will
- * give the value and say whether the bound is a ratio or twips per space.
+ * of the shorter line would widen, measured with the widths of the font files. Word 365, probes soglia-giustificazione
+ * and soglia-giustificazione2 of the bench (46 paragraphs of Arial from 10 to 24 pt, ratios from 0.4996 to 0.5020): the
+ * bound is on the ratio, the same at 11 and 22 pt with twice the twips per space, between 0.500397 (kept) and 0.500419
+ * (moved); 43 of the 46 decisions with 0.5004, and Word keeps three more above it (0.500423 at 24 pt, 0.500458 at 22
+ * pt, 0.500581 at 13 pt), which no rounding of the widths explains. The Mosaico of Golden Group keeps up to 0.500383
+ * (page 356) and giustifica2 moves from 0.501492 (page 2), as with it; the provisional 0.501 kept the words of the probe
+ * between 0.50058 and 0.50083 that Word moves.
  */
-const WORD_JUSTIFIED_NARROWING_RATIO = 0.501;
+const WORD_JUSTIFIED_NARROWING_RATIO = 0.5004;
 const MAX_LINE_WIDTH_TOLERANCE = 3;
 const RELATIVE_LINE_WIDTH_TOLERANCE = 0.01;
 
