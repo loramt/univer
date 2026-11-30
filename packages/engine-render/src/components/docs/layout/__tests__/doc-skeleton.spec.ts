@@ -8484,13 +8484,16 @@ describe('doc skeleton', () => {
         }
     });
 
+    // Word lays the header of each page out with the value of PAGE on that page, not with the widest of the pages that
+    // share it (probes campi-testata-15 and -12 of the bench: "Pagina 9 di 12" on one line on the ninth page, "Pagina 10
+    // di" and "12" on two from the tenth, in a paragraph and in a cell, in modes 15 and 12).
     it.each([
-        { pages: 9, start: 1, restart: false, format: 'decimal', width: 40, lines: 1 },
-        { pages: 10, start: 1, restart: false, format: 'decimal', width: 40, lines: 2 },
-        { pages: 2, start: 9, restart: false, format: 'decimal', width: 40, lines: 2 },
-        { pages: 18, start: 1, restart: true, format: 'decimal', width: 40, lines: 1 },
-        { pages: 9, start: 1, restart: false, format: 'lowerRoman', width: 56, lines: 2 },
-    ])('reserves the widest printed PAGE value for the shared Word header (%j)', ({ pages, start, restart, format, width, lines }) => {
+        { pages: 9, start: 1, restart: false, format: 'decimal', width: 40, lines: Array.from({ length: 9 }, () => 1) },
+        { pages: 10, start: 1, restart: false, format: 'decimal', width: 40, lines: [...Array.from({ length: 9 }, () => 1), 2] },
+        { pages: 2, start: 9, restart: false, format: 'decimal', width: 40, lines: [1, 2] },
+        { pages: 18, start: 1, restart: true, format: 'decimal', width: 40, lines: Array.from({ length: 18 }, () => 1) },
+        { pages: 9, start: 1, restart: false, format: 'lowerRoman', width: 56, lines: [1, 1, 1, 1, 1, 1, 1, 2, 1] },
+    ])('lays out the Word header of each page with its own PAGE value (%j)', ({ pages, start, restart, format, width, lines }) => {
         mockCanvasTextMetrics(11, 8);
         const univer = new Univer();
         const locale = univer.__getInjector().get(LocaleService);
@@ -8544,10 +8547,10 @@ describe('doc skeleton', () => {
             expect(normalizeSkeleton(incremental.getSkeletonData())).toEqual(normalizeSkeleton(skeleton.getSkeletonData()));
             const data = skeleton.getSkeletonData()!;
             expect(data.pages).toHaveLength(pages);
-            for (const page of data.pages) {
+            expect(data.pages.map((page) => {
                 const header = data.skeHeaders.get('header')!.get(page.headerLayoutKey!)!;
-                expect(header.sections.flatMap((section) => section.columns.flatMap((column) => column.lines))).toHaveLength(lines);
-            }
+                return header.sections.flatMap((section) => section.columns.flatMap((column) => column.lines)).length;
+            })).toEqual(lines);
             expect(JSON.stringify(model.getSnapshot())).toBe(before);
         } finally {
             incremental.dispose();
@@ -8569,7 +8572,7 @@ describe('doc skeleton', () => {
         { firstPageNumber: 26, table: false, pageNumberFormat: 'upperLetter', expected: ['Z', 'AA'] },
         { firstPageNumber: 7, table: false, instruction: 'PAGE \\*roman', expected: ['vii', 'viii'] },
         { firstPageNumber: 7, table: true, pageNumberFormat: 'lowerRoman', expected: ['vii', 'viii'], locked: true },
-    ])('shares PAGE line fitting at $firstPageNumber (table=$table) while retaining per-page text and final counts', ({ firstPageNumber, table, pageNumberFormat, expected, instruction, locked }) => {
+    ])('fits PAGE to the value of each page at $firstPageNumber (table=$table), keeping its text and the final counts', ({ firstPageNumber, table, pageNumberFormat, expected, instruction, locked }) => {
         mockCanvasTextMetrics(11, 8);
         const univer = new Univer();
         const locale = univer.__getInjector().get(LocaleService);
@@ -8645,15 +8648,15 @@ describe('doc skeleton', () => {
             expect(pages[0]).not.toBe(pages[1]);
             const textPages = table ? pages.map((page) => [...page.skeTables.values()][0].rows[0].cells[0]) : pages;
             const lines = textPages.map((page) => page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines)));
-            expect(lines[0]).toHaveLength(2);
+            // the first label fits the line, the second, a character wider, does not
+            expect(lines[0]).toHaveLength(1);
             expect(lines[1]).toHaveLength(2);
             const glyphs = textPages.map((page) => page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines.flatMap((line) => line.divides.flatMap((divide) => divide.glyphGroup)))));
             const first = glyphs[0].find((glyph) => glyph.content === labels[0])!;
             expect(first).toBeDefined();
-            expect(first.fieldLayoutContent).toBe(labels[1]);
             const next = glyphs[1].find((glyph) => glyph.content === labels[1])!;
             expect(next).toBeDefined();
-            expect(next.width).toBe(first.width);
+            expect(next.width).toBeGreaterThan(first.width);
             expect(main.findNodeByCharIndex(offset + 3, 'header', 1)?.content).toBe(labels[1]);
             for (const page of data.pages) {
                 const footer = data.skeFooters.get('footer')!.get(page.footerLayoutKey!)!;

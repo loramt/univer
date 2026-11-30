@@ -173,8 +173,8 @@ function resolveHeaderFooterFieldGlyphGroup(
     divide: IDocumentSkeletonDivide,
     context: IHeaderFooterFieldContext
 ): IDocumentSkeletonGlyph[] {
-    // Shared page fields can reserve wider labels for fitting. Painting adjusts the
-    // current value and alignment while retaining those fitted line breaks.
+    // A page field shows the value of the page it is drawn on: painting adjusts the value and its alignment where the
+    // layout had another one.
     const { glyphGroup } = divide;
     let index = divide.st;
     const resolved = glyphGroup.map((glyph) => {
@@ -188,7 +188,7 @@ function resolveHeaderFooterFieldGlyphGroup(
             context.pageNumberFormat
         );
         index += glyph.count;
-        if (result === glyph && glyph.fieldLayoutContent == null) {
+        if (result === glyph) {
             return glyph;
         }
         const font = glyph.fontStyle?.fontString;
@@ -199,7 +199,7 @@ function resolveHeaderFooterFieldGlyphGroup(
             // a Word document, on the canvas otherwise (a page number in a footer moved 0.00036 pt between systems).
             const size = glyph.fontStyle?.fontSize ?? 0;
             widthDelta = font
-                ? (FontCache.measureTextWidth(result.content, font, size, fromFiles) - FontCache.measureTextWidth(glyph.fieldLayoutContent ?? glyph.content, font, size, fromFiles))
+                ? (FontCache.measureTextWidth(result.content, font, size, fromFiles) - FontCache.measureTextWidth(glyph.content, font, size, fromFiles))
                 * getTextHorizontalScale(glyph.ts?.sa)
                 : 0;
         }

@@ -170,7 +170,6 @@ function documentStyle(overrides: IDocumentData['documentStyle'] = {}): IDocumen
         marginHeader: 5,
         marginFooter: 5,
         textStyle: { ff: 'Arial', fs: 11 },
-        // Word fits a shared story against its widest page label from mode 11: the second pass changes the stories.
         compatibilitySettings: { compatibilityMode: '15' },
         defaultHeaderId: 'header',
         ...overrides,
@@ -232,8 +231,27 @@ describe('stories laid out again for the page fields', () => {
         control.enabled = true;
     });
 
-    it('lays the body out again when a page field in a narrow cell wraps at three digits', () => {
-        // "x 99 z" fills the 48 px cell; the second pass gives every page the widest label, "100", which wraps.
+    it('lays the body out again when a page count in a narrow cell wraps at two digits', () => {
+        // "x 9 z" fills the 40 px cell with the cached count; the second pass gives the count of the ten pages, "10",
+        // which wraps on every page.
+        const snapshot: IDocumentData = {
+            id: 'narrow-page-count',
+            tableSource: { cell: narrowTable('cell', 40) },
+            body: pagesBody(10),
+            headers: { header: { headerId: 'header', body: fieldStory('NUMPAGES', { cellWidth: 40, tableId: 'cell' }) } },
+            documentStyle: documentStyle({ pageSize: { width: 80, height: 400 }, marginTop: 10 }),
+        };
+        const data = expectSameAsTwoPasses(snapshot, StoryRelayout.CHANGED);
+        // Every page leaves the room of the two-line header to the body.
+        expect(data.pages).toHaveLength(10);
+        expect(new Set(data.pages.map((page) => page.marginTop)).size).toBe(1);
+        expect(data.pages[0].marginTop).toBeGreaterThan(10);
+    });
+
+    it('gives the header of each page the room its own page number takes', () => {
+        // "x 99 z" fills the 48 px cell on the first page, "x 100 z" wraps on the second: Word lays the header of each
+        // page out with the number of that page (probes campi-testata-15 and -12 of the bench, where the body of the
+        // pages whose number wraps starts lower), and the first pass already does.
         const snapshot: IDocumentData = {
             id: 'narrow-page-field',
             tableSource: { cell: narrowTable('cell', 48) },
@@ -241,11 +259,9 @@ describe('stories laid out again for the page fields', () => {
             headers: { header: { headerId: 'header', body: fieldStory('PAGE', { cellWidth: 48, tableId: 'cell' }) } },
             documentStyle: documentStyle({ pageNumberStart: 99, pageSize: { width: 80, height: 400 }, marginTop: 10 }),
         };
-        const data = expectSameAsTwoPasses(snapshot, StoryRelayout.CHANGED);
-        // Both pages leave the room of the two-line header to the body.
+        const data = expectSameAsTwoPasses(snapshot, StoryRelayout.REUSED);
         expect(data.pages).toHaveLength(2);
-        expect(data.pages[0].marginTop).toBe(data.pages[1].marginTop);
-        expect(data.pages[0].marginTop).toBeGreaterThan(10);
+        expect(data.pages[1].marginTop).toBeGreaterThan(data.pages[0].marginTop);
     });
 
     it('keeps the body when the stories take the same room, with the labels of the second pass', () => {
@@ -329,12 +345,12 @@ describe('stories laid out again for the page fields', () => {
         expectSameAsTwoPasses(snapshot, StoryRelayout.CHANGED);
     });
 
-    function drawingStory(anchorAfterField: boolean): { body: IDocumentBody; drawing: NonNullable<IDocumentData['drawings']>[string] } {
+    function drawingStory(anchorAfterField: boolean, fieldType: 'PAGE' | 'NUMPAGES' = 'PAGE'): { body: IDocumentBody; drawing: NonNullable<IDocumentData['drawings']>[string] } {
         // The drawing hangs from the header into the body, which wraps around it.
-        const story = fieldStory('PAGE', { paragraphs: [`${T.CUSTOM_BLOCK}`] });
+        const story = fieldStory(fieldType, { paragraphs: [`${T.CUSTOM_BLOCK}`] });
         if (anchorAfterField) {
-            // The field fills a 48 px paragraph: "x 99 z" fits, "x 100 z" takes two lines and moves the paragraph after it.
-            story.paragraphs![0] = { ...story.paragraphs![0], paragraphStyle: { indentEnd: { v: 300 - 32 - 48 } } };
+            // The field fills a 40 px paragraph: "x 9 z" fits, "x 10 z" takes two lines and moves the paragraph after it.
+            story.paragraphs![0] = { ...story.paragraphs![0], paragraphStyle: { indentEnd: { v: 300 - 32 - 40 } } };
         }
         const blockIndex = story.dataStream.indexOf(T.CUSTOM_BLOCK);
         const drawing = {
@@ -375,15 +391,16 @@ describe('stories laid out again for the page fields', () => {
     });
 
     it('lays the body out again when a drawing of the header moves with a field that wraps', () => {
-        // The drawing hangs from the paragraph after the narrow field: when the field takes two lines it moves down.
-        const { body, drawing } = drawingStory(true);
+        // The drawing hangs from the paragraph after the narrow page count: when the count of the second pass, "10",
+        // takes two lines, it moves down.
+        const { body, drawing } = drawingStory(true, 'NUMPAGES');
         const snapshot: IDocumentData = {
             id: 'story-drawing-moves',
-            body: pagesBody(2, () => 'wrapped body text '.repeat(12)),
+            body: pagesBody(10, () => 'wrapped body text '.repeat(12)),
             headers: { header: { headerId: 'header', body } },
             drawings: { logo: drawing },
             drawingsOrder: ['logo'],
-            documentStyle: documentStyle({ pageNumberStart: 99 }),
+            documentStyle: documentStyle(),
         };
         expectSameAsTwoPasses(snapshot, StoryRelayout.CHANGED);
     });

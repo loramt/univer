@@ -378,8 +378,6 @@ export interface IDocumentSkeletonGlyph {
     left: number; // left
     count: number; // count, content length，default 1
     content: string; // content
-    /** Runtime text reserved for shared page-field fitting; content keeps the displayed value. */
-    fieldLayoutContent?: string;
     /** Painted reference expansion that does not advance the original source offset. */
     referenceSourceBoundary?: boolean;
     raw: string;

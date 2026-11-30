@@ -832,44 +832,23 @@ export function shaping(
                     ctx.headerFooterFieldContext.pageCount,
                     ctx.headerFooterFieldContext.pageNumberFormat
                 );
-                let layoutContent = resolved.content;
+                index += glyph.count;
+                if (resolved === glyph) {
+                    continue;
+                }
+                // Word lays the header of each page out with the values of that page, its line breaks and its height too
+                // (probes campi-testata-15 and -12 of the bench: "Pagina 9 di 12" on one line, "Pagina 10 di" and "12"
+                // on two, and the body 7.6 pt lower; the verifier's v10-ab-tabella-mobile). The values of the fields are
+                // measured as the text around them: from the font files in a Word document.
                 const font = glyph.fontStyle?.fontString;
-                // The values of the fields are measured as the text around them: from the font files in a Word document.
                 const fromFiles = isTraditionalDocumentCompatibility(getDocumentCompatibilityPolicy(ctx.dataModel.documentStyle.documentFlavor));
                 const size = glyph.fontStyle?.fontSize ?? 0;
                 const widthOf = (text: string) => FontCache.measureTextWidth(text, font!, size, fromFiles);
-                // Word fits shared stories against their widest printed page label.
-                if (Number(ctx.dataModel.documentStyle.compatibilitySettings?.compatibilityMode) >= 11 &&
-                    font && glyph.content && ctx.headerFooterFieldContext.pageNumbers?.length &&
-                    viewModel.getBody()?.customRanges?.some((range) => range.properties?.fieldType === 'PAGE' && range.startIndex + 1 === index)) {
-                    let width = widthOf(layoutContent);
-                    for (const number of ctx.headerFooterFieldContext.pageNumbers) {
-                        const candidate = resolveHeaderFooterFieldGlyph(
-                            glyph,
-                            index,
-                            index + glyph.count - 1,
-                            viewModel.getBody()?.customRanges ?? [],
-                            number.pageNumber,
-                            ctx.headerFooterFieldContext.pageCount,
-                            number.pageNumberFormat
-                        ).content;
-                        const candidateWidth = widthOf(candidate);
-                        if (candidateWidth > width) {
-                            layoutContent = candidate;
-                            width = candidateWidth;
-                        }
-                    }
-                }
-                index += glyph.count;
-                if (resolved === glyph && layoutContent === glyph.content) {
-                    continue;
-                }
-                const widthDelta = layoutContent && font
-                    ? (widthOf(layoutContent) - widthOf(glyph.content)) * getTextHorizontalScale(glyph.ts?.sa)
+                const widthDelta = resolved.content && font
+                    ? (widthOf(resolved.content) - widthOf(glyph.content)) * getTextHorizontalScale(glyph.ts?.sa)
                     : -glyph.width;
                 shapedGlyphs[glyphIndex] = {
                     ...resolved,
-                    fieldLayoutContent: layoutContent === resolved.content ? undefined : layoutContent,
                     width: Math.max(0, glyph.width + widthDelta),
                     bBox: { ...glyph.bBox, width: Math.max(0, glyph.bBox.width + widthDelta) },
                 };
