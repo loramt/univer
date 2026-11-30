@@ -524,6 +524,28 @@ describe('docs font and baseline extension', () => {
         expect(TestContext.fillText).toHaveBeenNthCalledWith(2, 'B', 40, 0);
     });
 
+    it('draws a glyph of an open font as wide as the face that measured it, with the scale of its run', () => {
+        // The tables of a font of Windows measure the glyph, an open font draws it (fontDrawScale, the twenty-ninth
+        // check): the drawing is scaled across about its origin, with the character scale of the run (w:w) too.
+        const extension = new FontAndBaseLine();
+        const TestContext = createContext();
+        extension.extensionOffset = {
+            spanPointWithFont: Vector2.create(12, 20),
+            spanStartPoint: Vector2.create(10, 10),
+            centerPoint: Vector2.create(8, 8),
+            renderConfig: {
+                vertexAngle: 0,
+                centerAngle: 0,
+            },
+        };
+
+        extension.draw(TestContext, DEFAULT_SCALE, createGlyph('m', { ts: { fs: 12, sa: 50 }, fontDrawScale: 1.05 }));
+
+        expect(TestContext.translate).toHaveBeenCalledWith(12, 20);
+        expect(TestContext.scale).toHaveBeenCalledWith(0.525, 1);
+        expect(TestContext.fillText).toHaveBeenCalledWith('m', 0, 0);
+    });
+
     it('paints source glyphs with a horizontal shear without changing their advances', () => {
         const extension = new FontAndBaseLine();
         const TestContext = createContext();

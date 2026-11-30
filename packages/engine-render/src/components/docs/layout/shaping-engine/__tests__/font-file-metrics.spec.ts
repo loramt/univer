@@ -32,6 +32,12 @@ const face = (sizeAdjust = 1): IFontGlyphMetrics => ({
 });
 const plain = face();
 const scaled = face(0.9884);
+// A face of Windows that the page draws with an open one: "a" is drawn 0.45 em wide, "b" 0.6 em, the space without
+// tables (drawn with no tables: undefined).
+const measuredOnly: IFontGlyphMetrics = {
+    ...face(),
+    drawnAdvance: (codePoint) => (codePoint === 0x61 ? 0.45 : codePoint === 0x62 ? 0.6 : undefined),
+};
 
 const style = (family: string, kerning: 'normal' | 'none' = 'none', fontFileMetrics = true): IDocumentSkeletonFontStyle => ({
     fontFileMetrics,
@@ -56,7 +62,7 @@ describe('text measured from the font files', () => {
         } as unknown as CanvasRenderingContext2D);
         Reflect.set(FontCache, '_context', null);
         FontCache.invalidateMetrics(() => true);
-        FontCache.setFontGlyphMetricsResolver((family) => (family === 'Fake' ? plain : family === 'Scaled' ? scaled : undefined));
+        FontCache.setFontGlyphMetricsResolver((family) => (family === 'Fake' ? plain : family === 'Scaled' ? scaled : family === 'Windows' ? measuredOnly : undefined));
     });
 
     afterEach(() => {
@@ -73,6 +79,17 @@ describe('text measured from the font files', () => {
         expect(size.abd).toBeCloseTo(0.2 * (10 / 0.75), 10);
         // the scale the page draws a family at applies to its tables as to its drawing
         expect(FontCache.getTextSize('ab', style('Scaled'), true).width).toBeCloseTo(1.1 * 0.9884 * (10 / 0.75), 10);
+    });
+
+    // The tables of a font of Windows measure a Word document that an open font draws (the twenty-ninth check): its
+    // glyphs are drawn scaled across to Word's advances, so that they neither touch nor leave Word's gaps.
+    it('scales the glyphs an open font draws to the advances of the face that measures them', () => {
+        expect(FontCache.getFontFileDrawScale('a', style('Windows').fontString)).toBeCloseTo(0.5 / 0.45, 10);
+        expect(FontCache.getFontFileDrawScale('ab', style('Windows').fontString)).toBeCloseTo(1.1 / 1.05, 10);
+        // a character drawn with no tables, and the faces that draw themselves, keep their drawing
+        expect(FontCache.getFontFileDrawScale('a ', style('Windows').fontString)).toBeUndefined();
+        expect(FontCache.getFontFileDrawScale('ab', style('Fake').fontString)).toBeUndefined();
+        expect(FontCache.getFontFileDrawScale('ab', style('Other').fontString)).toBeUndefined();
     });
 
     it('measures on the canvas a text with a character the tables do not have, and the documents that are not Word', () => {

@@ -354,6 +354,12 @@ export interface IDocumentSkeletonGlyph {
     xOffset: number; // xOffset, adjust text align in glyph
     /** Automatic CJK/Latin gaps on the left and right; omitted at a wrapped line edge. */
     autoSpacing?: [number, number];
+    /**
+     * How much wider the glyph is drawn than the face drawing it makes it: the tables of a font of Windows or Office
+     * measure it and an open font draws it (FontCache.getFontFileDrawScale), so the drawing is scaled across to the
+     * advance Word gives it. Omitted when 1.
+     */
+    fontDrawScale?: number;
     /** Left-side punctuation space removed during shaping, restorable at a new line boundary. */
     leadingPunctuationCompression?: number;
     left: number; // left

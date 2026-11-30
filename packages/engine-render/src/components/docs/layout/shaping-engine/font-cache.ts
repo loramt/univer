@@ -111,6 +111,13 @@ export interface IFontGlyphMetrics {
     extent(codePoint: number): readonly [number, number] | undefined;
     /** The kerning of the face between two code points it has, in font units (its GPOS kerning, else its kern table). */
     kerning(left: number, right: number): number;
+    /**
+     * For a face the page measures but draws with another one (the tables of a font of Windows or Office, drawn with the
+     * open font that stands in for its family): the advance of the glyph the page draws for a code point, in ems of the
+     * font size, or undefined when it draws it with no tables. The glyph is drawn scaled across to this face's advance
+     * (getFontFileDrawScale), so that it ends where the next one begins.
+     */
+    drawnAdvance?(codePoint: number): number | undefined;
 }
 
 /**
@@ -195,6 +202,8 @@ export class FontCache {
     /** The metrics of texts from the font files, by font at 1000 pt and text: null when a code point has no tables. */
     private static _fontFileTextCache = new Map<string, Map<string, IFontFileTextMetrics | null>>();
 
+    private static _fontFileDrawScaleCache = new Map<string, Map<string, number | null>>();
+
     /** The line metrics resolved for each font, by its key at 1000 pt: what a layout Worker, without the page, receives. */
     private static _lineMetricsCache = new Map<string, IFontLineMetrics>();
 
@@ -218,12 +227,14 @@ export class FontCache {
     static setFontGlyphMetricsResolver(resolver: FontGlyphMetricsResolver | null): void {
         this._glyphMetricsResolver = resolver;
         this._fontFileTextCache.clear();
+        this._fontFileDrawScaleCache.clear();
         this._metricsRevision++;
     }
 
     /** Forgets the measures from the font files, for a page whose faces gained tables (a subset that arrived). */
     static invalidateFontFileMetrics(): void {
         this._fontFileTextCache.clear();
+        this._fontFileDrawScaleCache.clear();
         this._metricsRevision++;
     }
 
@@ -304,6 +315,52 @@ export class FontCache {
             }
             byText = new Map();
             this._fontFileTextCache.set(key, byText);
+        }
+        byText.set(content, result);
+        return result ?? undefined;
+    }
+
+    /**
+     * How much wider than the glyphs the page draws a text is, as the font files measure it: the advance of its faces
+     * over that of the faces drawing it (IFontGlyphMetrics.drawnAdvance), or undefined when the faces measuring it draw
+     * it themselves or the page has no tables for one of them. A Word document in a font of Windows or Office is laid
+     * out with the advances of that font and drawn with an open one: its glyphs are drawn scaled across by this, each
+     * as wide as in Word, neither touching the next one nor leaving a gap Word does not leave.
+     */
+    static getFontFileDrawScale(content: string, fontString: string): number | undefined {
+        if (!this._glyphMetricsResolver || content.length === 0) {
+            return undefined;
+        }
+        const key = getNormalFontKey(fontString);
+        let byText = this._fontFileDrawScaleCache.get(key);
+        const cached = byText?.get(content);
+        if (cached !== undefined) {
+            return cached ?? undefined;
+        }
+        const font = parseFontString(key);
+        let result: number | null = null;
+        if (font) {
+            let measured = 0;
+            let drawn = 0;
+            for (const character of content) {
+                const codePoint = character.codePointAt(0)!;
+                const face = this._glyphFace(font, codePoint);
+                const drawnAdvance = face?.drawnAdvance?.(codePoint);
+                if (!face || drawnAdvance == null) {
+                    drawn = 0;
+                    break;
+                }
+                measured += face.advance(codePoint)! * (face.sizeAdjust ?? 1) / face.unitsPerEm;
+                drawn += drawnAdvance;
+            }
+            result = drawn > 0 && measured > 0 ? measured / drawn : null;
+        }
+        if (!byText) {
+            if (this._fontFileDrawScaleCache.size >= 1024) {
+                this._fontFileDrawScaleCache.clear();
+            }
+            byText = new Map();
+            this._fontFileDrawScaleCache.set(key, byText);
         }
         byText.set(content, result);
         return result ?? undefined;

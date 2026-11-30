@@ -30,7 +30,7 @@ import { CheckboxShape, isCheckboxGlyph } from '../../../shape/checkbox';
 import { DocumentsSpanAndLineExtensionRegistry } from '../../extension';
 import { getDocCustomGlyphRenderer, getDocCustomGlyphStrokeRenderer } from '../custom-glyph-renderer';
 import { docExtension } from '../doc-extension';
-import { getTextHorizontalScale } from '../layout/model/glyph';
+import { getGlyphPaintScale } from '../layout/model/glyph';
 import { FontCache } from '../layout/shaping-engine/font-cache';
 import { getColorStyleForCanvas } from '../layout/style/color';
 import { getPreloadedDocumentImage } from './document-image-preload';
@@ -508,7 +508,7 @@ export class FontAndBaseLine extends docExtension {
         const VERTICAL_DEG = 90;
 
         const isVertical = vertexAngle === VERTICAL_DEG && centerAngle === VERTICAL_DEG;
-        const horizontalScale = getTextHorizontalScale(glyph.ts?.sa);
+        const horizontalScale = getGlyphPaintScale(glyph);
 
         if (isVertical && !renderConfig?.stackedText && !cjk.hasCJK(content)) {
             ctx.save();
@@ -697,7 +697,7 @@ export class FontAndBaseLine extends docExtension {
         // Field resolution can replace content after shaping; never paint offsets belonging to the old text.
         if (textSpacing?.content === content) {
             for (const segment of textSpacing.segments) {
-                this._paintText(ctx, glyph, segment.content, x + segment.left / getTextHorizontalScale(glyph.ts?.sa), y);
+                this._paintText(ctx, glyph, segment.content, x + segment.left / getGlyphPaintScale(glyph), y);
             }
         } else {
             this._paintText(ctx, glyph, content, x, y);

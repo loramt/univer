@@ -126,6 +126,14 @@ export function getGlyphGroupFontBoundingBox(
 export function getTextHorizontalScale(percent?: number): number {
     return percent != null && Number.isFinite(percent) && percent > 0 ? percent / 100 : 1;
 }
+
+/**
+ * The horizontal scale a glyph is drawn at: the character scale of its run (w:w) and the scale that makes the glyph
+ * of the open font drawing it as wide as the face measuring it (fontDrawScale).
+ */
+export function getGlyphPaintScale(glyph: IDocumentSkeletonGlyph): number {
+    return getTextHorizontalScale(glyph.ts?.sa) * (glyph.fontDrawScale ?? 1);
+}
 // Whether the glyph is justifiable.
 export function isJustifiable(
     content: string
@@ -687,6 +695,13 @@ export function _createSkeletonWordOrLetter(
         }
     }
 
+    // A Word document laid out with the tables of a font of Windows or Office and drawn with an open font: the glyph is
+    // drawn as wide as Word's (FontCache.getFontFileDrawScale)
+    const fontDrawScale = fontStyle.fontFileMetrics === true && streamType === DataStreamTreeTokenType.LETTER &&
+        glyphType !== GlyphType.TAB && !config.stackedText
+        ? FontCache.getFontFileDrawScale(content, fontStyle.fontString)
+        : undefined;
+
     const adjustability = hasFixedTextAdvance || config.stackedText
         ? {
             stretchability: [0, 0] as [number, number],
@@ -715,6 +730,7 @@ export function _createSkeletonWordOrLetter(
             : {}),
         ...(spacing && spacing.segments.length > 1 ? { textSpacing: spacing } : {}),
         ...(eastAsiaFontFamily ? { eastAsianFont: true } : {}),
+        ...(fontDrawScale != null && Math.abs(fontDrawScale - 1) > 1e-6 ? { fontDrawScale } : {}),
     };
 }
 

@@ -262,6 +262,31 @@ describe('Glyph utils test cases', () => {
         expect(standIn.eastAsianFont).toBeUndefined();
     });
 
+    it('draws a letter of a Word document as wide as the face that measured it, when another face draws it', () => {
+        // The tables of a font of Windows measure the letters of a Word document that an open font draws (the
+        // twenty-ninth check): the letter keeps the scale its drawing takes to be as wide as Word's.
+        const textStyle: ITextStyle = { ff: 'Tahoma', fs: 11 };
+        const policy = getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL);
+        const fontStyle = { ...getFontStyleString(textStyle), fontFileMetrics: true };
+        const config = { textStyle, fontStyle, charSpace: 0, snapToGrid: BooleanNumber.FALSE, documentCompatibilityPolicy: policy };
+        const face = { unitsPerEm: 1000, advance: () => 600, extent: () => [-200, 800] as const, kerning: () => 0 };
+        const resolve = (drawn?: number) => FontCache.setFontGlyphMetricsResolver((family) => family === 'Tahoma'
+            ? { ...face, ...(drawn == null ? {} : { drawnAdvance: () => drawn }) } as unknown as IFontGlyphMetrics
+            : undefined);
+        onTestFinished(() => FontCache.setFontGlyphMetricsResolver(null));
+
+        resolve(0.5);
+        const scaled = createSkeletonLetterGlyph('m', config);
+        expect(scaled.width).toBeCloseTo(0.6 * (11 / 0.75), 10);
+        expect(scaled.fontDrawScale).toBeCloseTo(1.2, 10);
+        // the face draws itself: no scale, nor for a document whose letters the canvas measures
+        resolve();
+        expect(createSkeletonLetterGlyph('m', config).fontDrawScale).toBeUndefined();
+        resolve(0.5);
+        expect(createSkeletonLetterGlyph('m', { ...config, fontStyle: { ...fontStyle, fontFileMetrics: false } }).fontDrawScale)
+            .toBeUndefined();
+    });
+
     it('counts punctuation compression separately from authored and automatic spacing', () => {
         const glyphs = ['，', '“', '”', '・', ' ', '　', '中'].map((content) => ({
             content,

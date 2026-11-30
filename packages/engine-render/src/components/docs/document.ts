@@ -191,18 +191,28 @@ function resolveHeaderFooterFieldGlyphGroup(
         }
         const font = glyph.fontStyle?.fontString;
         let widthDelta = -glyph.width;
+        const fromFiles = context.viewModel?.getDataModel()?.documentStyle?.documentFlavor === DocumentFlavor.TRADITIONAL;
         if (result.content) {
             // The value of the field is measured as the layout measured the text it laid out: from the font files in
             // a Word document, on the canvas otherwise (a page number in a footer moved 0.00036 pt between systems).
             const size = glyph.fontStyle?.fontSize ?? 0;
-            const fromFiles = context.viewModel?.getDataModel()?.documentStyle?.documentFlavor === DocumentFlavor.TRADITIONAL;
             widthDelta = font
                 ? (FontCache.measureTextWidth(result.content, font, size, fromFiles) - FontCache.measureTextWidth(glyph.fieldLayoutContent ?? glyph.content, font, size, fromFiles))
                 * getTextHorizontalScale(glyph.ts?.sa)
                 : 0;
         }
         const width = Math.max(0, glyph.width + widthDelta);
-        return { ...result, width, bBox: { ...glyph.bBox, width: Math.max(0, glyph.bBox.width + widthDelta) } };
+        // the value drawn as wide as the layout measured it, as the text of the glyph was (fontDrawScale)
+        const fontDrawScale = fromFiles && glyph.fontStyle?.fontFileMetrics === true && font && result.content
+            ? FontCache.getFontFileDrawScale(result.content, font)
+            : undefined;
+        const { fontDrawScale: _scale, ...rest } = result;
+        return {
+            ...rest,
+            ...(fontDrawScale != null && Math.abs(fontDrawScale - 1) > 1e-6 ? { fontDrawScale } : {}),
+            width,
+            bBox: { ...glyph.bBox, width: Math.max(0, glyph.bBox.width + widthDelta) },
+        };
     });
     if (resolved.every((glyph, i) => glyph === glyphGroup[i])) {
         return glyphGroup;
