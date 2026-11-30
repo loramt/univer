@@ -95,14 +95,61 @@ describe('line-adjustment', () => {
         }
     });
 
+    // Word 365, probe spazi-giustificati of the bench (T1): a space after a tab at the start of a justified line keeps
+    // its width, as the space a paragraph begins with; the engine widened it 1.22 pt as the others.
+    it('keeps the spaces after a tab before the first word of a justified line at their width', () => {
+        const measure = vi.spyOn(FontCache, 'getTextSize').mockImplementation((text) => ({
+            width: text === '\r' ? 0 : text.length * 8,
+            ba: 10,
+            bd: 4,
+            aba: 10,
+            abd: 4,
+            sp: 0,
+            sbr: 0,
+            sbo: 0,
+            spr: 0,
+            spo: 0,
+        }));
+        const text = '\t aa bb cc dd ee ff gg hh ii jj kk ll';
+        const bed = createParagraphLayoutTestBed(text, {
+            documentStyle: {
+                documentFlavor: DocumentFlavor.TRADITIONAL,
+                compatibilitySettings: { compatibilityMode: 15 },
+                pageSize: { width: 262, height: 600 },
+                marginLeft: 0,
+                marginRight: 0,
+                textStyle: { lang: 'en-US', altLang: 'en-US' },
+            },
+            body: { paragraphs: [{ startIndex: text.length, paragraphStyle: { horizontalAlign: HorizontalAlign.JUSTIFIED } }] },
+        });
+        try {
+            const shaped = shaping(bed.ctx, `${text}\r`, bed.viewModel, bed.paragraphNode, bed.sectionBreakConfig);
+            const pages = lineBreaking(bed.ctx, bed.viewModel, shaped, bed.curPage, bed.paragraphNode, bed.sectionBreakConfig, null);
+            lineAdjustment(pages, bed.viewModel, bed.paragraphNode, bed.sectionBreakConfig);
+            const lines = pages.flatMap((page) => page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines)));
+            expect(lines.length).toBeGreaterThan(1);
+            const glyphs = lines[0].divides[0].glyphGroup;
+            expect(glyphs[0].content).toBe('\t');
+            expect(glyphs[1].content).toBe(' ');
+            expect(glyphs[1].width).toBeCloseTo(8);
+            const widened = glyphs.slice(2, -1).filter((glyph) => glyph.content === ' ');
+            expect(widened.length).toBeGreaterThan(3);
+            expect(widened.every((glyph) => glyph.width > 8 + 0.1)).toBe(true);
+        } finally {
+            measure.mockRestore();
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+            clearFontCreateConfigCache();
+        }
+    });
+
     // The Mosaico of Golden Group (mode 15): Word keeps a no-break space, and the space a paragraph begins with, at
-    // their width while the other spaces of a justified line widen or narrow.
-    it.each([
-        { mode: 15, content: 'aa\u00A0bb cc dd ee ff gg hh', nbsp: 8, start: false },
-        { mode: 15, content: ' aa bb cc dd ee ff gg hh', nbsp: 8, start: true },
-        { mode: 14, content: 'aa\u00A0bb cc dd ee ff gg hh', nbsp: undefined, start: false },
-        { mode: 14, content: ' aa bb cc dd ee ff gg hh', nbsp: undefined, start: true },
-    ])('keeps no-break and leading spaces of a justified line at their width in mode 15: %j', ({ mode, content, nbsp, start }) => {
+    // their width while the other spaces of a justified line widen or narrow; in every mode (probes
+    // spazi-giustificati-15, -14, -12 and -11 of the bench, the same positions in the four).
+    it.each([15, 14, 12, 11].flatMap((mode) => [
+        { mode, content: 'aa\u00A0bb cc dd ee ff gg hh', start: false },
+        { mode, content: ' aa bb cc dd ee ff gg hh', start: true },
+    ]))('keeps no-break and leading spaces of a justified line at their width: %j', ({ mode, content, start }) => {
         const measure = vi.spyOn(FontCache, 'getTextSize').mockImplementation((text) => ({
             width: text === '\r' ? 0 : text.length * 8,
             ba: 10,
@@ -140,11 +187,8 @@ describe('line-adjustment', () => {
             const widened = glyphs.slice(0, -1).filter((glyph) => glyph.content === ' ' && glyph !== kept);
             expect(widened.length).toBeGreaterThan(5);
             expect(widened.every((glyph) => glyph.width > 8 + 0.1)).toBe(true);
-            if (mode === 15) {
-                expect(kept.width).toBeCloseTo(nbsp ?? 8);
-            } else {
-                expect(kept.width).toBeGreaterThan(8 + 0.1);
-            }
+            expect(kept.width).toBeCloseTo(8);
+            expect(mode).toBeGreaterThan(10);
         } finally {
             measure.mockRestore();
             bed.viewModel.dispose();

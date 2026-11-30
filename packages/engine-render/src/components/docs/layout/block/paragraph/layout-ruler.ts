@@ -164,7 +164,8 @@ function isGlyphGroupBeyondDivideWidth(
     includeParagraphMark = false,
     justifyWordSpacing = false,
     wordCompatibilityMode?: number,
-    allowLegacyClosingParen = false
+    allowLegacyClosingParen = false,
+    paragraphLineStart = false
 ) {
     let trailingIndex = glyphGroup.length - 1;
     while (trailingIndex >= 0 && (
@@ -228,12 +229,22 @@ function isGlyphGroupBeyondDivideWidth(
         while (lastTab >= 0 && preceding[lastTab].glyphType !== GlyphType.TAB) {
             lastTab--;
         }
+        // Word neither narrows nor widens the spaces before the first word of the justified part of the line, at the
+        // start of a paragraph or after its last tab (fixJustificationSpaces of line-adjustment): they do not count
+        // here either. The Mosaico of Golden Group, page 362: a paragraph that begins with a space kept "fino" on its
+        // first line by narrowing that space too; Word moves it.
+        let firstWord = lastTab + 1;
+        if (lastTab >= 0 || paragraphLineStart) {
+            while (firstWord < preceding.length && preceding[firstWord].content === DataStreamTreeTokenType.SPACE) {
+                firstWord++;
+            }
+        }
         // Word (compatibility mode 15 and later) keeps the group on a justified line, including the
         // terminal line without punctuation, when two conditions hold:
         // - every space is narrowed by at most one quarter of its width;
         // - each space is narrowed by at most half of what each space of the shorter line would widen (a share just
         //   above half: WORD_JUSTIFIED_NARROWING_RATIO).
-        const lineSpaces = preceding.slice(lastTab + 1);
+        const lineSpaces = preceding.slice(firstWord);
         const spaces = [...lineSpaces, ...glyphGroup.slice(0, trailingIndex + 1)]
             .filter((glyph) => glyph.content === DataStreamTreeTokenType.SPACE);
         const shrink = spaces.reduce((sum, glyph) => sum + glyph.width / 4, 0) - trailingSpace / 4;
@@ -685,7 +696,8 @@ function _fitGlyphsToDivide(
         !isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy),
         justifyWordSpacing,
         wordCompatibilityMode,
-        legacyWordLayout && paragraphConfig.paragraphStyle?.hangingPunctuation !== BooleanNumber.FALSE
+        legacyWordLayout && paragraphConfig.paragraphStyle?.hangingPunctuation !== BooleanNumber.FALSE,
+        divide.parent?.paragraphStart === true && divide.parent.divides[0] === divide
     );
     return {
         preOffsetLeft,

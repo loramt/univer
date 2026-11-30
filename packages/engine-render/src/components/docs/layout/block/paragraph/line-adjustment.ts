@@ -240,16 +240,22 @@ function getAlignmentDivide(divide: IDocumentSkeletonDivide, afterLastTab = fals
 }
 
 /**
- * The spaces Word neither widens nor narrows in a justified line of a Word document in compatibility mode 15: the
- * no-break spaces, and the spaces the first line of a paragraph begins with. In the Mosaico of Golden Group they keep
- * their width (2.5-3.3 pt) while the other spaces of their line widen to 5.5 or 8.2 pt, and the engine widened them
- * as the others: the words after them were up to 7.5 pt from Word's (pages 14, 15, 200, 237, 274...; 25, 148, 149,
- * 264, 362, 363). Their adjustability goes to nothing, so the line takes its width from the other spaces. The earlier
- * modes keep the old behavior until the probes spazi-giustificati-14, -12 and -11 say what Word does there.
+ * The spaces Word neither widens nor narrows in a justified line of a Word document: the no-break spaces, the spaces
+ * the first line of a paragraph begins with, and those after the last tab of a line before its first word. In the
+ * Mosaico of Golden Group they keep their width (2.5-3.3 pt) while the other spaces of their line widen to 5.5 or 8.2
+ * pt, and the engine widened them as the others: the words after them were up to 7.5 pt from Word's (pages 14, 15,
+ * 200, 237, 274...; 25, 148, 149, 264, 362, 363). Their adjustability goes to nothing, so the line takes its width
+ * from the other spaces. Word 365 does the same in every compatibility mode (probes spazi-giustificati-15, -14, -12 and
+ * -11: the same positions in the four), and the line breaks count only the other spaces (isGlyphGroupBeyondDivideWidth).
  */
 function fixJustificationSpaces(line: IDocumentSkeletonLine, divideIndex: number, divide: IDocumentSkeletonDivide, alignmentDivide: IDocumentSkeletonDivide): void {
     const { glyphGroup } = alignmentDivide;
-    const leading = line.paragraphStart && divideIndex === 0 && alignmentDivide.glyphGroup[0] === divide.glyphGroup[0];
+    // the spaces before the first word of the justified part of the line: at the start of a paragraph, or after the
+    // last tab of the line (Word 365, probe spazi-giustificati: a space after a tab at the start of a line keeps its
+    // width, 1.22 pt narrower than the engine made it)
+    const first = divide.glyphGroup.indexOf(glyphGroup[0]);
+    const afterTab = first > 0 && divide.glyphGroup[first - 1].glyphType === GlyphType.TAB;
+    const leading = afterTab || (line.paragraphStart && divideIndex === 0 && first === 0);
     let start = true;
     for (const glyph of glyphGroup) {
         const content = glyph.content;
@@ -529,7 +535,7 @@ export function lineAdjustment(
     const justifiedWesternHanging = traditional && !(wordCompatibilityMode >= 11 && wordCompatibilityMode < 15)
         && resolvedParagraphStyle.hangingPunctuation === BooleanNumber.TRUE
         && (horizontalAlign === HorizontalAlign.JUSTIFIED || horizontalAlign === HorizontalAlign.BOTH);
-    const fixedJustificationSpaces = traditional && wordCompatibilityMode >= 15;
+    const fixedJustificationSpaces = traditional;
     for (const page of pages) {
         for (const section of page.sections) {
             for (const column of section.columns) {

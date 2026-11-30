@@ -4323,9 +4323,35 @@ describe('layout-ruler', () => {
             false,
             true
         );
-        expect(fits([createGlyph('(d)', 16), tab, space, space])).toBe(true);
+        // the spaces after the tab before the first word keep their width in Word (probe spazi-giustificati of the
+        // bench, T1), so they do not narrow either; those between the words after it do
+        expect(fits([createGlyph('(d)', 16), tab, space, space])).toBe(false);
+        expect(fits([createGlyph('(d)', 16), tab, createGlyph('aa', 8), space, space])).toBe(true);
         expect(fits([createGlyph(' ', 40), tab, space])).toBe(false);
         expect(fits([space, tab])).toBe(false);
+    });
+
+    it('does not narrow the spaces a paragraph begins with to keep a word on its first line, as Word', () => {
+        // The Mosaico of Golden Group, page 362: a justified paragraph that begins with a space kept "fino" on its
+        // first line by narrowing that space too; Word keeps the space at its width and moves the word.
+        const space = createGlyph(' ', 4);
+        const fits = (preceding: IDocumentSkeletonGlyph[], paragraphLineStart: boolean): boolean => !__testing.isGlyphGroupBeyondDivideWidth(
+            [createGlyph('word', 20)],
+            preceding.reduce((sum, glyph) => sum + glyph.width, 0),
+            preceding.reduce((sum, glyph) => sum + glyph.width, 0) + 17.5,
+            false,
+            preceding,
+            true,
+            0,
+            false,
+            true,
+            15,
+            false,
+            paragraphLineStart
+        );
+        const line = [space, createGlyph('aa', 8), space, createGlyph('bb', 8), space];
+        expect(fits(line, false)).toBe(true);
+        expect(fits(line, true)).toBe(false);
     });
 
     it('keeps a compressed terminal line after a label tab and preserves its fixed prefix', () => {
