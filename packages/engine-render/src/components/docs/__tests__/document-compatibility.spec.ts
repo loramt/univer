@@ -426,6 +426,27 @@ describe('Word document script offsets', () => {
         expect(offsets(family, size, BaselineOffset.SUBSCRIPT, ascent, descent)!.subscript).toBeCloseTo(drop * 4 / 3, 9);
     });
 
+    it.each([
+        // probes apici-grandi-corpi and apici-facce (AP1 of the twenty-third check): Arial and Times New Roman raise a
+        // superscript to the top of the em, not to the ascent of their lines (0.938 and 0.9336), Segoe UI to 1.074
+        ['Arial', 50, 17.5, 0.938, 0.2119],
+        ['Arial', 60, 21, 0.938, 0.2119],
+        ['Arial', 72, 25, 0.938, 0.2119],
+        ['Times New Roman', 13, 4.5, 0.9336, 0.2163],
+        ['Times New Roman', 24, 8.5, 0.9336, 0.2163],
+        ['Segoe UI', 30, 11, 1.0791, 0.251],
+    ])('raises a superscript of %s at %s pt by %s pt, as Word aligns it', (family, size, raise, ascent, descent) => {
+        expect(offsets(family, size, BaselineOffset.SUPERSCRIPT, ascent, descent)!.superscript).toBeCloseTo(raise * 4 / 3, 9);
+    });
+
+    it.each([
+        // apici-facce: a subscript of Times New Roman drops by a descent of 0.204, not 0.2163 of its line
+        ['Times New Roman', 24, 2, 0.9336, 0.2163],
+        ['Times New Roman', 40, 2.5, 0.9336, 0.2163],
+    ])('lowers a subscript of %s at %s pt by %s pt, as Word aligns it', (family, size, drop, ascent, descent) => {
+        expect(offsets(family, size, BaselineOffset.SUBSCRIPT, ascent, descent)!.subscript).toBeCloseTo(drop * 4 / 3, 9);
+    });
+
     it('keeps the measured offsets without line metrics, and outside Word documents', () => {
         const style: ITextStyle = { ff: 'Queens Park', fs: 10, va: BaselineOffset.SUPERSCRIPT };
         const fontStyle = getDocumentFontStyle(style, undefined, undefined, traditional);
