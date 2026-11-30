@@ -4688,6 +4688,52 @@ describe('layout-ruler', () => {
         }
     });
 
+    it.each([
+        ['a picture as wide as two of its height', { width: 30, height: 15 }, undefined, 96],
+        ['a square picture, which ends before the left indent', { width: 15, height: 15 }, undefined, 48],
+        ['a wide picture and a tab stop of the paragraph after it', { width: 30, height: 15 }, 60, 60],
+    ])('takes the text after a Word number wider than its hanging indent to the next tab stop, %s', (_label, imageSize, tabStop, textStart) => {
+        // PB1 of the eighteenth check, sonda pallini-immagine: a picture bullet at 12 pt is 12.8 px high (four fifths
+        // of the font size), 25.6 px wide at a ratio of two, and from the hanging indent at 24 px it ends past the left
+        // indent at 48 px; the tab after the number takes the text to the next stop, as a number of characters that
+        // long would, instead of laying the picture over its first letter.
+        const bed = createParagraphLayoutTestBed('Item');
+        try {
+            const { ctx, paragraphNode, sectionBreakConfig, curPage } = bed;
+            sectionBreakConfig.documentCompatibilityPolicy = getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL);
+            sectionBreakConfig.defaultTabStop = 48;
+            const shaped = shaping(ctx, paragraphNode.content!, ctx.viewModel, paragraphNode, sectionBreakConfig);
+            const paragraphConfig = {
+                paragraphIndex: paragraphNode.endIndex,
+                paragraphStyle: {
+                    indentStart: { v: 48 },
+                    hanging: { v: 24 },
+                    ...(tabStop == null ? {} : { tabStops: [{ offset: tabStop, alignment: TabStopAlignment.START }] }),
+                },
+                bulletSkeleton: {
+                    listId: 'word-picture-bullet',
+                    symbol: '\u2022',
+                    ts: { ff: 'Symbol', fs: 12 },
+                    startIndexItem: 1,
+                    paragraphProperties: { indentStart: { v: 48 }, hanging: { v: 24 } },
+                    nestingLevel: { startNumber: 0, glyphFormat: '\u2022', paragraphProperties: {} },
+                    imageSource: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=',
+                    imageSize,
+                },
+            } as IParagraphConfig;
+            const pages = layoutParagraph(ctx, shaped[0].glyphs, [curPage], sectionBreakConfig, paragraphConfig, true);
+            const divide = pages[0].sections[0].columns[0].lines[0].divides[0];
+            const bullet = divide.glyphGroup[0];
+            const text = divide.glyphGroup.find((glyph) => glyph.content === 'I')!;
+            expect(divide.left + divide.paddingLeft).toBeCloseTo(24);
+            expect(bullet.picture?.width).toBeCloseTo(12.8 * imageSize.width / imageSize.height);
+            expect(divide.left + divide.paddingLeft + text.left).toBeCloseTo(textStart);
+        } finally {
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+
     it.each([0, 40, 100].flatMap((indentEnd) =>
         [false, true].flatMap((field) => [0, 1 / 15].map((roundoff) => ({ indentEnd, field, roundoff })))
     ))('honors a right tab beyond the paragraph right indent ($indentEnd, field: $field, roundoff: $roundoff)', ({ indentEnd, field, roundoff }) => {

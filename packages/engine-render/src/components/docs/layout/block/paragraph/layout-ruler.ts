@@ -365,6 +365,30 @@ export function layoutParagraph(
                     ? hangingWidth
                     : Math.max(bulletGlyph.width, hangingWidth);
             }
+            // Word follows a number with a tab (w:suff, a tab by default, which the converter leaves to this room): a
+            // number that ends past its room, a picture bullet as the characters of a number, takes the text to the
+            // next tab stop after it, of the paragraph or of the default grid, and does not lie over it (PB1 of the
+            // eighteenth check: the wide picture bullets of sonda pallini-immagine at 12, 16 and 24 pt covered the
+            // first letter of their item).
+            if (!wordSeparator && !emptyNumber && charSpaceApply > 0 &&
+                isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy)) {
+                const style = paragraphConfig.paragraphStyle;
+                const origin = __getIndentPadding(
+                    style.indentFirstLine,
+                    style.hanging,
+                    style.indentStart,
+                    style.indentEnd,
+                    charSpaceApply,
+                    true
+                ).paddingLeft;
+                const end = origin + (bulletGlyph.xOffset ?? 0) + bulletGlyph.bBox.width;
+                if (end > origin + bulletGlyph.width + 1e-6) {
+                    const stop = (getParagraphTabStops(ctx, sectionBreakConfig, paragraphConfig) ?? [])
+                        .filter((stop) => !stop.clear && stop.offset > end)
+                        .sort((left, right) => left.offset - right.offset)[0];
+                    bulletGlyph.width = (stop?.offset ?? (Math.floor(end / charSpaceApply) + 1) * charSpaceApply) - origin;
+                }
+            }
 
             if (wordSeparator) {
                 const style = paragraphConfig.paragraphStyle;
