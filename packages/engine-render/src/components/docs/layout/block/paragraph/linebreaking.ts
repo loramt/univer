@@ -70,6 +70,7 @@ import { getLineWrapSplits } from '../../model/line';
 import { createSkeletonPage, getNextSkeletonPageNumber } from '../../model/page';
 import { setColumnFullState } from '../../model/section';
 import { getFontCreateConfig, getLastNotFullColumnInfo, getLastSection, getLineHeightConfig, getNumberUnitValue, hasSameParagraphBorderSet, isBlankColumn } from '../../tools';
+import { getRowsKeptWithParagraph } from '../table';
 import { dealWithBullet, generateOrderedListSymbol } from './bullet';
 import { isNonFlowFloatingAnchor, layoutParagraph } from './layout-ruler';
 
@@ -1823,10 +1824,53 @@ function _createMoveDividesCheck(
     return check;
 }
 
+/**
+ * K12: the last row of the table of a paragraph (its first block) that keeps with the next one goes to the page where
+ * the paragraph's text starts, when that is a later page (getRowsKeptWithParagraph): the body is laid out again from
+ * the paragraph before the table, the table opening a page at those rows (tableRowsOpeningPage). Only in the body, which
+ * can be laid out again from a paragraph, and once for each table and rows.
+ */
+function _keepLastRowsWithParagraph(
+    ctx: ILayoutContext,
+    allPages: IDocumentSkeletonPage[],
+    paragraphNode: DataStreamTreeNode,
+    paragraphConfig: IParagraphConfig | undefined
+): boolean {
+    const tableNode = paragraphNode.children[0];
+    if (tableNode?.nodeType !== DataStreamTreeNodeType.TABLE) {
+        return false;
+    }
+    const slices = (paragraphConfig?.skeTablesInParagraph ?? [])
+        .map(({ table }) => table)
+        .filter((table) => table.parent != null);
+    const firstLine = _getParagraphLineRefs(allPages, paragraphNode.endIndex)[0];
+    if (slices.length === 0 || firstLine == null) {
+        return false;
+    }
+    // the table opens its page when nothing of the stream before it is there
+    const start = paragraphNode.startIndex;
+    const tablePage = slices[0].parent!;
+    const opensPage = !(tablePage.sections ?? []).some((section) => section.columns.some((column) =>
+        column.lines.some((line) => line.paragraphIndex < start))) &&
+        ![...(tablePage.skeTables?.values() ?? [])].some((table) => table.st < start - 1);
+    const kept = getRowsKeptWithParagraph(tableNode.children, ctx.viewModel, slices, firstLine.page, opensPage);
+    const known = ctx.tableRowsOpeningPage?.get(tableNode.startIndex);
+    const before = start - 1;
+    if (kept === undefined || known === kept || known === 'table' ||
+        ctx.viewModel.getBody()?.dataStream[before] !== DataStreamTreeTokenType.PARAGRAPH) {
+        return false;
+    }
+    (ctx.tableRowsOpeningPage ??= new Map()).set(tableNode.startIndex, kept);
+    ctx.isDirty = true;
+    ctx.layoutStartPointer[''] = Math.min(before, ctx.layoutStartPointer[''] ?? Number.POSITIVE_INFINITY);
+    return true;
+}
+
 interface IApplyPaginationConstraintsParams {
     ctx: ILayoutContext;
     allPages: IDocumentSkeletonPage[];
     curPage: IDocumentSkeletonPage;
+    paragraphNode: DataStreamTreeNode;
     endIndex: number;
     explicitStructuralBreak: boolean;
     forcePageBreakBefore: boolean;
@@ -1842,6 +1886,7 @@ function _applyPaginationConstraints({
     ctx,
     allPages,
     curPage,
+    paragraphNode,
     endIndex,
     explicitStructuralBreak,
     forcePageBreakBefore,
@@ -1950,6 +1995,8 @@ function _applyPaginationConstraints({
             ctx.isDirty = true;
             ctx.layoutStartPointer[''] = Math.min(refusedFrom, ctx.layoutStartPointer[''] ?? Number.POSITIVE_INFINITY);
             ctx.paragraphsOpenNewPage.add(refusedFrom);
+        } else if (tableSkeleton != null && curPage.type === DocumentSkeletonPageType.BODY && curPage.segmentId === '') {
+            _keepLastRowsWithParagraph(ctx, allPages, paragraphNode, segmentParagraphCache.get(endIndex));
         }
     }
     if (moved) {
@@ -2057,6 +2104,7 @@ export function lineBreaking(
         ctx,
         allPages,
         curPage,
+        paragraphNode,
         endIndex,
         explicitStructuralBreak: explicitStructuralBreak || allPages.slice(1).some((page) => page.isExplicitPageBreak),
         forcePageBreakBefore,

@@ -822,9 +822,12 @@ export function createTableSkeletons(
 ): ISlicedTableSkeletonParams {
     const skeTables: IDocumentSkeletonTable[] = [];
     const { startIndex, endIndex, children: rowNodes } = tableNode;
+    // the last rows kept with the paragraph after the table that go to its page (getRowsKeptWithParagraph)
+    const keptWithParagraph = ctx.tableRowsOpeningPage?.get(startIndex);
     const precomputedSliced = precomputedSlicedTableSkeletons.get(ctx)?.get(tableNode);
     if (
         precomputedSliced != null &&
+        keptWithParagraph == null &&
         Math.abs(precomputedSliced.availableHeight - availableHeight) < 0.01
     ) {
         precomputedSlicedTableSkeletons.get(ctx)?.delete(tableNode);
@@ -906,9 +909,9 @@ export function createTableSkeletons(
         return { slices, createCache };
     };
 
-    let room = availableHeight;
-    let opening: ReadonlySet<number> = new Set();
-    let { slices, createCache } = slice(room);
+    let room = keptWithParagraph === 'table' ? 0 : availableHeight;
+    let opening: ReadonlySet<number> = new Set(typeof keptWithParagraph === 'number' ? [keptWithParagraph] : []);
+    let { slices, createCache } = slice(room, opening);
     // The rows kept with the next one that a page would end without it go to the next page, laid out again until none
     // does (getKeepNextOpening).
     for (let passes = 0; keepsRowsWithNext(table, curPage, sectionBreakConfig); passes++) {
@@ -994,8 +997,8 @@ function rowKeepsWithNext(viewModel: DocumentViewModel, rowNode: DataStreamTreeN
  * K6 three rows, K9 a row of three lines that would split goes whole). Rows kept with each other from the top of
  * their page stay as they are (K8, a table of 70 such rows, breaks where it would without them), and so do those
  * from the first row of a table that starts at the top of its page; from the first row of a table that does not,
- * 'table': the table starts on the next page. The last row of a table keeps with the paragraph after it (K12), which
- * this does not model. Undefined where no row goes to the next page.
+ * 'table': the table starts on the next page. The last row of a table keeps with the paragraph after it (K12,
+ * getRowsKeptWithParagraph). Undefined where no row goes to the next page.
  */
 function getKeepNextOpening(
     rowNodes: DataStreamTreeNode[],
@@ -1031,6 +1034,41 @@ function getKeepNextOpening(
         }
     }
     return undefined;
+}
+
+/**
+ * Word keeps the last row of a table with the paragraph after the table when that row keeps with the next one
+ * (rowKeepsWithNext): where the paragraph starts on a later page than the one the last row starts on, the last row
+ * goes to the paragraph's page, with the rows kept with each other up to it, or the whole table when they are all its
+ * rows and it does not open its page (Word 365, probe righe-keepnext2 of the bench, K12: a table of two rows whose last
+ * one keeps with the next, at the foot of a page with no room for the paragraph after it; the last row goes to the
+ * next page). Rows kept with each other from the top of their page stay, as getKeepNextOpening's. Undefined where
+ * nothing moves.
+ */
+export function getRowsKeptWithParagraph(
+    rowNodes: DataStreamTreeNode[],
+    viewModel: DocumentViewModel,
+    slices: IDocumentSkeletonTable[],
+    paragraphPage: IDocumentSkeletonPage,
+    opensPage: boolean
+): number | 'table' | undefined {
+    const last = rowNodes.length - 1;
+    if (last < 0 || !rowKeepsWithNext(viewModel, rowNodes[last])) {
+        return undefined;
+    }
+    const index = slices.findIndex((slice) => slice.rows.some((row) => !row.isRepeatRow && row.index === last));
+    if (index < 0 || slices[index].parent == null || slices[index].parent === paragraphPage) {
+        return undefined;
+    }
+    const rows = slices[index].rows.filter((row) => !row.isRepeatRow);
+    let first = last;
+    while (first > rows[0].index && rowKeepsWithNext(viewModel, rowNodes[first - 1])) {
+        first--;
+    }
+    if (first > rows[0].index) {
+        return first;
+    }
+    return index === 0 && !opensPage ? 'table' : undefined;
 }
 
 function updateTableSkeletonsPosition(

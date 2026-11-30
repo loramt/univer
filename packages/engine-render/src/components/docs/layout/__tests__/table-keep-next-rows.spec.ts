@@ -63,7 +63,12 @@ function tableSource(rows: number): ITable {
  * default), and a paragraph after it; the paragraphs of the rows in `keep` keep with the next, all of them or, with
  * `firstOnly`, the first one of the cell. Returns the rows each page holds.
  */
-function rowsByPage(rows: number, keep: number[], { before = 0, flavor = DocumentFlavor.TRADITIONAL, lines = {} as Record<number, number>, onlyLast = false } = {}): number[][] {
+function rowsByPage(rows: number, keep: number[], options: { before?: number; flavor?: DocumentFlavor; lines?: Record<number, number>; onlyLast?: boolean } = {}): number[][] {
+    return layout(rows, keep, options).pages;
+}
+
+/** As rowsByPage, and the page the paragraph after the table starts on. */
+function layout(rows: number, keep: number[], { before = 0, flavor = DocumentFlavor.TRADITIONAL, lines = {} as Record<number, number>, onlyLast = false } = {}): { pages: number[][]; after: number } {
     Reflect.set(FontCache, '_context', null);
     FontCache.invalidateMetrics(() => true);
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -119,8 +124,14 @@ function rowsByPage(rows: number, keep: number[], { before = 0, flavor = Documen
     const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
     try {
         skeleton.calculate();
-        return skeleton.getSkeletonData()!.pages.map((page) => [...page.skeTables.values()]
-            .flatMap((slice) => slice.rows.filter((part) => !part.isRepeatRow).map((part) => part.index)));
+        const pages = skeleton.getSkeletonData()!.pages;
+        const after = content.length - 1;
+        return {
+            pages: pages.map((page) => [...page.skeTables.values()]
+                .flatMap((slice) => slice.rows.filter((part) => !part.isRepeatRow).map((part) => part.index))),
+            after: pages.findIndex((page) => page.sections.some((section) => section.columns.some((column) =>
+                column.lines.some((line) => line.paragraphIndex === after)))),
+        };
     } finally {
         bed.viewModel.dispose();
         bed.dataModel.dispose();
@@ -182,6 +193,38 @@ describe('a row of a Word table kept with the next one', () => {
         const pages = rowsByPage(3, [0, 1], { before: 20 });
         expect(pages[0]).toEqual([]);
         expect(pages[1]).toEqual([0, 1, 2]);
+    });
+
+    // K12 (probe righe-keepnext2 of the bench): the last row keeps with the paragraph after the table; where that
+    // paragraph goes to the next page, the row goes with it.
+    describe('the last row, kept with the paragraph after the table', () => {
+        // the paragraphs before a table of two rows that leave its rows on the first page and the paragraph after it on
+        // the next one
+        const before = (() => {
+            for (let count = 0; count < 40; count++) {
+                const { pages, after } = layout(2, [], { before: count });
+                if (pages[0].length === 2 && after === 1) {
+                    return count;
+                }
+            }
+            throw new Error('no layout with the table at the foot of the first page');
+        })();
+
+        it('goes to the next page with the paragraph', () => {
+            const { pages, after } = layout(2, [1], { before });
+            expect(pages.slice(0, 2)).toEqual([[0], [1]]);
+            expect(after).toBe(1);
+        });
+
+        it('takes the rows kept with it, the whole table when they are all its rows', () => {
+            const { pages, after } = layout(2, [0, 1], { before });
+            expect(pages.slice(0, 2)).toEqual([[], [0, 1]]);
+            expect(after).toBe(1);
+        });
+
+        it('stays where the paragraph is on its page', () => {
+            expect(layout(2, [1], { before: before - 1 })).toEqual(layout(2, [], { before: before - 1 }));
+        });
     });
 
     it('does nothing in a document that is not Word', () => {

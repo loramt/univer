@@ -2258,6 +2258,13 @@ export interface ILayoutContext {
     paragraphConfigCache: Map<string, Map<number, IParagraphConfig>>;
     sectionBreakConfigCache: Map<number, ISectionBreakConfig>;
     paragraphsOpenNewPage: Set<number>;
+    /**
+     * The rows of a table of a Word document that open a page of their own, by the start of the table in the stream: the
+     * last row kept with the paragraph after the table and the rows kept with it, or the whole table ('table'), which go
+     * to the page of that paragraph (getRowsKeptWithParagraph). Set before the body is laid out again from the paragraph
+     * before the table, kept for the passes after it.
+     */
+    tableRowsOpeningPage?: Map<number, number | 'table'>;
     paginationMetrics?: IDocumentPaginationMetrics;
     /**
      * Incremental layout may defer an expensive split-table calculation after

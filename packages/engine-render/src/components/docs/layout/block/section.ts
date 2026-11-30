@@ -15,7 +15,7 @@
  */
 
 import type { Nullable } from '@univerjs/core';
-import { DataStreamTreeNodeType } from '@univerjs/core';
+import { DataStreamTreeNodeType, TableTextWrapType } from '@univerjs/core';
 import type { IDocumentSkeletonPage } from '../../../../basics/i-document-skeleton-cached';
 import type { ISectionBreakConfig } from '../../../../basics/interfaces';
 import type { DataStreamTreeNode } from '../../view-model/data-stream-tree-node';
@@ -154,7 +154,12 @@ function _dealWithSectionBlocks(
 
     if (ctx.isDirty && ctx.layoutStartPointer[segmentId] != null) {
         // Rollback the skeleton to the layout start point.
-        rollbackSectionPages(ctx.layoutStartPointer[segmentId] as number, allCurrentSkeletonPages);
+        const anchor = ctx.layoutStartPointer[segmentId] as number;
+        rollbackSectionPages(
+            anchor,
+            allCurrentSkeletonPages,
+            sectionNode.children.find(({ endIndex }) => endIndex === anchor)?.startIndex
+        );
     }
 
     return {
@@ -165,8 +170,16 @@ function _dealWithSectionBlocks(
     };
 }
 
-// Roll back pages to the state it was in before the dirty paragraph.
-export function rollbackSectionPages(paragraphIndex: number, allCurrentSkeletonPages: IDocumentSkeletonPage[]): void {
+// Roll back pages to the state it was in before the dirty paragraph. The tables of the text flow of that paragraph and
+// of the ones after it (from `paragraphStart`, the start of the dirty paragraph in the stream) leave the page where it
+// starts, as their lines do: laid out again they come back, and left there they took the room of the lines laid out
+// again before them (K12: the paragraph before a table whose last rows go with the paragraph after it, laid out again,
+// went below the table it came before, to a new page). Floating tables stay, for the lines before them to go around.
+export function rollbackSectionPages(
+    paragraphIndex: number,
+    allCurrentSkeletonPages: IDocumentSkeletonPage[],
+    paragraphStart?: number
+): void {
     let findFirstDirtyLine = false;
     for (let pageIndex = 0; pageIndex < allCurrentSkeletonPages.length; pageIndex++) {
         const page = allCurrentSkeletonPages[pageIndex];
@@ -207,6 +220,13 @@ export function rollbackSectionPages(paragraphIndex: number, allCurrentSkeletonP
         }
 
         if (findFirstDirtyLine) {
+            if (paragraphStart != null) {
+                for (const [id, table] of [...page.skeTables]) {
+                    if (table.tableSource?.textWrap !== TableTextWrapType.WRAP && table.st >= paragraphStart) {
+                        page.skeTables.delete(id);
+                    }
+                }
+            }
             // Even if all the rows are removed, leave an empty page with an empty section and column.
             // This is because this keeps the image cache(skeDrawings) on the page.
             const pageSplitIndex = pageIndex + 1;

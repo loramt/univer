@@ -5317,7 +5317,7 @@ export class DocumentSkeleton extends Skeleton {
 
         // A float can invalidate a paragraph on an earlier page, outside the
         // single block passed to dealWithSection in this scheduler slice.
-        rollbackSectionPages(layoutAnchor, ctx.skeleton.pages);
+        rollbackSectionPages(layoutAnchor, ctx.skeleton.pages, section?.children[paragraphIndex]?.startIndex);
         state.sectionIndex = sectionIndex;
         state.paragraphIndex = paragraphIndex;
         state.sectionInitialized = false;

@@ -2966,11 +2966,16 @@ function _updateAndPositionTable(
     // beyond the page. Inline tables and explicitly authored breaks still paginate.
     const legacyFloatingTable = tableSource.textWrap === TableTextWrapType.WRAP &&
         wordCompatibilityMode >= 11 && wordCompatibilityMode < 15;
+    // the last rows kept with the paragraph after the table that go to its page (getRowsKeptWithParagraph), also of a
+    // table that would fit
+    const keptWithParagraph = tableSource.textWrap === TableTextWrapType.NONE && firstUnPositionedTable.tableNode != null &&
+        ctx.tableRowsOpeningPage?.has(firstUnPositionedTable.tableNode.startIndex) === true;
     if (
         (tableSource.textWrap === TableTextWrapType.NONE ||
             (page.type === DocumentSkeletonPageType.BODY &&
                 isTraditionalDocumentCompatibility(sectionBreakConfig.documentCompatibilityPolicy))) &&
-        ((localTop + height > section.height && !fitsPhysicalPage && !legacyFloatingTable) || table.hasPageBreak === true || continuesNote || splitsForNotes) &&
+        ((localTop + height > section.height && !fitsPhysicalPage && !legacyFloatingTable) || table.hasPageBreak === true || continuesNote || splitsForNotes ||
+            keptWithParagraph) &&
         firstUnPositionedTable.isSlideTable === false
     ) {
         if (tableSource.textWrap === TableTextWrapType.WRAP &&
