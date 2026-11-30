@@ -2456,7 +2456,9 @@ describe('documents render', () => {
     it.each([
         { name: 'paints them when the merge starts on a previous page', split: true, expected: [4, 4, 4] },
         { name: 'leaves them to the merge start cell on the same page', split: false, expected: [] },
-    ])('draws the merged cell side borders across a page break: $name', ({ split, expected }) => {
+        // the Word converter writes a cell covered by a vertical merge with columnSpan 0 too (Mosaico, page 110)
+        { name: 'paints them for a covered cell of the Word converter', split: true, expected: [4, 4, 4], columnSpan: 0 },
+    ])('draws the merged cell side borders across a page break: $name', ({ split, expected, columnSpan }) => {
         const skeleton = { getSkeletonData: () => ({ pages: [] }) } as any;
         const documents = new Documents('docs-merged-border', skeleton, {
             pageLayoutType: PageLayoutType.VERTICAL,
@@ -2479,7 +2481,14 @@ describe('documents render', () => {
             borderLeft: visible,
             borderRight: visible,
         };
-        const coveredCell = { rowSpan: 0, borderTop: noBorder, borderBottom: noBorder, borderLeft: noBorder, borderRight: noBorder };
+        const coveredCell = {
+            rowSpan: 0,
+            ...(columnSpan == null ? {} : { columnSpan }),
+            borderTop: noBorder,
+            borderBottom: noBorder,
+            borderLeft: noBorder,
+            borderRight: noBorder,
+        };
         const tableRows = Array.from({ length: 10 }, (_value, index) => ({
             tableCells: [index === 4 ? startCell : index >= 5 && index <= 9 ? coveredCell : { ...noBorder }],
         }));

@@ -2014,7 +2014,10 @@ export class Documents extends DocComponent {
         const rowIndexInTable = tableSke?.rows.indexOf(rowSke);
         const rowIndex = rowIndexInTable == null || rowIndexInTable < 0 ? rowSke.index ?? 0 : rowIndexInTable;
 
-        if (!cellSource || cellSource.columnSpan === 0) {
+        // A cell covered by a vertical merge may also say columnSpan 0, as the Word converter writes every covered
+        // cell: it still paints the side borders of the merge that a page break cuts (the pixel review of the
+        // Mosaico, page 110: the left cell of a merge of six rows, cut by the page, had no box)
+        if (!cellSource || (cellSource.columnSpan === 0 && cellSource.rowSpan !== 0)) {
             return;
         }
 
@@ -2040,6 +2043,9 @@ export class Documents extends DocComponent {
                 pageWidth,
                 pageHeight,
             });
+            return;
+        }
+        if (cellSource.columnSpan === 0) {
             return;
         }
 
@@ -2180,7 +2186,9 @@ export class Documents extends DocComponent {
 
         const startCell = startRowIndex >= 0 ? tableRows[startRowIndex]?.tableCells[column] : undefined;
         const rowSpan = startCell?.rowSpan ?? 0;
-        if (!startCell || rowSpan <= 1) {
+        // the merge must reach this row: a cell covered by a horizontal merge, under a vertical merge that ended
+        // before it, is not part of that merge
+        if (!startCell || rowSpan <= 1 || startRowIndex + rowSpan <= rowSourceIndex) {
             return;
         }
 
