@@ -170,6 +170,8 @@ function documentStyle(overrides: IDocumentData['documentStyle'] = {}): IDocumen
         marginHeader: 5,
         marginFooter: 5,
         textStyle: { ff: 'Arial', fs: 11 },
+        // Word fits a shared story with PAGE and without NUMPAGES against its widest page label from mode 11: the second
+        // pass changes the stories.
         compatibilitySettings: { compatibilityMode: '15' },
         defaultHeaderId: 'header',
         ...overrides,
@@ -231,6 +233,22 @@ describe('stories laid out again for the page fields', () => {
         control.enabled = true;
     });
 
+    it('lays the body out again when a page field in a narrow cell wraps at three digits', () => {
+        // "x 99 z" fills the 48 px cell; the second pass gives every page the widest label, "100", which wraps.
+        const snapshot: IDocumentData = {
+            id: 'narrow-page-field',
+            tableSource: { cell: narrowTable('cell', 48) },
+            body: pagesBody(2),
+            headers: { header: { headerId: 'header', body: fieldStory('PAGE', { cellWidth: 48, tableId: 'cell' }) } },
+            documentStyle: documentStyle({ pageNumberStart: 99, pageSize: { width: 80, height: 400 }, marginTop: 10 }),
+        };
+        const data = expectSameAsTwoPasses(snapshot, StoryRelayout.CHANGED);
+        // Both pages leave the room of the two-line header to the body.
+        expect(data.pages).toHaveLength(2);
+        expect(data.pages[0].marginTop).toBe(data.pages[1].marginTop);
+        expect(data.pages[0].marginTop).toBeGreaterThan(10);
+    });
+
     it('lays the body out again when a page count in a narrow cell wraps at two digits', () => {
         // "x 9 z" fills the 40 px cell with the cached count; the second pass gives the count of the ten pages, "10",
         // which wraps on every page.
@@ -248,15 +266,25 @@ describe('stories laid out again for the page fields', () => {
         expect(data.pages[0].marginTop).toBeGreaterThan(10);
     });
 
-    it('gives the header of each page the room its own page number takes', () => {
-        // "x 99 z" fills the 48 px cell on the first page, "x 100 z" wraps on the second: Word lays the header of each
-        // page out with the number of that page (probes campi-testata-15 and -12 of the bench, where the body of the
-        // pages whose number wraps starts lower), and the first pass already does.
+    it('gives the header with the page count of each page the room its own page number takes', () => {
+        // "x 99 z" fills the 48 px cell on the first page, "x 100 z" wraps on the second, and the page count is in the
+        // cell too: Word lays such a header out page by page, with the number of each page (probes campi-testata-15 and
+        // -12 of the bench, where the body of the pages whose number wraps starts lower), and the first pass already does.
+        const story = fieldStory('PAGE', { cellWidth: 48, tableId: 'cell', paragraphs: [`${T.CUSTOM_RANGE_START}2${T.CUSTOM_RANGE_END}`] });
+        const count = story.dataStream.lastIndexOf(T.CUSTOM_RANGE_START);
+        story.customRanges!.push({
+            rangeId: 'NUMPAGES-field',
+            rangeType: CustomRangeType.FIELD,
+            startIndex: count,
+            endIndex: count + 2,
+            wholeEntity: false,
+            properties: { fieldType: 'NUMPAGES' },
+        });
         const snapshot: IDocumentData = {
-            id: 'narrow-page-field',
+            id: 'narrow-page-field-count',
             tableSource: { cell: narrowTable('cell', 48) },
             body: pagesBody(2),
-            headers: { header: { headerId: 'header', body: fieldStory('PAGE', { cellWidth: 48, tableId: 'cell' }) } },
+            headers: { header: { headerId: 'header', body: story } },
             documentStyle: documentStyle({ pageNumberStart: 99, pageSize: { width: 80, height: 400 }, marginTop: 10 }),
         };
         const data = expectSameAsTwoPasses(snapshot, StoryRelayout.REUSED);

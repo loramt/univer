@@ -145,7 +145,7 @@ export function createSkeletonPage(
             header = skeHeaders.get(headerId)?.get(key);
         } else if (headerTreeMap && headerTreeMap.has(headerId)) {
             const previousFieldContext = ctx.headerFooterFieldContext;
-            ctx.headerFooterFieldContext = dynamic ? { pageNumber, pageCount: ctx.fieldPageCount, pageNumberFormat } : undefined;
+            ctx.headerFooterFieldContext = dynamic ? { pageNumber, pageCount: ctx.fieldPageCount, pageNumberFormat, pageNumbers } : undefined;
             try {
                 header = _createSkeletonHeaderFooterForPage(
                     ctx,
@@ -183,7 +183,7 @@ export function createSkeletonPage(
             footer = skeFooters.get(footerId)?.get(key);
         } else if (footerTreeMap && footerTreeMap.has(footerId)) {
             const previousFieldContext = ctx.headerFooterFieldContext;
-            ctx.headerFooterFieldContext = dynamic ? { pageNumber, pageCount: ctx.fieldPageCount, pageNumberFormat } : undefined;
+            ctx.headerFooterFieldContext = dynamic ? { pageNumber, pageCount: ctx.fieldPageCount, pageNumberFormat, pageNumbers } : undefined;
             try {
                 footer = _createSkeletonHeaderFooterForPage(
                     ctx,

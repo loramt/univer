@@ -2198,6 +2198,7 @@ export interface ILayoutContext {
         pageNumber: number;
         pageCount?: number;
         pageNumberFormat?: string;
+        pageNumbers?: IHeaderFooterFieldPageNumber[];
     };
     headerFooterFieldPageNumbers?: Map<string, IHeaderFooterFieldPageNumber[]>;
     fieldPageCount?: number;

@@ -19,6 +19,7 @@ import {
     BaselineOffset,
     BooleanNumber,
     characterSpacingControlType,
+    CustomRangeType,
     DataStreamTreeTokenType,
     DocxBreakType,
     GridType,
@@ -821,6 +822,15 @@ export function shaping(
 
         if (ctx.headerFooterFieldContext) {
             let index = paragraphNode.contentStartIndex + last;
+            const fieldRanges = viewModel.getBody()?.customRanges ?? [];
+            // Word lays a header or a footer that shows the page count out page by page, with the values of each page
+            // (probes campi-testata-15 and -12 of the bench: "Pagina 9 di 12" on one line on the ninth page, "Pagina 10
+            // di" and "12" on two from the tenth); one with PAGE and no NUMPAGES it fits against the widest label of the
+            // pages that share it (CP1 of the thirty-second check: in the verifier's v10-ab-corpo-campi "Pag. 95" fits
+            // its cell of 950 twips, and Word breaks before "95" on every page, as with "106"). The story counts, not the
+            // document: in v10-ab-prima NUMPAGES is only in the footer, and the header keeps the widest label.
+            const fitsWidestLabel = !fieldRanges.some((range) => range.rangeType === CustomRangeType.FIELD &&
+                range.properties?.fieldType === 'NUMPAGES');
             for (let glyphIndex = 0; glyphIndex < shapedGlyphs.length; glyphIndex++) {
                 const glyph = shapedGlyphs[glyphIndex];
                 const resolved = resolveHeaderFooterFieldGlyph(
@@ -832,23 +842,44 @@ export function shaping(
                     ctx.headerFooterFieldContext.pageCount,
                     ctx.headerFooterFieldContext.pageNumberFormat
                 );
-                index += glyph.count;
-                if (resolved === glyph) {
-                    continue;
-                }
-                // Word lays the header of each page out with the values of that page, its line breaks and its height too
-                // (probes campi-testata-15 and -12 of the bench: "Pagina 9 di 12" on one line, "Pagina 10 di" and "12"
-                // on two, and the body 7.6 pt lower; the verifier's v10-ab-tabella-mobile). The values of the fields are
-                // measured as the text around them: from the font files in a Word document.
+                let layoutContent = resolved.content;
                 const font = glyph.fontStyle?.fontString;
+                // The values of the fields are measured as the text around them: from the font files in a Word document.
                 const fromFiles = isTraditionalDocumentCompatibility(getDocumentCompatibilityPolicy(ctx.dataModel.documentStyle.documentFlavor));
                 const size = glyph.fontStyle?.fontSize ?? 0;
                 const widthOf = (text: string) => FontCache.measureTextWidth(text, font!, size, fromFiles);
-                const widthDelta = resolved.content && font
-                    ? (widthOf(resolved.content) - widthOf(glyph.content)) * getTextHorizontalScale(glyph.ts?.sa)
+                // Word fits shared stories without the page count against their widest printed page label.
+                if (fitsWidestLabel && Number(ctx.dataModel.documentStyle.compatibilitySettings?.compatibilityMode) >= 11 &&
+                    font && glyph.content && ctx.headerFooterFieldContext.pageNumbers?.length &&
+                    fieldRanges.some((range) => range.properties?.fieldType === 'PAGE' && range.startIndex + 1 === index)) {
+                    let width = widthOf(layoutContent);
+                    for (const number of ctx.headerFooterFieldContext.pageNumbers) {
+                        const candidate = resolveHeaderFooterFieldGlyph(
+                            glyph,
+                            index,
+                            index + glyph.count - 1,
+                            fieldRanges,
+                            number.pageNumber,
+                            ctx.headerFooterFieldContext.pageCount,
+                            number.pageNumberFormat
+                        ).content;
+                        const candidateWidth = widthOf(candidate);
+                        if (candidateWidth > width) {
+                            layoutContent = candidate;
+                            width = candidateWidth;
+                        }
+                    }
+                }
+                index += glyph.count;
+                if (resolved === glyph && layoutContent === glyph.content) {
+                    continue;
+                }
+                const widthDelta = layoutContent && font
+                    ? (widthOf(layoutContent) - widthOf(glyph.content)) * getTextHorizontalScale(glyph.ts?.sa)
                     : -glyph.width;
                 shapedGlyphs[glyphIndex] = {
                     ...resolved,
+                    fieldLayoutContent: layoutContent === resolved.content ? undefined : layoutContent,
                     width: Math.max(0, glyph.width + widthDelta),
                     bBox: { ...glyph.bBox, width: Math.max(0, glyph.bBox.width + widthDelta) },
                 };

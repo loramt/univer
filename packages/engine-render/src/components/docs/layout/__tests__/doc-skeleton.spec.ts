@@ -8484,16 +8484,24 @@ describe('doc skeleton', () => {
         }
     });
 
-    // Word lays the header of each page out with the value of PAGE on that page, not with the widest of the pages that
-    // share it (probes campi-testata-15 and -12 of the bench: "Pagina 9 di 12" on one line on the ninth page, "Pagina 10
-    // di" and "12" on two from the tenth, in a paragraph and in a cell, in modes 15 and 12).
+    // Word fits a header with PAGE and without NUMPAGES against the widest label of the pages that share it (CP1 of the
+    // verifier's thirty-second check: in v10-ab-corpo-campi "Pag. 95" fits its cell, and Word breaks before "95" on every
+    // page, as with "106"); a header with NUMPAGES too it lays out with the value of PAGE on each page (probes
+    // campi-testata-15 and -12 of the bench: "Pagina 9 di 12" on one line on the ninth page, "Pagina 10 di" and "12" on
+    // two from the tenth). The paragraph of the page count takes a line of its own.
+    const same = (pages: number, lines: number) => Array.from({ length: pages }, () => lines);
     it.each([
-        { pages: 9, start: 1, restart: false, format: 'decimal', width: 40, lines: Array.from({ length: 9 }, () => 1) },
-        { pages: 10, start: 1, restart: false, format: 'decimal', width: 40, lines: [...Array.from({ length: 9 }, () => 1), 2] },
-        { pages: 2, start: 9, restart: false, format: 'decimal', width: 40, lines: [1, 2] },
-        { pages: 18, start: 1, restart: true, format: 'decimal', width: 40, lines: Array.from({ length: 18 }, () => 1) },
-        { pages: 9, start: 1, restart: false, format: 'lowerRoman', width: 56, lines: [1, 1, 1, 1, 1, 1, 1, 2, 1] },
-    ])('lays out the Word header of each page with its own PAGE value (%j)', ({ pages, start, restart, format, width, lines }) => {
+        { pages: 9, start: 1, restart: false, format: 'decimal', width: 40, count: false, lines: same(9, 1) },
+        { pages: 10, start: 1, restart: false, format: 'decimal', width: 40, count: false, lines: same(10, 2) },
+        { pages: 2, start: 9, restart: false, format: 'decimal', width: 40, count: false, lines: same(2, 2) },
+        { pages: 18, start: 1, restart: true, format: 'decimal', width: 40, count: false, lines: same(18, 1) },
+        { pages: 9, start: 1, restart: false, format: 'lowerRoman', width: 56, count: false, lines: same(9, 2) },
+        { pages: 9, start: 1, restart: false, format: 'decimal', width: 40, count: true, lines: same(9, 2) },
+        { pages: 10, start: 1, restart: false, format: 'decimal', width: 40, count: true, lines: [...same(9, 2), 3] },
+        { pages: 2, start: 9, restart: false, format: 'decimal', width: 40, count: true, lines: [2, 3] },
+        { pages: 18, start: 1, restart: true, format: 'decimal', width: 40, count: true, lines: same(18, 2) },
+        { pages: 9, start: 1, restart: false, format: 'lowerRoman', width: 56, count: true, lines: [2, 2, 2, 2, 2, 2, 2, 3, 2] },
+    ])('lays out the Word header with PAGE at the widest label, or page by page with NUMPAGES (%j)', ({ pages, start, restart, format, width, count, lines }) => {
         mockCanvasTextMetrics(11, 8);
         const univer = new Univer();
         const locale = univer.__getInjector().get(LocaleService);
@@ -8512,12 +8520,22 @@ describe('doc skeleton', () => {
                     ? [{ startIndex: 18, sectionId: 'first', pageNumberStart: 1 }, { startIndex: content.length - 1, sectionId: 'second', pageNumberStart: 1, sectionType: SectionType.NEXT_PAGE }]
                     : [{ startIndex: content.length - 1, sectionId: 'only', pageNumberStart: start, pageNumberFormat: format }],
             },
-            headers: { header: { headerId: 'header', body: {
-                dataStream: 'x \u001F197\u001E z\r\n',
-                paragraphs: [{ paragraphId: 'header-text', startIndex: 9 }],
-                sectionBreaks: [{ sectionId: 'header-section', startIndex: 10 }],
-                customRanges: [{ rangeId: 'page', rangeType: CustomRangeType.FIELD, startIndex: 2, endIndex: 6, properties: { fieldType: 'PAGE' } }],
-            } } },
+            headers: { header: { headerId: 'header', body: count
+                ? {
+                    dataStream: 'x \u001F197\u001E z\r\u001F9\u001E\r\n',
+                    paragraphs: [{ paragraphId: 'header-text', startIndex: 9 }, { paragraphId: 'header-count', startIndex: 13 }],
+                    sectionBreaks: [{ sectionId: 'header-section', startIndex: 14 }],
+                    customRanges: [
+                        { rangeId: 'page', rangeType: CustomRangeType.FIELD, startIndex: 2, endIndex: 6, properties: { fieldType: 'PAGE' } },
+                        { rangeId: 'count', rangeType: CustomRangeType.FIELD, startIndex: 10, endIndex: 12, properties: { fieldType: 'NUMPAGES' } },
+                    ],
+                }
+                : {
+                    dataStream: 'x \u001F197\u001E z\r\n',
+                    paragraphs: [{ paragraphId: 'header-text', startIndex: 9 }],
+                    sectionBreaks: [{ sectionId: 'header-section', startIndex: 10 }],
+                    customRanges: [{ rangeId: 'page', rangeType: CustomRangeType.FIELD, startIndex: 2, endIndex: 6, properties: { fieldType: 'PAGE' } }],
+                } } },
             documentStyle: {
                 documentFlavor: DocumentFlavor.TRADITIONAL,
                 compatibilitySettings: { compatibilityMode: '15' },
@@ -8572,7 +8590,7 @@ describe('doc skeleton', () => {
         { firstPageNumber: 26, table: false, pageNumberFormat: 'upperLetter', expected: ['Z', 'AA'] },
         { firstPageNumber: 7, table: false, instruction: 'PAGE \\*roman', expected: ['vii', 'viii'] },
         { firstPageNumber: 7, table: true, pageNumberFormat: 'lowerRoman', expected: ['vii', 'viii'], locked: true },
-    ])('fits PAGE to the value of each page at $firstPageNumber (table=$table), keeping its text and the final counts', ({ firstPageNumber, table, pageNumberFormat, expected, instruction, locked }) => {
+    ])('shares PAGE line fitting at $firstPageNumber (table=$table) while retaining per-page text and final counts', ({ firstPageNumber, table, pageNumberFormat, expected, instruction, locked }) => {
         mockCanvasTextMetrics(11, 8);
         const univer = new Univer();
         const locale = univer.__getInjector().get(LocaleService);
@@ -8648,15 +8666,17 @@ describe('doc skeleton', () => {
             expect(pages[0]).not.toBe(pages[1]);
             const textPages = table ? pages.map((page) => [...page.skeTables.values()][0].rows[0].cells[0]) : pages;
             const lines = textPages.map((page) => page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines)));
-            // the first label fits the line, the second, a character wider, does not
-            expect(lines[0]).toHaveLength(1);
+            // The header has PAGE and not NUMPAGES, which only the footer has: Word fits it on every page against the
+            // widest label (CP1 of the verifier's thirty-second check, v10-ab-prima), the second, a character wider.
+            expect(lines[0]).toHaveLength(2);
             expect(lines[1]).toHaveLength(2);
             const glyphs = textPages.map((page) => page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines.flatMap((line) => line.divides.flatMap((divide) => divide.glyphGroup)))));
             const first = glyphs[0].find((glyph) => glyph.content === labels[0])!;
             expect(first).toBeDefined();
+            expect(first.fieldLayoutContent).toBe(labels[1]);
             const next = glyphs[1].find((glyph) => glyph.content === labels[1])!;
             expect(next).toBeDefined();
-            expect(next.width).toBeGreaterThan(first.width);
+            expect(next.width).toBe(first.width);
             expect(main.findNodeByCharIndex(offset + 3, 'header', 1)?.content).toBe(labels[1]);
             for (const page of data.pages) {
                 const footer = data.skeFooters.get('footer')!.get(page.footerLayoutKey!)!;
