@@ -275,10 +275,10 @@ describe('text boxes on the page', () => {
         expect(at(top).y + bottom).toBeLessThanOrEqual(374);
     });
 
-    it('starts a content taller than its box at the top inset, and draws no line that starts below the room', () => {
+    it('starts a content taller than its box at the top inset, and cuts the lines below the room', () => {
         // D3 and D4 of the verifier's probe v3-caselle-stili: with the text at the bottom or in the middle of a box too
         // low for it, Word starts it at the top inset and hides what does not fit below; the first lines went above
-        // the box and were lost.
+        // the box and were lost. The lines below the room are in Word's PDF, cut by the box (O1 of caselle-ancore).
         const lines = ['R1 riga', 'R2 riga', 'R3 riga', 'R4 riga', 'R5 riga', 'R6 riga', 'R7 riga', 'R8 riga'];
         const first = (drawn: ReturnType<typeof drawBox>) => drawn.glyphs.find((glyph) => glyph.text.startsWith('R'))!;
         const top = drawBox('top', { lines, height: 60 });
@@ -286,9 +286,10 @@ describe('text boxes on the page', () => {
             expect(first(drawBox(align, { lines, height: 60 })).y).toBeCloseTo(first(top).y, 5);
         }
         const text = top.glyphs.map((glyph) => glyph.text).join('');
-        // the room is 48 px: the lines that start in it are drawn, cut at its bottom, the others not at all
+        // all the lines are drawn, in the room of 48 px inside the insets that cuts them
         expect(text).toContain('R1');
-        expect(text).not.toContain('R8');
+        expect(text).toContain('R8');
+        expect(top.rects).toContainEqual([100, 306, 200, 48]);
     });
 
     it('gives a box that fits its text the height of its lines, and the width of the longest when they do not wrap', () => {

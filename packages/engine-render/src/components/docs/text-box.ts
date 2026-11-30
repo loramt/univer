@@ -330,17 +330,10 @@ export class DocTextBoxPainter {
         // The page of the content starts with the top inset: middle and bottom move it by what is left of the room.
         // A content taller than the room starts at the top inset whatever its anchor, as in Word, and loses what does
         // not fit at the bottom, never its first lines (D3 and D4 of the verifier's probe v3-caselle-stili: with the
-        // text at the bottom or in the middle the first lines went above the box, cut and lost).
+        // text at the bottom or in the middle the first lines went above the box, cut and lost). The lines below the
+        // room are drawn cut, as Word writes them in its PDF (O1 of the bench's probe caselle-ancore and D4).
         const offset = share > 0 ? Math.max(0, room - entry.contentHeight) * share : 0;
         entry.documents.setPageFieldContext(pageFieldContext);
-        // Word does not draw the lines that start below the room, which the box hides: the PDF keeps no text of them
-        const hidden: Array<[{ divides: unknown[] }, unknown[]]> = [];
-        for (const { top: lineTop, line } of entry.lineRefs) {
-            if (lineTop + offset >= room - 0.01) {
-                hidden.push([line, line.divides]);
-                line.divides = [];
-            }
-        }
         ctx.save();
         ctx.beginPath();
         // Word cuts the lines that do not fit at the bottom of the room for the text, inside the insets
@@ -351,9 +344,6 @@ export class DocTextBoxPainter {
             entry.documents.draw(ctx);
         } finally {
             ctx.restore();
-            for (const [line, divides] of hidden) {
-                line.divides = divides;
-            }
         }
     }
 
