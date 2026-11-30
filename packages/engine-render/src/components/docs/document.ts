@@ -2081,7 +2081,10 @@ export class Documents extends DocComponent {
             ? bottom?.tableBottomBorder ?? bottom
             : bottom;
         this._drawBorder(ctx, this._resolveTableCellBorder(cellSource.borderRight, rightCellSource?.borderLeft), BORDER_TYPE.RIGHT, position);
-        this._drawBorder(ctx, this._resolveTableCellBorder(bottomBorder, adjacentCellSource?.borderTop), BORDER_TYPE.BOTTOM, position);
+        const nextRow = tableSke && (cellSource.rowSpan ?? 1) <= 1 ? tableSke.rows[rowIndex + 1] : undefined;
+        if (!this._drawTableCellBottomByParts(ctx, cell, bottomBorder, nextRow, position)) {
+            this._drawBorder(ctx, this._resolveTableCellBorder(bottomBorder, adjacentCellSource?.borderTop), BORDER_TYPE.BOTTOM, position);
+        }
 
         if (rowIndex <= 0) {
             const top = cellSource.borderTop;
@@ -2152,6 +2155,52 @@ export class Documents extends DocComponent {
         for (const [edge, type] of [['top', BORDER_TYPE.TOP], ['bottom', BORDER_TYPE.BOTTOM], ['left', BORDER_TYPE.LEFT], ['right', BORDER_TYPE.RIGHT]] as const) {
             this._drawBorder(ctx, borders[edge] ?? null, type, position);
         }
+    }
+
+    /**
+     * The bottom edge of a cell without a border of its own over cells of the next row whose top borders differ: each
+     * part takes the top border of the cell below it, as Word resolves every pair of cells. A cell that continues a
+     * vertical merge of Word over other columns has no top border (the Word converter's joined cells; probe
+     * unioni-irregolari of the bench: a merge of columns 2-3 continued by a cell of columns 3-4 has a line under
+     * column 2 only). Returns whether it drew the edge.
+     */
+    private _drawTableCellBottomByParts(
+        ctx: UniverRenderingContext,
+        cell: IDocumentSkeletonPage,
+        bottomBorder: Nullable<ITableCellBorder>,
+        nextRow: Nullable<IDocumentSkeletonRow>,
+        position: { startX: number; startY: number; endX: number; endY: number }
+    ): boolean {
+        if (nextRow == null || this._isDrawableTableCellBorder(bottomBorder ?? undefined)) {
+            return false;
+        }
+        const left = cell.left;
+        const right = cell.left + cell.pageWidth;
+        const parts: { start: number; end: number; border: Nullable<ITableCellBorder> }[] = [];
+        for (const [column, below] of nextRow.cells.entries()) {
+            const source = nextRow.rowSource.tableCells[column];
+            if (!source || source.rowSpan === 0 || source.columnSpan === 0) {
+                continue;
+            }
+            const start = Math.max(left, below.left);
+            const end = Math.min(right, below.left + below.pageWidth);
+            if (end - start > 0.01) {
+                parts.push({ start, end, border: this._resolveTableCellBorder(bottomBorder ?? undefined, source.borderTop) });
+            }
+        }
+        const same = (a: Nullable<ITableCellBorder>, b: Nullable<ITableCellBorder>) =>
+            a === b || (a != null && b != null && a.width?.v === b.width?.v && a.color?.rgb === b.color?.rgb && a.dashStyle === b.dashStyle);
+        if (parts.length < 2 || parts.every((part) => same(part.border, parts[0].border))) {
+            return false;
+        }
+        for (const part of parts) {
+            this._drawBorder(ctx, part.border, BORDER_TYPE.BOTTOM, {
+                ...position,
+                startX: position.startX + part.start - left,
+                endX: position.startX + part.end - left,
+            });
+        }
+        return true;
     }
 
     private _getTableCellSource(row: Nullable<IDocumentSkeletonRow>, column: number): Nullable<ITableCell> {
