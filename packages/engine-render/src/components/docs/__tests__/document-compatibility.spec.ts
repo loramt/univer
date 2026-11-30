@@ -390,6 +390,8 @@ describe('Word document script offsets', () => {
         const style: ITextStyle = { ff: family, fs: size, va };
         return getWordScriptOffsets(style, getDocumentFontStyle(style, undefined, undefined, traditional), traditional, { ascent, descent });
     };
+    // an offset in points, in pixels on the grid of 1/600 inch of Word's PDF
+    const onWordGrid = (points: number) => Math.round(points * 600 / 72) * 96 / 600;
 
     it.each([
         // Word 365, the notes of the Mosaico of Golden Group and the probe apici-corpi of the bench: Queens Park (three
@@ -401,7 +403,7 @@ describe('Word document script offsets', () => {
         [20, 7.5],
         [20.5, 7],
     ])('raises a superscript of Queens Park at %s pt by %s pt, until its top meets that of the text', (size, raise) => {
-        expect(offsets('Queens Park', size, BaselineOffset.SUPERSCRIPT, 0.89, 0.282)!.superscript).toBeCloseTo(raise * 4 / 3, 9);
+        expect(offsets('Queens Park', size, BaselineOffset.SUPERSCRIPT, 0.89, 0.282)!.superscript).toBeCloseTo(onWordGrid(raise), 9);
     });
 
     it.each([
@@ -414,7 +416,7 @@ describe('Word document script offsets', () => {
         // Calibri Light: its OS/2 offset is higher, so its superscript stops where its top meets that of the text
         ['Calibri Light', 14, 5, 0.9521, 0.2686],
     ])('raises a superscript of %s at %s pt by %s pt', (family, size, raise, ascent, descent) => {
-        expect(offsets(family, size, BaselineOffset.SUPERSCRIPT, ascent, descent)!.superscript).toBeCloseTo(raise * 4 / 3, 9);
+        expect(offsets(family, size, BaselineOffset.SUPERSCRIPT, ascent, descent)!.superscript).toBeCloseTo(onWordGrid(raise), 9);
     });
 
     it.each([
@@ -423,7 +425,7 @@ describe('Word document script offsets', () => {
         ['Aptos', 30, 2.5, 0.939, 0.2817],
         ['Book Antiqua', 20, 2, 0.9604, 0.2822],
     ])('lowers a subscript of %s at %s pt by %s pt', (family, size, drop, ascent, descent) => {
-        expect(offsets(family, size, BaselineOffset.SUBSCRIPT, ascent, descent)!.subscript).toBeCloseTo(drop * 4 / 3, 9);
+        expect(offsets(family, size, BaselineOffset.SUBSCRIPT, ascent, descent)!.subscript).toBeCloseTo(onWordGrid(drop), 9);
     });
 
     it.each([
@@ -436,7 +438,7 @@ describe('Word document script offsets', () => {
         ['Times New Roman', 24, 8.5, 0.9336, 0.2163],
         ['Segoe UI', 30, 11, 1.0791, 0.251],
     ])('raises a superscript of %s at %s pt by %s pt, as Word aligns it', (family, size, raise, ascent, descent) => {
-        expect(offsets(family, size, BaselineOffset.SUPERSCRIPT, ascent, descent)!.superscript).toBeCloseTo(raise * 4 / 3, 9);
+        expect(offsets(family, size, BaselineOffset.SUPERSCRIPT, ascent, descent)!.superscript).toBeCloseTo(onWordGrid(raise), 9);
     });
 
     it.each([
@@ -444,7 +446,15 @@ describe('Word document script offsets', () => {
         ['Times New Roman', 24, 2, 0.9336, 0.2163],
         ['Times New Roman', 40, 2.5, 0.9336, 0.2163],
     ])('lowers a subscript of %s at %s pt by %s pt, as Word aligns it', (family, size, drop, ascent, descent) => {
-        expect(offsets(family, size, BaselineOffset.SUBSCRIPT, ascent, descent)!.subscript).toBeCloseTo(drop * 4 / 3, 9);
+        expect(offsets(family, size, BaselineOffset.SUBSCRIPT, ascent, descent)!.subscript).toBeCloseTo(onWordGrid(drop), 9);
+    });
+
+    it('puts the offsets on the grid of 1/600 inch of Word\'s PDF', () => {
+        // probe apici-facce: Times New Roman at 22.5 pt drops a subscript by three half points, 13/600 inch in Word's
+        // PDF (1.56 pt); Queens Park at 8 pt raises a superscript by five, 21/600 inch (2.52 pt)
+        expect(offsets('Times New Roman', 22.5, BaselineOffset.SUBSCRIPT, 0.9336, 0.2163)!.subscript).toBeCloseTo(1.56 * 4 / 3, 9);
+        expect(offsets('Queens Park', 8, BaselineOffset.SUPERSCRIPT, 0.89, 0.282)!.superscript).toBeCloseTo(2.52 * 4 / 3, 9);
+        expect(offsets('Queens Park', 9, BaselineOffset.SUPERSCRIPT, 0.89, 0.282)!.superscript).toBeCloseTo(3 * 4 / 3, 9);
     });
 
     it('keeps the measured offsets without line metrics, and outside Word documents', () => {

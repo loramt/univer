@@ -491,6 +491,16 @@ function getWordScriptSize(family: string, fontSize: number, policy?: IDocumentC
  * Candara, Constantia, Corbel, Consolas, Tahoma and Verdana as Word in 90% of the sizes); Courier New and Trebuchet MS
  * follow no ascent and stay as they are.
  */
+/**
+ * The grid of Word's PDF for the offsets of scripts, in units per inch. Word moves a script by whole half points, and
+ * its PDF puts the offset on a grid of 1/600 inch, a half rounded up: three half points are 13/600 inch (1.56 pt, not
+ * 1.5), five 21/600 (2.52 pt), nine 38/600 (4.56 pt). Measured in Word 365: every offset of the probes apici-facce,
+ * apici-corpi and apici-grandi-corpi of the bench and the verifier's v7-apici and v7-apici2 that falls on the grid
+ * (3746 of 3884, the others are glyphs measured at other heights) is a whole number of half points so rounded; with
+ * half points alone a subscript of Times New Roman at 22.5 pt dropped 1.5 pt, where Word's drops 1.56.
+ */
+const WORD_PDF_UNITS_PER_INCH = 600;
+
 const WORD_SCRIPT_ALIGNMENT = new Map<string, { ascent?: number; descent?: number }>([
     ['arial', { ascent: 1 }],
     ['times new roman', { ascent: 1, descent: 0.204 }],
@@ -538,8 +548,11 @@ export function getWordScriptOffsets(
             drop = Math.min(drop, Math.round(halfPoints * offsets[1] / 2048));
         }
     }
-    // half points to pixels
-    return { superscript: Math.max(0, raise) * 2 / 3, subscript: Math.max(0, drop) * 2 / 3 };
+    // half points to pixels, on the grid of Word's PDF (WORD_PDF_UNITS_PER_INCH); an offset of whole half points times
+    // 600 over 144 is exact, its halves too
+    const onWordGrid = (offset: number) =>
+        Math.round(Math.max(0, offset) * WORD_PDF_UNITS_PER_INCH / 144) * 96 / WORD_PDF_UNITS_PER_INCH;
+    return { superscript: onWordGrid(raise), subscript: onWordGrid(drop) };
 }
 
 export function getDocumentFontStyle(
