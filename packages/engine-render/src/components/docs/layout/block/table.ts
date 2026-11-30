@@ -17,6 +17,7 @@
 import type { IDocumentData, INumberUnit, ITable, ITableCell, ITableCellBorder, ITableRow, Nullable } from '@univerjs/core';
 import {
     BooleanNumber,
+    DataStreamTreeNodeType,
     DataStreamTreeTokenType,
     NumberUnitType,
     ObjectRelativeFromV,
@@ -537,6 +538,8 @@ export interface ISlicedTableSkeletonBuildState {
     cellPageHeights?: number[];
     /** How many times the current row was laid out again for its notes. */
     noteMeasures?: number;
+    /** How many times the table was laid out again for its rows kept with the next one (getKeepNextOpening). */
+    keepNextPasses?: number;
     pendingCellBuild: Nullable<ICellSkeletonBuildState>;
     complete: boolean;
     result: Nullable<ISlicedTableSkeletonParams>;
@@ -548,6 +551,13 @@ export interface ISlicedTableSkeletonBuildState {
  * last heights are kept, with a warning.
  */
 const MAX_ROW_NOTE_MEASURES = 24;
+
+/**
+ * How many times a table is laid out again for its rows kept with the next one: each time moves the rows of one page
+ * to the next, so a table with such rows at the foot of many pages takes as many layouts; the bound keeps one where
+ * they do not settle from going on without end, with a warning.
+ */
+const MAX_KEEP_NEXT_PASSES = 32;
 
 /** Whether this measure of a row for its notes is the last one the bound allows: it keeps its heights, with a warning. */
 function isLastRowNoteMeasure(measures: number, row: number): boolean {
@@ -580,6 +590,11 @@ interface ICreateTableCache {
     sliceRoom?: number;
     /** A row whose first part could not stay with its notes on its page: it is laid out as opening the next page. */
     rowOpensNextPage?: number;
+    /**
+     * The rows that open a page of their own, in a Word document, because the rows from them to a row kept with the
+     * next one would end the page without it (getKeepNextOpening).
+     */
+    rowsOpeningPage?: ReadonlySet<number>;
     repeatRows: DataStreamTreeNode[];
     repeatRowsHeight: number;
     notes?: ReturnType<DocumentFootnoteLayout['createTablePagination']>;
@@ -748,6 +763,30 @@ export function cachePrecomputedSlicedTableSkeletons(
 function _finishTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): void {
     updateTableSkeletonsPosition(state.createCache, state.curPage, state.skeTables, state.table, state.sectionBreakConfig);
     state.skeTables.forEach((table, index) => applyTableOuterBorderSpacing(table, state.sectionBreakConfig, index > 0, index < state.skeTables.length - 1));
+    if (keepsRowsWithNext(state.table, state.curPage, state.sectionBreakConfig)) {
+        // The rows kept with the next one that a page would end without it go to the next page: the table is laid out
+        // again from its first row (getKeepNextOpening), as createTableSkeletons does.
+        const passes = state.keepNextPasses ?? 0;
+        const found = getKeepNextOpening(state.tableNode.children, state.viewModel, state.skeTables, firstSliceOpensPage(state.skeTables, state.createCache, state.curPage, state.availableHeight));
+        if (found !== undefined && passes >= MAX_KEEP_NEXT_PASSES) {
+            warnLayout(`a table was laid out ${MAX_KEEP_NEXT_PASSES} times for its rows kept with the next one: it keeps the last layout`);
+        } else if (found !== undefined) {
+            const nextPage = found === 'table' || state.createCache.fromCurrentPage === false;
+            const opening = new Set(state.createCache.rowsOpeningPage ?? []);
+            if (found !== 'table') {
+                opening.add(found);
+            }
+            const restart = startTableSkeletonsBuild(state.ctx, state.curPage, state.viewModel, state.tableNode, state.sectionBreakConfig, nextPage ? 0 : state.availableHeight);
+            if (restart != null) {
+                restart.createCache.rowsOpeningPage = opening;
+                if (nextPage) {
+                    restart.createCache.fromCurrentPage = false;
+                }
+                Object.assign(state, { ...restart, availableHeight: state.availableHeight, keepNextPasses: passes + 1 });
+                return;
+            }
+        }
+    }
     // The first slice starts on this page when it fits in what is left of it, compared as a row is (endsPastRoom).
     const fromCurrentPage = state.createCache.fromCurrentPage !== false && !endsPastRoom(state.skeTables[0].height, state.availableHeight);
     if (fromCurrentPage && leavesHeadingRowsAlone(state.table, state.skeTables, state.curPage, state.availableHeight, state.sectionBreakConfig)) {
@@ -756,7 +795,8 @@ function _finishTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): void
         const restart = startTableSkeletonsBuild(state.ctx, state.curPage, state.viewModel, state.tableNode, state.sectionBreakConfig, 0);
         if (restart != null) {
             restart.createCache.fromCurrentPage = false;
-            Object.assign(state, { ...restart, availableHeight: state.availableHeight });
+            restart.createCache.rowsOpeningPage = state.createCache.rowsOpeningPage;
+            Object.assign(state, { ...restart, availableHeight: state.availableHeight, keepNextPasses: state.keepNextPasses });
             return;
         }
     }
@@ -818,13 +858,15 @@ export function createTableSkeletons(
     const precomputedTable = precomputedTableSkeletons.get(ctx)?.get(tableNode);
     precomputedTableSkeletons.get(ctx)?.delete(tableNode);
 
-    // The slices of the table for the room left on this page: none at all lays the table out from the next page.
-    const slice = (room: number) => {
+    // The slices of the table for the room left on this page: none at all lays the table out from the next page. The
+    // rows of `opening` open a page of their own for the rows kept with the next one (getKeepNextOpening).
+    const slice = (room: number, opening?: ReadonlySet<number>) => {
         const slices = [getNullTableSkeleton(startIndex, endIndex, table)];
         const createCache: ICreateTableCache = {
             rowTop: 0,
             tableWidth: Math.max(0, (precomputedTable?.width ?? 0) - getTableHorizontalBorderInset(table)),
             remainHeight: room,
+            rowsOpeningPage: opening,
             repeatRows,
             repeatRowsHeight: 0,
             notes: ctx.footnoteLayout?.createTablePagination(curPage, sectionBreakConfig, room),
@@ -860,13 +902,33 @@ export function createTableSkeletons(
         return { slices, createCache };
     };
 
-    const { slices, createCache } = slice(availableHeight);
+    let room = availableHeight;
+    let opening: ReadonlySet<number> = new Set();
+    let { slices, createCache } = slice(room);
+    // The rows kept with the next one that a page would end without it go to the next page, laid out again until none
+    // does (getKeepNextOpening).
+    for (let passes = 0; keepsRowsWithNext(table, curPage, sectionBreakConfig); passes++) {
+        const found = getKeepNextOpening(rowNodes, viewModel, slices, room === 0 || firstSliceOpensPage(slices, createCache, curPage, availableHeight));
+        if (found === undefined) {
+            break;
+        }
+        if (passes >= MAX_KEEP_NEXT_PASSES) {
+            warnLayout(`a table was laid out ${MAX_KEEP_NEXT_PASSES} times for its rows kept with the next one: it keeps the last layout`);
+            break;
+        }
+        if (found === 'table') {
+            room = 0;
+        } else {
+            opening = new Set([...opening, found]);
+        }
+        ({ slices, createCache } = slice(room, opening));
+    }
     // The first slice starts on this page when it fits in what is left of it, compared as a row is (endsPastRoom):
     // Univer kept on the page a first slice of a Word document up to 12 px past it (currentPageOverflowTolerance).
-    const fromCurrentPage = createCache.fromCurrentPage !== false && !endsPastRoom(slices[0].height, availableHeight);
+    const fromCurrentPage = room !== 0 && createCache.fromCurrentPage !== false && !endsPastRoom(slices[0].height, availableHeight);
     if (fromCurrentPage && leavesHeadingRowsAlone(table, slices, curPage, availableHeight, sectionBreakConfig)) {
         return {
-            skeTables: slice(0).slices,
+            skeTables: slice(0, opening).slices,
             fromCurrentPage: false,
         };
     }
@@ -907,6 +969,64 @@ function leavesHeadingRowsAlone(
     }
     // A table that opens its page (or its cell's page) has the whole room of it.
     return availableHeight < curPage.pageHeight - curPage.marginTop - curPage.marginBottom - 1;
+}
+
+/**
+ * Whether a row of a table of a Word document is kept with the row after it: the first paragraph of its first cell
+ * keeps with the next (w:keepNext). Word 365, probes righe-keepnext and righe-keepnext2 of the bench: the row goes to
+ * the next page with the row after it when that paragraph has keepNext (K1, K2 with the first of two cells, K4 with
+ * the first of two paragraphs), and stays when only another paragraph or another cell has it (K5, K10, K11).
+ */
+function rowKeepsWithNext(viewModel: DocumentViewModel, rowNode: DataStreamTreeNode | undefined): boolean {
+    const paragraph = rowNode?.children[0]?.children[0]?.children[0];
+    return paragraph?.nodeType === DataStreamTreeNodeType.PARAGRAPH &&
+        viewModel.getParagraph(paragraph.endIndex)?.paragraphStyle?.keepNext === BooleanNumber.TRUE;
+}
+
+/**
+ * Where the slices of a table of the body of a Word document leave a row kept with the next one (rowKeepsWithNext)
+ * at the foot of a page, its first part or the whole of it, without the row after it: the first of the rows kept with
+ * each other up to it, which goes with them to the next page (Word 365, probes righe-keepnext of the bench: K1 one row,
+ * K6 three rows, K9 a row of three lines that would split goes whole). Rows kept with each other from the top of
+ * their page stay as they are (K8, a table of 70 such rows, breaks where it would without them), and so do those
+ * from the first row of a table that starts at the top of its page; from the first row of a table that does not,
+ * 'table': the table starts on the next page. The last row of a table keeps with the paragraph after it (K12), which
+ * this does not model. Undefined where no row goes to the next page.
+ */
+function getKeepNextOpening(
+    rowNodes: DataStreamTreeNode[],
+    viewModel: DocumentViewModel,
+    slices: IDocumentSkeletonTable[],
+    opensPage: boolean
+): number | 'table' | undefined {
+    // the slice each row starts on
+    const starts = new Map<number, number>();
+    slices.forEach((slice, index) => slice.rows.forEach((row) => {
+        if (!row.isRepeatRow && !starts.has(row.index)) {
+            starts.set(row.index, index);
+        }
+    }));
+    for (let index = 0; index + 1 < slices.length; index++) {
+        const rows = slices[index].rows.filter((row) => !row.isRepeatRow);
+        if (rows.length === 0) {
+            continue;
+        }
+        const last = rows[rows.length - 1].index;
+        if (last >= rowNodes.length - 1 || starts.get(last) !== index || !rowKeepsWithNext(viewModel, rowNodes[last])) {
+            continue;
+        }
+        let first = last;
+        while (first > rows[0].index && starts.get(first - 1) === index && rowKeepsWithNext(viewModel, rowNodes[first - 1])) {
+            first--;
+        }
+        if (first > rows[0].index) {
+            return first;
+        }
+        if (index === 0 && !opensPage) {
+            return 'table';
+        }
+    }
+    return undefined;
 }
 
 function updateTableSkeletonsPosition(
@@ -1185,6 +1305,7 @@ function getTableRowPageHeights(
     const minimumHeight = traditional && rowSource.trHeight.hRule === TableRowHeightRule.AT_LEAST ? getRowMinimumHeight(table, row, true) : 0;
     // An oversized minimum must not prevent a row from splitting across pages.
     const needOpenNewTable = cache.remainHeight <= firstBorderHeight || cache.rowOpensNextPage === row ||
+        opensPageForKeepNext(cache, currentTable, row, isRepeatRow) ||
         (minimumHeight <= availableHeight && minimumHeight + firstBorderHeight > cache.remainHeight);
     const firstCellPageHeight = canRowSplit
         ? (needOpenNewTable ? availableHeight : cache.remainHeight - firstBorderHeight)
@@ -1195,6 +1316,31 @@ function getTableRowPageHeights(
         getBodyCellPageHeights(ctx, curPage, cache, sectionBreakConfig, firstCellPageHeight, nextBorderHeight, hasRepeatHeader)
         : undefined;
     return { opensNewPage: canRowSplit && needOpenNewTable, firstBorderHeight, nextBorderHeight, minimumHeight, firstCellPageHeight, pageContentHeight, availableHeight, canRowSplit, suppressContinuationTopSpacing, nestedCellPageHeights };
+}
+
+/**
+ * Whether the rows of a table can be kept with the next ones (getKeepNextOpening): in a table of the body of a Word
+ * document that is not floating. A table in a cell keeps its rows as they are, as before.
+ */
+function keepsRowsWithNext(table: ITable, curPage: IDocumentSkeletonPage, sectionBreakConfig: ISectionBreakConfig): boolean {
+    return curPage.type !== DocumentSkeletonPageType.CELL && table.textWrap !== TableTextWrapType.WRAP &&
+        isTraditionalDocumentCompatibility(sectionBreakConfig.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy());
+}
+
+/** Whether the first slice of a table is at the top of its page: the table opens it, or goes to the next one. */
+function firstSliceOpensPage(
+    slices: IDocumentSkeletonTable[],
+    cache: ICreateTableCache,
+    curPage: IDocumentSkeletonPage,
+    availableHeight: number
+): boolean {
+    return cache.fromCurrentPage === false || endsPastRoom(slices[0].height, availableHeight) ||
+        availableHeight >= curPage.pageHeight - curPage.marginTop - curPage.marginBottom - 1;
+}
+
+/** Whether a row opens a page of its own for the rows kept with the next one (getKeepNextOpening), here. */
+function opensPageForKeepNext(cache: ICreateTableCache, currentTable: IDocumentSkeletonTable, row: number, isRepeatRow: boolean): boolean {
+    return !isRepeatRow && cache.rowsOpeningPage?.has(row) === true && currentTable.rows.some((part) => !part.isRepeatRow);
 }
 
 function canReusePrecomputedTableRow(
@@ -1485,8 +1631,10 @@ function dealWithTableRow(
         const suppressBottomSpacing = traditional && (rowSkeletons.length > 0 || row < table.tableRows.length - 1);
         const borderHeight = getTableBorderHeight(table, curTableSkeleton.rows[0]?.rowSource ?? rowSource, rowSource, traditional, suppressContinuationTopSpacing && skeTables.length > 1, suppressBottomSpacing);
         const hasTrailingParagraphSpace = rowSkeleton.cells.some((cell) => getCellTrailingParagraphSpacing(cell) > 0);
-        // The row, with the borders it adds to the slice, passes what is left of the page as a line passes its room.
+        // The row, with the borders it adds to the slice, passes what is left of the page as a line passes its room;
+        // one that opens a page for the rows kept with the next one goes on the next page.
         const geometryOverflow =
+            (firstPart && opensPageForKeepNext(cache, curTableSkeleton, row, isRepeatRow)) ||
             cache.remainHeight <= 0 ||
             forcedPageBreakRows.has(rowSkeleton) ||
             endsPastRoom(rowSkeleton.height + borderHeight, cache.remainHeight);
