@@ -2529,6 +2529,26 @@ function __updateAndPositionDrawings(
         return;
     }
 
+    // Word places a drawing with the text above and below it (wrapTopAndBottom), anchored to its paragraph, where the
+    // paragraph stood when the drawing was first placed on its page: it stays there also when the lines before it that
+    // it covers go below it and push its paragraph down, as a floating table does (the bench's probe caselle-flusso, W6:
+    // Univer moved the box with its paragraph, 80 pt below Word's, and the text after it 57 pt). The first placement is
+    // the one the layout keeps for the lines it covers (floatObjectsCache).
+    const page = column.parent?.parent;
+    if (page != null && ctx.dataModel.documentStyle.documentFlavor === DocumentFlavor.TRADITIONAL) {
+        for (const drawing of drawings.values()) {
+            const { layoutType, docTransform } = drawing.drawingOrigin;
+            if (layoutType !== PositionedObjectLayoutType.WRAP_TOP_AND_BOTTOM || docTransform.positionV.relativeFrom !== ObjectRelativeFromV.PARAGRAPH) {
+                continue;
+            }
+            const placed = ctx.floatObjectsCache.get(drawing.drawingId);
+            if (placed && placed.floatObject.type === FloatObjectType.IMAGE && placed.page.segmentId === page.segmentId &&
+                placed.page.pageNumber === page.pageNumber) {
+                drawing.aTop = placed.floatObject.top;
+            }
+        }
+    }
+
     for (const drawing of drawings.values()) {
         if (drawing.drawingOrigin.docTransform.positionV.relativeFrom === ObjectRelativeFromV.LINE) {
             drawing.blockAnchorLeft = ctx.skeletonResourceReference?.drawingAnchor?.get(column.parent!.parent!.segmentId)?.get(paragraphIndex)?.left ?? drawing.blockAnchorLeft;

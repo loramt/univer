@@ -1,0 +1,122 @@
+/**
+ * Copyright 2023-present DreamNum Co., Ltd.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import {
+    BooleanNumber,
+    DataStreamTreeTokenType,
+    DocumentFlavor,
+    ObjectRelativeFromH,
+    ObjectRelativeFromV,
+    PositionedObjectLayoutType,
+    SpacingRule,
+} from '@univerjs/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IDocumentSkeletonPage } from '../../../../basics/i-document-skeleton-cached';
+import { createParagraphLayoutTestBed } from '../block/paragraph/__tests__/create-paragraph-layout-test-bed';
+import { DocumentSkeleton } from '../doc-skeleton';
+import { FontCache } from '../shaping-engine/font-cache';
+
+const T = DataStreamTreeTokenType;
+const P = T.PARAGRAPH;
+
+/**
+ * A paragraph of a line of 16 px, then a paragraph with a drawing of 50 px, text above and below it, anchored to that
+ * paragraph and keeping 20 px from the text above it: it covers the line of the paragraph before.
+ */
+function topBottomDrawing(flavor: DocumentFlavor) {
+    Reflect.set(FontCache, '_context', null);
+    FontCache.invalidateMetrics(() => true);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        font: '',
+        measureText(this: CanvasRenderingContext2D, value: string) {
+            return { width: value.length * 4, fontBoundingBoxAscent: 8, fontBoundingBoxDescent: 2, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 };
+        },
+    } as unknown as CanvasRenderingContext2D);
+    const first = 'Prima';
+    const content = `${first}${P}${T.CUSTOM_BLOCK}Dopo${P}`;
+    const dataStream = `${content}${T.SECTION_BREAK}`;
+    const bed = createParagraphLayoutTestBed(content, {
+        body: {
+            dataStream,
+            paragraphs: Array.from(dataStream).flatMap((token, startIndex) => token === P
+                ? [{ startIndex, paragraphId: `p-${startIndex}`, paragraphStyle: { lineSpacing: 16, spacingRule: SpacingRule.EXACT, snapToGrid: BooleanNumber.FALSE } }]
+                : []),
+            sectionBreaks: [{ sectionId: 's', startIndex: dataStream.length - 1 }],
+            customBlocks: [{ startIndex: content.indexOf(T.CUSTOM_BLOCK), blockId: 'box' }],
+        },
+        drawings: {
+            box: {
+                drawingId: 'box',
+                layoutType: PositionedObjectLayoutType.WRAP_TOP_AND_BOTTOM,
+                distT: 20,
+                distB: 0,
+                distL: 0,
+                distR: 0,
+                docTransform: {
+                    angle: 0,
+                    positionH: { relativeFrom: ObjectRelativeFromH.COLUMN, posOffset: 0 },
+                    positionV: { relativeFrom: ObjectRelativeFromV.PARAGRAPH, posOffset: 0 },
+                    size: { width: 100, height: 50 },
+                },
+            },
+        },
+        documentStyle: { documentFlavor: flavor, textStyle: { ff: 'Arial', fs: 11 }, pageSize: { width: 440, height: 600 }, marginLeft: 20, marginRight: 20, marginTop: 20, marginBottom: 20 },
+    });
+    return { bed, firstEnd: first.length, after: content.length - 1 };
+}
+
+function lineTops(page: IDocumentSkeletonPage, paragraphIndex: number): number[] {
+    return page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines
+        .filter((line) => line.paragraphIndex === paragraphIndex)
+        .map((line) => section.top + line.top)));
+}
+
+describe('a drawing with the text above and below it, anchored to its paragraph', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    // The bench's probe caselle-flusso, W6: Word keeps the box where its paragraph stood when it placed it, and lays out
+    // below the box the lines before it that it covers; its paragraph follows them. Univer moved the box with it.
+    it('stays where its paragraph stood when it was placed, in a Word document', () => {
+        const { bed, firstEnd, after } = topBottomDrawing(DocumentFlavor.TRADITIONAL);
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        try {
+            skeleton.calculate();
+            const page = skeleton.getSkeletonData()!.pages[0];
+            const box = page.skeDrawings.get('box')!;
+            // the line of 16 before it: where the paragraph of the box began, from the top of the text
+            expect(box.aTop).toBeCloseTo(16, 1);
+            // the line it covers, from 20 above it, goes below it, and its paragraph after that line
+            const first = lineTops(page, firstEnd);
+            expect(first[0]).toBeGreaterThanOrEqual(box.aTop + box.height - 0.01);
+            expect(lineTops(page, after)[0]).toBeCloseTo(first[0] + 16, 1);
+        } finally {
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+
+    it('follows its paragraph in other documents, as before', () => {
+        const { bed } = topBottomDrawing(DocumentFlavor.MODERN);
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        try {
+            skeleton.calculate();
+            expect(skeleton.getSkeletonData()!.pages[0].skeDrawings.get('box')!.aTop).toBeGreaterThan(16 + 1);
+        } finally {
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+});
