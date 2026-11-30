@@ -1813,6 +1813,59 @@ describe('documents render', () => {
         documents.dispose();
     });
 
+    it('draws the bottom of a cell without its own border by the top borders of the cells below it', () => {
+        // probe unioni-irregolari of the bench: a merge of two columns continued by a cell of the second and the third,
+        // which Word joins to it without a line; the cell under the first column keeps its line
+        const documents = new Documents('docs-joined-merge', {
+            getSkeletonData: () => ({ pages: [] }),
+        } as any);
+        const none = { color: { rgb: 'transparent' }, width: { v: 0 } };
+        const line = { color: { rgb: '#000000' }, width: { v: 1 } };
+        const box = { borderTop: line, borderBottom: line, borderLeft: line, borderRight: line };
+        const cellPage = (id: string, left: number, width: number) => {
+            const cell = createPage(DocumentSkeletonPageType.CELL, id);
+            cell.left = left;
+            cell.pageWidth = width;
+            cell.pageHeight = 30;
+            return cell;
+        };
+        const first = {
+            index: 0,
+            cells: [cellPage('merge', 0, 100), cellPage('covered', 100, 0), cellPage('right', 100, 50)],
+            rowSource: { tableCells: [{ ...box, borderBottom: none, columnSpan: 2 }, { rowSpan: 0, columnSpan: 0 }, box] },
+        } as any;
+        const second = {
+            index: 1,
+            cells: [cellPage('below', 0, 50), cellPage('joined', 50, 100), cellPage('covered', 150, 0)],
+            rowSource: { tableCells: [box, { ...box, borderTop: none, columnSpan: 2 }, { rowSpan: 0, columnSpan: 0 }] },
+        } as any;
+        const table = { rows: [first, second] };
+        for (const row of table.rows) {
+            row.parent = table;
+            row.cells.forEach((cell: any) => {
+                cell.parent = row;
+            });
+        }
+        const ctx = {
+            save: vi.fn(),
+            restore: vi.fn(),
+            setLineWidthByPrecision: vi.fn(),
+            setLineDash: vi.fn(),
+            beginPath: vi.fn(),
+            closePathByEnv: vi.fn(),
+            stroke: vi.fn(),
+            moveToByPrecision: vi.fn(),
+            lineToByPrecision: vi.fn(),
+        } as any;
+        const cell = first.cells[0];
+        (documents as any)._drawLiquid = { x: cell.left, y: 0 };
+        (documents as any)._drawTableCellBordersAndBg(ctx, { marginLeft: 0, marginTop: 0 }, cell);
+        const segments = ctx.moveToByPrecision.mock.calls.map((from: number[], index: number) => [...from, ...ctx.lineToByPrecision.mock.calls[index]]);
+        const bottom = segments.filter(([, y0, , y1]: number[]) => y0 === 30 && y1 === 30);
+        expect(bottom).toEqual([[0, 30, 50, 30]]);
+        documents.dispose();
+    });
+
     it('uses neighboring table cell borders for internal canonical edges', () => {
         const skeleton = { getSkeletonData: () => ({ pages: [] }) } as any;
         const documents = new Documents('docs-border-neighbor', skeleton, {
