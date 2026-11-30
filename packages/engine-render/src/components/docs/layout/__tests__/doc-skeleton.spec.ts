@@ -6626,11 +6626,14 @@ describe('doc skeleton', () => {
 
         const rows = skeleton.getSkeletonData()?.pages[0]?.skeTables.get('table')?.rows ?? [];
         const qualifyingLines = rows[0]?.cells[0]?.sections[0]?.columns[0]?.lines ?? [];
+        // the pitch times the multiple, also where the spacing and the space after reach the next line of the grid:
+        // Word 365 does not snap the lines to two lines of the grid (probe griglia-righe2 of the bench, in a cell with
+        // w:adjustLineHeightInTable)
         expect(qualifyingLines.map(({ paragraphIndex, top, lineHeight, spaceBelowApply }) => ({ paragraphIndex, top, lineHeight, spaceBelowApply }))).toEqual([
-            { paragraphIndex: firstParagraph, top: 0, lineHeight: 41.6, spaceBelowApply: 10.666666666666666 },
-            { paragraphIndex: firstParagraph, top: 41.6, lineHeight: 41.6, spaceBelowApply: 10.666666666666666 },
+            { paragraphIndex: firstParagraph, top: 0, lineHeight: 31.200000000000003, spaceBelowApply: 10.666666666666666 },
+            { paragraphIndex: firstParagraph, top: 31.200000000000003, lineHeight: 31.200000000000003, spaceBelowApply: 10.666666666666666 },
         ]);
-        expect(rows[0]?.height).toBeCloseTo(103.86666666666666);
+        expect(rows[0]?.height).toBeCloseTo(83.06666666666666);
         const compactLines = rows[1]?.cells[0]?.sections[0]?.columns[0]?.lines ?? [];
         expect(compactLines.map(({ paragraphIndex, top, lineHeight, spaceBelowApply }) => ({ paragraphIndex, top, lineHeight, spaceBelowApply }))).toEqual([
             { paragraphIndex: secondParagraph, top: 0, lineHeight: 31.200000000000003, spaceBelowApply: 0 },

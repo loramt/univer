@@ -364,12 +364,6 @@ export function validationGrid(gridType = GridType.LINES, snapToGrid = BooleanNu
     );
 }
 
-export function reachesNextDocumentGridLine(lineSpacing: number, spaceBelow: number, linePitch: number) {
-    return linePitch > 0 &&
-        lineSpacing * linePitch + Math.max(0, spaceBelow) >=
-        (Math.floor(lineSpacing + 1e-6) + 1) * linePitch - 1e-6;
-}
-
 export function getLineHeightConfig(sectionBreakConfig: ISectionBreakConfig, paragraphConfig: IParagraphConfig) {
     const { paragraphStyle = {}, useWordStyleLineHeight = false, isInsideTable = false } = paragraphConfig;
     const {

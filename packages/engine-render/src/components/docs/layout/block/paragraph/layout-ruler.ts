@@ -108,7 +108,6 @@ import {
     isBlankColumn,
     isColumnFull,
     lineIterator,
-    reachesNextDocumentGridLine,
     resolveParagraphCharacterIndents,
 } from '../../tools';
 import { cachePrecomputedTableSkeleton, createTableSkeletons, getTableLeft } from '../table';
@@ -1651,44 +1650,6 @@ function _collapseSectionBeforeSpacing(ctx: ILayoutContext, previousParagraphInd
     return marginTop;
 }
 
-function _snapPreviousParagraphLineToGrid(
-    preLine: IDocumentSkeletonLine | undefined,
-    paragraphConfig: IParagraphConfig,
-    lineConfig: ReturnType<typeof getLineHeightConfig>,
-    snapMultilineParagraphToWholeGrid: boolean
-) {
-    const { paragraphIndex } = paragraphConfig;
-    const { paragraphLineGapDefault, linePitch, gridType, lineSpacing, spacingRule, snapToGrid } = lineConfig;
-    if (snapMultilineParagraphToWholeGrid && preLine?.paragraphIndex === paragraphIndex) {
-        const preLineGlyphs = __getGlyphGroupByLine(preLine);
-        const preLineHasInlineCustomBlock = preLineGlyphs.some(
-            (glyph) => glyph.streamType === DataStreamTreeTokenType.CUSTOM_BLOCK && glyph.width !== 0
-        );
-        if (__hasFlowGlyph(preLineGlyphs) && !preLineHasInlineCustomBlock) {
-            const preLineMetrics = getLineHeightMetrics(
-                preLine.contentHeight,
-                paragraphLineGapDefault,
-                linePitch,
-                gridType,
-                lineSpacing,
-                spacingRule,
-                snapToGrid,
-                paragraphConfig.useWordStyleLineHeight,
-                true,
-                undefined,
-                true
-            );
-            const heightDelta = preLineMetrics.lineSpacingApply -
-                (preLine.paddingTop + preLine.contentHeight + preLine.paddingBottom);
-            if (heightDelta > LINE_LAYOUT_OVERFLOW_TOLERANCE) {
-                preLine.paddingTop += heightDelta / 2;
-                preLine.paddingBottom += heightDelta / 2;
-                preLine.lineHeight += heightDelta;
-            }
-        }
-    }
-}
-
 function _getParagraphContentMetrics(
     ctx: ILayoutContext,
     glyphGroup: IDocumentSkeletonGlyph[],
@@ -1761,11 +1722,6 @@ function _getParagraphContentMetrics(
         defaultSpanMetrics?.normalLineHeight ?? 0,
         hasListGlyph ? getListTextLineHeight(paragraphConfig.documentCompatibilityPolicy, glyphGroup) : fontLineHeight
     ) || (hasInlineCustomBlock ? paragraphConfig.paragraphMarkNormalLineHeight : undefined);
-    const snapMultilineParagraphToWholeGrid = snapToGrid === BooleanNumber.TRUE &&
-        !isParagraphFirstShapedText &&
-        !hasInlineCustomBlock &&
-        reachesNextDocumentGridLine(lineSpacing, getNumberUnitValue(spaceBelow, lineSpacing), linePitch) &&
-        isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy!);
     const positionedCustomBlockOnly = _isPositionedCustomBlockOnly(glyphGroup, paragraphNonInlineSkeDrawings, hasAuthoredParagraphMark);
     const drawingMLLineHeight = defaultSpanMetrics?.drawingMLLineHeight ??
         getDrawingMLNominalLineHeight(glyphGroup, sectionBreakConfig, hasInlineCustomBlock);
@@ -1782,9 +1738,12 @@ function _getParagraphContentMetrics(
         hasInlineCustomBlock && !isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy)
             ? undefined
             : normalLineHeight,
-        snapMultilineParagraphToWholeGrid || (
-            hasInlineCustomBlock && isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy!)
-        ) || (hasListGlyph && Math.round(glyphLineHeight * 15) >= Math.round(linePitch * 15)),
+        // Word gives every line of a paragraph on a line grid the pitch times its multiple spacing, also when the
+        // spacing and the space after reach the next line of the grid: it never snaps the lines after the first to
+        // whole lines of the grid (probe griglia-righe of the bench: 22.5, 27, 28.5, 29.25 and 29.625 pt with a pitch
+        // of 15 pt, and the text centred in each line)
+        (hasInlineCustomBlock && isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy!)) ||
+        (hasListGlyph && Math.round(glyphLineHeight * 15) >= Math.round(linePitch * 15)),
         drawingMLLineHeight,
         sectionBreakConfig.renderConfig?.topAlignExactLineSpacing === BooleanNumber.TRUE,
         isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy)
@@ -1809,13 +1768,6 @@ function _getParagraphContentMetrics(
         paddingTop = getDrawingMLLineBaseline(drawingMLBaselineHeight, ascent, descent) - ascent;
         paddingBottom = lineSpacingApply - contentHeight - paddingTop;
     }
-
-    _snapPreviousParagraphLineToGrid(
-        preLine,
-        paragraphConfig,
-        getLineHeightConfig(sectionBreakConfig, paragraphConfig),
-        snapMultilineParagraphToWholeGrid
-    );
 
     if (positionedCustomBlockOnly) {
         paddingTop = 0;

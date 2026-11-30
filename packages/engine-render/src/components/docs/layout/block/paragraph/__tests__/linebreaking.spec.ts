@@ -341,9 +341,12 @@ describe('linebreaking', () => {
         expect(lines[0].paddingBottom).toBeCloseTo((leading - 14) / 2);
     });
 
+    // Word 365 gives every line the pitch times the multiple, 1.5 x 20.8 px, though the spacing and the space after
+    // reach the next line of the grid: it does not snap them to two lines of the grid (probes griglia-righe and
+    // griglia-righe2 of the bench, Japanese and Latin text, pitch 15.6 pt: lines of 23.4 pt with 8 pt after)
     it.each([
         { name: 'explicitly disabled', snapToGrid: BooleanNumber.FALSE, expectedLineHeight: 21 },
-        { name: 'enabled by default', snapToGrid: undefined, expectedLineHeight: 41.6 },
+        { name: 'enabled by default', snapToGrid: undefined, expectedLineHeight: 31.2 },
     ])('keeps document-grid multiline spacing $name outside a table', ({ snapToGrid, expectedLineHeight }) => {
         const content = '一'.repeat(30);
         const { viewModel, ctx, paragraphNode, sectionBreakConfig, curPage } = createParagraphLayoutTestBed(content, {
