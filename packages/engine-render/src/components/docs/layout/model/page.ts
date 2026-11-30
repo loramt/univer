@@ -480,6 +480,9 @@ function _createSkeletonHeaderFooter(
         areaPage.type = isHeader ? DocumentSkeletonPageType.HEADER : DocumentSkeletonPageType.FOOTER;
         areaPage.segmentId = segmentId;
     }
+    // the content of the story starts at the page's left margin and, in a header, at the header's distance from the
+    // top: a floating table placed from the page counts from there (v10-ab-tabella-mobile of the tenth check)
+    areaPage.storyOrigin = { left: marginLeft, top: isHeader ? marginHeader : undefined };
     const layoutAnchor = ctx.layoutStartPointer[segmentId];
     // Reset layoutStartPointer.
     ctx.layoutStartPointer[segmentId] = null;

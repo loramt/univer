@@ -108,6 +108,11 @@ export interface IDocumentSkeletonPage {
     isMaterializationPlaceholder?: boolean;
     /** Stable id of the document section that owns this body page. */
     sectionId?: string;
+    /**
+     * Where the content of a header or a footer starts on the physical page (the page's left margin, the header's
+     * distance from the top): a table of the story placed from the page counts from there.
+     */
+    storyOrigin?: { left: number; top?: number };
     sections: IDocumentSkeletonSection[];
     headerId: string;
     footerId: string;

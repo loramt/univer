@@ -131,6 +131,40 @@ describe('line model', () => {
         expect(line.divides.map((divide) => [divide.left, divide.width])).toEqual([[65, 35]]);
     });
 
+    it('ends the lines of the body before a floating table of the header', () => {
+        // v10-ab-tabella-mobile of the tenth check: Word lays the body out around a table of the header placed at 370
+        // pt from the page's left edge (313.3 from the margin), with 7 pt of distance; the lines beside it end before it
+        const page = { marginTop: 30, skeDrawings: new Map(), skeTables: new Map() } as unknown as IDocumentSkeletonPage;
+        const header = {
+            marginTop: 35,
+            skeDrawings: new Map(),
+            skeTables: new Map([['mobile', {
+                left: 313.3,
+                top: 10,
+                width: 141,
+                height: 24,
+                tableSource: { textWrap: TableTextWrapType.WRAP, dist: { distL: 7, distR: 7, distT: 0, distB: 0 } },
+            }]]),
+        } as unknown as IDocumentSkeletonPage;
+        const create = (lineTop: number) => createSkeletonLine(
+            0,
+            LineType.PARAGRAPH,
+            { lineHeight: 12, contentHeight: 12, lineTop },
+            480,
+            0,
+            true,
+            { documentCompatibilityPolicy: getDocumentCompatibilityPolicy(DocumentFlavor.TRADITIONAL) } as never,
+            page,
+            header,
+            null
+        );
+        // the table spans 15 to 39 pt of the body's content: a line there ends 7 pt before it (the 18.7 pt left after the
+        // table are too narrow for text)
+        expect(create(20).divides.map((divide) => [divide.left, Math.round(divide.width * 10) / 10])).toEqual([[0, 306.3]]);
+        // below it the line has the whole width
+        expect(create(40).divides.map((divide) => [divide.left, divide.width])).toEqual([[0, 480]]);
+    });
+
     it.each([PositionedObjectLayoutType.WRAP_SQUARE, PositionedObjectLayoutType.WRAP_TOP_AND_BOTTOM])('reserves asymmetric effect bounds while leaving drawing geometry unchanged (%s)', (layoutType) => {
         const drawing = {
             aTop: 20,

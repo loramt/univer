@@ -2715,11 +2715,18 @@ function __getWrapTablePosition(
     const horizontalPosition = positionH.align == null && positionH.posOffset == null && positionH.percent == null
         ? { ...positionH, posOffset: 0 }
         : positionH;
-    // Page and margin anchors use page coordinates; table skeletons use the content origin.
-    const horizontalOrigin = positionH.relativeFrom === ObjectRelativeFromH.PAGE ||
-        positionH.relativeFrom === ObjectRelativeFromH.MARGIN
-        ? page.marginLeft
-        : 0;
+    // Page and margin anchors use page coordinates; table skeletons use the content origin. The content of a header
+    // or a footer starts at the page's left margin and, in a header, at the header's distance from the top: a table
+    // of the story placed from the page counts from there, as Word places it (v10-ab-tabella-mobile of the tenth
+    // check: a table of the header at 370 and 45 pt from the page's edges was 56.7 pt right and 35.4 pt lower)
+    const storyOrigin = page.type === DocumentSkeletonPageType.HEADER || page.type === DocumentSkeletonPageType.FOOTER
+        ? page.storyOrigin
+        : undefined;
+    const horizontalOrigin = positionH.relativeFrom === ObjectRelativeFromH.PAGE
+        ? storyOrigin?.left ?? page.marginLeft
+        : positionH.relativeFrom === ObjectRelativeFromH.MARGIN
+            ? page.marginLeft
+            : 0;
     const computedLeft = (getPositionHorizon(horizontalPosition, column, page, width, isPageBreak) ?? 0) - horizontalOrigin;
     // Word keeps an oversized, aligned nested table at the cell's content start.
     // Explicit offsets still allow authored positioning outside that cell.
@@ -2740,7 +2747,10 @@ function __getWrapTablePosition(
         (positionV.relativeFrom === ObjectRelativeFromV.PARAGRAPH ||
             positionV.relativeFrom === ObjectRelativeFromV.LINE)
             ? Math.max(0, computedTop)
-            : computedTop;
+            : positionV.relativeFrom === ObjectRelativeFromV.PAGE && storyOrigin?.top != null
+                // from the page's top edge, whatever margin the story's page has while it is laid out
+                ? computedTop + page.marginTop - storyOrigin.top
+                : computedTop;
 
     return { left, top };
 }

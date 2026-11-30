@@ -39,7 +39,7 @@ export const TRADITIONAL_TABLE_WRAP_MIN_WIDTH = 24;
 // (probe varchi-minimi of the bench: "ii" of 4.4pt and "G1" of 13.3pt beside pictures 10 to 22pt from the margin).
 const TRADITIONAL_DRAWING_WRAP_MIN_WIDTH = 24;
 
-interface IDrawingsSplit {
+export interface IDrawingsSplit {
     left: number;
     width: number;
     /** A drawing, whose room beside it a Word document leaves empty when narrower than 18pt. */
@@ -96,10 +96,6 @@ export function createSkeletonLine(
         spaceBelowApply = 0,
     } = lineBoundingBox;
     const { skeTablesInParagraph } = paragraphConfig;
-    const pageSkeDrawings = page.skeDrawings ?? new Map();
-    const pageSkeTables = page.skeTables ?? new Map();
-    const headersDrawings = headerPage?.skeDrawings;
-    const footersDrawings = footerPage?.skeDrawings;
 
     const lineSke = _getLineSke(lineType, paragraphIndex);
 
@@ -120,29 +116,15 @@ export function createSkeletonLine(
         lineSke.tableId = tableId;
     }
 
-    const affectSkeDrawings = new Map(Array.from(pageSkeDrawings).filter(([_, drawing]) =>
-        drawing.drawingOrigin.layoutType !== PositionedObjectLayoutType.INLINE &&
-        drawing.drawingOrigin.layoutType !== PositionedObjectLayoutType.WRAP_NONE
-    ));
-    const wrapTypeTables = new Map(Array.from(pageSkeTables).filter(([_, table]) => table.tableSource.textWrap === TableTextWrapType.WRAP));
-
+    const traditionalLayout = isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy);
     lineSke.divides = lineHeight <= 0.01
         ? [__getDivideSKe(0, columnWidth)]
         : _calculateDividesByDrawings(
-            lineHeight,
-            sectionTop + lineTop,
-            columnLeft,
             columnWidth,
             paddingLeft,
             paddingRight,
-            page,
-            headerPage,
-            footerPage,
-            affectSkeDrawings,
-            headersDrawings,
-            footersDrawings,
-            wrapTypeTables,
-            isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy)
+            getLineWrapSplits(lineHeight, sectionTop + lineTop, columnLeft, columnWidth, page, headerPage, footerPage, traditionalLayout),
+            traditionalLayout
         );
 
     for (const divide of lineSke.divides) {
@@ -168,7 +150,9 @@ export function calculateLineTopByDrawings(
     const absoluteLineTop = sectionTop + lineTop;
     let maxTop = absoluteLineTop;
     const pageSkeDrawings = page.skeDrawings;
-    const flowBlockingTables = new Map(Array.from(page.skeTables).filter(([_, table]) =>
+    // the floating tables of the header the text goes around, with those of the page
+    const pageTables = new Map([...page.skeTables, ...getHeaderWrapTables(page, headerPage)]);
+    const flowBlockingTables = new Map(Array.from(pageTables).filter(([_, table]) =>
         table.tableSource.textWrap === TableTextWrapType.NONE ||
         (table.tableSource.textWrap === TableTextWrapType.WRAP && columnWidth > 0 &&
             table.left - (table.tableSource.dist?.distL ?? 0) <= columnLeft &&
@@ -230,9 +214,9 @@ export function calculateLineTopByDrawings(
     });
 
     // A later table can occupy the line reached after clearing an earlier one.
-    for (let pass = 0; pass < page.skeTables.size; pass++) {
+    for (let pass = 0; pass < pageTables.size; pass++) {
         const previousTop = maxTop;
-        for (const table of page.skeTables.values()) {
+        for (const table of pageTables.values()) {
             if (table.tableSource.textWrap !== TableTextWrapType.WRAP || columnWidth <= 0) {
                 continue;
             }
@@ -421,25 +405,69 @@ function _getLineTopWidthWrapTopBottom(
     return bottom;
 }
 
-function _calculateDividesByDrawings(
+/**
+ * The parts of a line that the objects it goes around take at a place of its page, from the column's left: the floating
+ * drawings and tables of the page, the drawings of its header and footer and the floating tables of its header.
+ * `lineTop` counts from the top of the page's content. A line keeps the divides it was laid out with at another place only
+ * where these are the same (the lines that pagination moves to another page, see linebreaking).
+ */
+export function getLineWrapSplits(
     lineHeight: number,
     lineTop: number,
     columnLeft: number,
     columnWidth: number,
-    paddingLeft: number,
-    paddingRight: number,
     page: IDocumentSkeletonPage,
     headerPage: Nullable<IDocumentSkeletonPage>,
     footerPage: Nullable<IDocumentSkeletonPage>,
-    paragraphNonInlineSkeDrawings?: Map<string, IDocumentSkeletonDrawing>,
-    headersDrawings?: Map<string, IDocumentSkeletonDrawing>,
-    footersDrawings?: Map<string, IDocumentSkeletonDrawing>,
-    wrapTypeTables?: Map<string, IDocumentSkeletonTable>,
+    traditionalLayout: boolean
+): IDrawingsSplit[] {
+    const splits: IDrawingsSplit[] = [];
+    for (const [story, isHeader] of [[headerPage, true], [footerPage, false]] as const) {
+        story?.skeDrawings?.forEach((drawing) => {
+            const transformedDrawing = translateHeaderFooterDrawingPosition(drawing, story, page, isHeader);
+            const split = _calculateSplit(transformedDrawing, lineHeight, lineTop, columnLeft, columnWidth);
+
+            if (split) {
+                splits.push({ ...split, drawing: true });
+            }
+        });
+    }
+
+    page.skeDrawings?.forEach((drawing) => {
+        const { layoutType } = drawing.drawingOrigin;
+        if (layoutType === PositionedObjectLayoutType.INLINE || layoutType === PositionedObjectLayoutType.WRAP_NONE) {
+            return;
+        }
+        const split = _calculateSplit(drawing, lineHeight, lineTop, columnLeft, columnWidth);
+
+        if (split) {
+            splits.push({ ...split, drawing: true });
+        }
+    });
+
+    const wrapTypeTables = [
+        ...Array.from(page.skeTables?.values() ?? []).filter((table) => table.tableSource.textWrap === TableTextWrapType.WRAP),
+        ...getHeaderWrapTables(page, headerPage).values(),
+    ];
+    for (const table of wrapTypeTables) {
+        const split = _getTableWrapSplit(table, lineTop, lineHeight, columnLeft, columnWidth, traditionalLayout ? TRADITIONAL_TABLE_WRAP_MIN_WIDTH : 0);
+
+        if (split) {
+            splits.push(split);
+        }
+    }
+    return splits;
+}
+
+function _calculateDividesByDrawings(
+    columnWidth: number,
+    paddingLeft: number,
+    paddingRight: number,
+    wrapSplits: IDrawingsSplit[],
     traditionalLayout = false
 ): IDocumentSkeletonDivide[] {
-    const drawingsMix: IDrawingsSplit[] = []; // Mixed text and graphics case
-    // Insert indent placeholder
-    drawingsMix.push(
+    const drawingsMix: IDrawingsSplit[] = [ // Mixed text and graphics case
+        // Insert indent placeholder
         {
             left: 0,
             width: paddingLeft,
@@ -447,48 +475,9 @@ function _calculateDividesByDrawings(
         {
             left: columnWidth - paddingRight,
             width: paddingRight,
-        }
-    );
-
-    if (headerPage && headersDrawings) {
-        headersDrawings.forEach((drawing) => {
-            const transformedDrawing = translateHeaderFooterDrawingPosition(drawing, headerPage, page, true);
-            const split = _calculateSplit(transformedDrawing, lineHeight, lineTop, columnLeft, columnWidth);
-
-            if (split) {
-                drawingsMix.push({ ...split, drawing: true });
-            }
-        });
-    }
-
-    if (footerPage && footersDrawings) {
-        footersDrawings.forEach((drawing) => {
-            const transformedDrawing = translateHeaderFooterDrawingPosition(drawing, footerPage, page, false);
-            const split = _calculateSplit(transformedDrawing, lineHeight, lineTop, columnLeft, columnWidth);
-
-            if (split) {
-                drawingsMix.push({ ...split, drawing: true });
-            }
-        });
-    }
-
-    paragraphNonInlineSkeDrawings?.forEach((drawing) => {
-        const split = _calculateSplit(drawing, lineHeight, lineTop, columnLeft, columnWidth);
-
-        if (split) {
-            drawingsMix.push({ ...split, drawing: true });
-        }
-    });
-
-    if (wrapTypeTables && wrapTypeTables.size > 0) {
-        wrapTypeTables.forEach((table) => {
-            const split = _getTableWrapSplit(table, lineTop, lineHeight, columnLeft, columnWidth, traditionalLayout ? TRADITIONAL_TABLE_WRAP_MIN_WIDTH : 0);
-
-            if (split) {
-                drawingsMix.push(split);
-            }
-        });
-    }
+        },
+        ...wrapSplits,
+    ];
 
     // Negative Word indents expand the usable text interval beyond the column.
     // Translate that interval before subtracting obstacles; a negative-width
@@ -619,6 +608,25 @@ export function getBoundingBox(angle: number, left: number, width: number, top: 
     const boundingBox = transform.makeBoundingBoxFromPoints([lt, lb, rt, rb]); // Return the rotated point set and bounding box
 
     return boundingBox;
+}
+
+/**
+ * The floating tables of a header that the text of the page goes around (tblpPr with text around), at their place on the
+ * body page, as Word lays the body out around them (v10-ab-tabella-mobile of the tenth check: the lines of the body
+ * beside a table of the header end before it). Those of a footer stay out: where the layout places a table of a footer
+ * from the page has not been measured against Word (open).
+ */
+function getHeaderWrapTables(
+    page: IDocumentSkeletonPage,
+    headerPage: Nullable<IDocumentSkeletonPage>
+): Map<string, IDocumentSkeletonTable> {
+    const tables = new Map<string, IDocumentSkeletonTable>();
+    headerPage?.skeTables?.forEach((table, id) => {
+        if (table.tableSource?.textWrap === TableTextWrapType.WRAP) {
+            tables.set(`header:${id}`, { ...table, top: table.top + headerPage.marginTop - page.marginTop });
+        }
+    });
+    return tables;
 }
 
 // Converts the vertical position of the image in the header and footer to the position
