@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createParagraphLayoutTestBed } from '../../block/paragraph/__tests__/create-paragraph-layout-test-bed';
 import { DocumentSkeleton } from '../../doc-skeleton';
 import { FontCache } from '../../shaping-engine/font-cache';
+import { collectTextBorderBoxes } from '../text-border';
 
 const border: IParagraphBorder = { color: { rgb: '#112233' }, width: 1, padding: 2, dashStyle: DashStyleType.SOLID };
 
@@ -106,6 +107,61 @@ describe('Word character borders', () => {
             plain.dispose();
             same.dispose();
             other.dispose();
+        }
+    });
+
+    it('closes the box at the end of each line of a run that goes on to the next line, and opens it again', () => {
+        // BC1 of the twenty-first check (the verifier's p21-bordo-acapo): Word gives a run with a border that breaks
+        // over lines the room of its box at both ends of every line; the spaces at the end of a line hang outside it.
+        // A line of 360 px, 5 px a character, a room of 3: "AB CDE " and the run "aaaa bbbb ... tttt".
+        // 5 px a character at 12 pt, which the font cache measures at a larger size
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText(this: CanvasRenderingContext2D, text: string) {
+                return { width: text.length * 320, fontBoundingBoxAscent: 512, fontBoundingBoxDescent: 128, actualBoundingBoxAscent: 512, actualBoundingBoxDescent: 128 };
+            },
+        } as unknown as CanvasRenderingContext2D);
+        Reflect.set(FontCache, '_context', null);
+        FontCache.invalidateMetrics(() => true);
+        const words = Array.from({ length: 20 }, (_, index) => String.fromCharCode(97 + index).repeat(4));
+        const prefix = 'AB CDE ';
+        const run = words.join(' ');
+        const text = `${prefix}${run} end`;
+        const bed = createParagraphLayoutTestBed(text, {
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL },
+            body: {
+                textRuns: [
+                    { st: 0, ed: prefix.length, ts: { fs: 12 } },
+                    { st: prefix.length, ed: prefix.length + run.length, ts: { fs: 12, textBorder: border } },
+                    { st: prefix.length + run.length, ed: text.length + 2, ts: { fs: 12 } },
+                ],
+            },
+        });
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        try {
+            skeleton.calculate();
+            const lines = skeleton.getSkeletonData()!.pages[0].sections[0].columns[0].lines;
+            const glyphsOf = (line: number) => lines[line].divides.flatMap((divide) => divide.glyphGroup);
+            const first = glyphsOf(0);
+            const second = glyphsOf(1);
+            // "llll" ends at 333 + 3 of room: "mmmm" would end at 358, and with its room at 361, past the line
+            const last = first.filter((glyph) => glyph.content.trim() !== '').pop()!;
+            expect(last.content).toBe('l');
+            expect(last.width).toBeCloseTo(5 + 3);
+            expect(last.left + last.width).toBeCloseTo(336);
+            expect(second[0].content).toBe('m');
+            expect(second[0].left).toBeCloseTo(0);
+            expect(second[0].xOffset).toBeCloseTo(3);
+            expect(second[0].width).toBeCloseTo(5 + 3);
+            // one box on each line, the first closed after "llll" without the space after it
+            const box = collectTextBorderBoxes(first);
+            expect(box).toHaveLength(1);
+            expect(box[0].right).toBeCloseTo(last.left + last.width);
+            expect(collectTextBorderBoxes(second)[0].left).toBeCloseTo(0);
+        } finally {
+            skeleton.dispose();
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
         }
     });
 

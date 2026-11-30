@@ -55,6 +55,7 @@ import {
     removeGlyphAutoSpacing,
     setGlyphGroupLeft,
 } from '../../model/glyph';
+import { applyTextBorderEdge, getLineTextBorderEnd } from '../../model/text-border';
 import { getFontConfigFromLastGlyph, getGlyphGroupWidth, isParagraphEnd } from '../../tools';
 
 // How much a character should hang into the end margin.
@@ -295,6 +296,11 @@ function horizontalAlignHandler(
         }
 
         removeGlyphAutoSpacing(divide.glyphGroup[divide.glyphGroup.length - 1], 1);
+        // A line that ends inside a run with a character border closes its box after its last character, with the
+        // room of the box; the spaces after it hang past the line, outside the box (text-border, BC1).
+        if (applyTextBorderEdge(getLineTextBorderEnd(divide.glyphGroup), 1)) {
+            setGlyphGroupLeft(divide.glyphGroup);
+        }
         const justifiedWords = preserveWordSpacing
             && (horizontalAlign === HorizontalAlign.JUSTIFIED || horizontalAlign === HorizontalAlign.BOTH);
         const alignmentDivide = isDrawingML || preserveWordSpacing ? getAlignmentDivide(divide, justifiedWords) : divide;

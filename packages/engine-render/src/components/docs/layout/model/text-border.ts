@@ -61,7 +61,11 @@ function textGlyphs(glyphs: readonly IDocumentSkeletonGlyph[]): IDocumentSkeleto
 /**
  * Gives the runs of a paragraph with a character border the room of their boxes beside their text: the first glyph
  * of each run of glyphs with the same border is wider by the room and draws its text the room further right, the
- * last one is wider by the room.
+ * last one is wider by the room. The other glyphs of the run keep the room for the edge of a line (textBorderEdge):
+ * where a line breaks inside the run Word closes the box after the last character of the line and opens it again
+ * before the first one of the next line, each with the room (BC1 of the twenty-first check, the verifier's
+ * p21-bordo-acapo: with a border of 0.5 pt and a space of 4 pt, the lines after the first begin 4.46 pt right of the
+ * margin and the box of each line ends 4.46 pt after its last character).
  */
 export function addTextBorderRoom(glyphs: readonly IDocumentSkeletonGlyph[]): void {
     const text = textGlyphs(glyphs);
@@ -72,14 +76,65 @@ export function addTextBorderRoom(glyphs: readonly IDocumentSkeletonGlyph[]): vo
             continue;
         }
         const room = getTextBorderRoom(border);
+        const edge: [number, number] = [0, 0];
         if (!isSameTextBorder(getGlyphTextBorder(text[index - 1]), border)) {
             glyph.width += room;
             glyph.xOffset += room;
+        } else {
+            edge[0] = room;
         }
         if (!isSameTextBorder(getGlyphTextBorder(text[index + 1]), border)) {
             glyph.width += room;
+        } else {
+            edge[1] = room;
         }
+        glyph.textBorderEdge = edge;
     }
+}
+
+/**
+ * The room a glyph of a box that goes on past it takes when it starts (side 0) or ends (side 1) a line, 0 for the
+ * others or once given.
+ */
+export function getTextBorderEdge(glyph: IDocumentSkeletonGlyph | undefined, side: 0 | 1): number {
+    return glyph?.textBorderEdge?.[side] ?? 0;
+}
+
+/**
+ * Gives a glyph that starts (side 0) or ends (side 1) a line inside a run with a character border the room of the box
+ * Word closes or opens there, once: the glyph is wider by it, and at the start draws its text the room further right.
+ */
+export function applyTextBorderEdge(glyph: IDocumentSkeletonGlyph | undefined, side: 0 | 1): boolean {
+    const room = getTextBorderEdge(glyph, side);
+    if (!glyph || room <= 0) {
+        return false;
+    }
+    glyph.width += room;
+    if (side === 0) {
+        glyph.xOffset += room;
+    } else {
+        glyph.closesTextBorder = true;
+    }
+    glyph.textBorderEdge![side] = 0;
+    return true;
+}
+
+/**
+ * The last glyph of a line that is not a space, which closes the box of a character border that goes on to the next
+ * line: the spaces after it hang past the end of the line, outside the box.
+ */
+export function getLineTextBorderEnd(glyphs: readonly IDocumentSkeletonGlyph[]): IDocumentSkeletonGlyph | undefined {
+    for (let index = glyphs.length - 1; index >= 0; index--) {
+        const glyph = glyphs[index];
+        if (!glyph.content || glyph.streamType === DataStreamTreeTokenType.PARAGRAPH || glyph.width === 0) {
+            continue;
+        }
+        if (glyph.content === DataStreamTreeTokenType.SPACE) {
+            continue;
+        }
+        return glyph;
+    }
+    return undefined;
 }
 
 export interface ITextBorderBox {
@@ -90,6 +145,8 @@ export interface ITextBorderBox {
     /** How far the text of the run reaches above and below the baseline, without the room of the box. */
     ascent: number;
     descent: number;
+    /** The box closed at the end of its line before its last glyphs: spaces that hang past the line. */
+    closed?: boolean;
 }
 
 /** The boxes of the character borders of a line's glyphs: one for each run of glyphs with the same border. */
@@ -106,7 +163,12 @@ export function collectTextBorderBoxes(glyphs: readonly IDocumentSkeletonGlyph[]
             current = { border, left: glyph.left, right: glyph.left, ascent: 0, descent: 0 };
             boxes.push(current);
         }
+        if (current.closed) {
+            // a space after the end of the box at the end of the line (closesTextBorder)
+            continue;
+        }
         current.right = Math.max(current.right, glyph.left + glyph.width);
+        current.closed = glyph.closesTextBorder === true;
         // Spaces take no height in a Word line: the box is as high as the characters of its run.
         if (glyph.content.trim() !== '') {
             current.ascent = Math.max(current.ascent, glyph.bBox.ba);

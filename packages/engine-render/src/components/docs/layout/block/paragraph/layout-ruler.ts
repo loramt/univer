@@ -89,6 +89,7 @@ import {
 } from '../../model/line';
 import { createSkeletonPage, getNextSkeletonPageNumber, getRowBorderInset } from '../../model/page';
 import { setColumnFullState } from '../../model/section';
+import { getLineTextBorderEnd, getTextBorderEdge } from '../../model/text-border';
 import { FontCache } from '../../shaping-engine/font-cache';
 import { getTableCellSpacing } from '../../table-cell-spacing';
 import {
@@ -152,6 +153,17 @@ function isBeyondDivideWidth(width: number, divideWidth: number, lineWrapToleran
     return width - divideWidth > tolerance + 1e-6;
 }
 
+/**
+ * The room of the box of a character border that goes on past a group of glyphs: if the line ends after the group,
+ * Word closes the box after its last character that is not a space, and a line that begins with the group (at 0) opens
+ * the box again, each with the room of the box (text-border, BC1).
+ */
+function __getGlyphGroupBorderRoom(glyphGroup: IDocumentSkeletonGlyph[], offsetLeft: number): number {
+    const closing = getTextBorderEdge(getLineTextBorderEnd(glyphGroup), 1);
+    const opening = offsetLeft === 0 ? getTextBorderEdge(glyphGroup[0], 0) : 0;
+    return closing + opening;
+}
+
 function isGlyphGroupBeyondDivideWidth(
     glyphGroup: IDocumentSkeletonGlyph[],
     offsetLeft: number,
@@ -181,7 +193,8 @@ function isGlyphGroupBeyondDivideWidth(
     // A candidate line has no adjacent Latin glyph beyond either outer edge.
     const trailingAutoSpacing = glyphGroup[trailingIndex].autoSpacing?.[1] ?? 0;
     const leadingAutoSpacing = offsetLeft === 0 ? glyphGroup[0].autoSpacing?.[0] ?? 0 : 0;
-    const width = __getGlyphGroupWidth(glyphGroup, includeParagraphMark) - trailingAutoSpacing - leadingAutoSpacing;
+    const width = __getGlyphGroupWidth(glyphGroup, includeParagraphMark) - trailingAutoSpacing - leadingAutoSpacing +
+        __getGlyphGroupBorderRoom(glyphGroup, offsetLeft);
     const trailingGlyph = glyphGroup[trailingIndex];
     let trailingSpace = 0;
     let punctuationIndex = trailingIndex;
@@ -482,6 +495,7 @@ function isGlyphGroupBeyondContentBox(glyphGroup: IDocumentSkeletonGlyph[], left
 
     let width = left;
     let isBeyondContentBox = false;
+    let last: IDocumentSkeletonGlyph | undefined;
 
     for (const g of glyphGroup) {
         if (
@@ -493,6 +507,7 @@ function isGlyphGroupBeyondContentBox(glyphGroup: IDocumentSkeletonGlyph[], left
             break;
         }
         width += g.width;
+        last = g;
 
         if (width > divideWidth) {
             isBeyondContentBox = true;
@@ -500,7 +515,9 @@ function isGlyphGroupBeyondContentBox(glyphGroup: IDocumentSkeletonGlyph[], left
         }
     }
 
-    return isBeyondContentBox;
+    // the box of a character border that goes on past the group closes after its last character, with its room, where
+    // the line ends (text-border, BC1)
+    return isBeyondContentBox || width + getTextBorderEdge(last, 1) > divideWidth;
 }
 
 function shouldKeepOverflowingTextOnLine(sectionBreakConfig: ISectionBreakConfig): boolean {
@@ -671,7 +688,7 @@ function _fitGlyphsToDivide(
     const preserveWordSpacing = isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy)
         && (horizontalAlign == null || horizontalAlign === HorizontalAlign.UNSPECIFIED || horizontalAlign === HorizontalAlign.LEFT
             || horizontalAlign === HorizontalAlign.JUSTIFIED || horizontalAlign === HorizontalAlign.BOTH)
-        && preOffsetLeft + __getGlyphGroupWidth(glyphGroup) > divide.width
+        && preOffsetLeft + __getGlyphGroupWidth(glyphGroup) + __getGlyphGroupBorderRoom(glyphGroup, preOffsetLeft) > divide.width
         && westernLine;
     const justifyWordSpacing = preserveWordSpacing
         // Word 2003–2010 wrap before a word that would require tighter spaces.

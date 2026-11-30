@@ -48,7 +48,7 @@ import {
 import { preloadDocumentImage } from '../../extensions/document-image-preload';
 import { FontCache } from '../shaping-engine/font-cache';
 import { validationGrid } from '../tools';
-import { getGlyphTextBorder, getTextBorderRoom } from './text-border';
+import { applyTextBorderEdge, getGlyphTextBorder, getTextBorderRoom } from './text-border';
 
 export function isSpace(char: string) {
     const SPACE_CHARS = [' ', '\u{00A0}', '　'];
@@ -877,6 +877,8 @@ export function addGlyphToDivide(
 ) {
     if (divide.glyphGroup.length === 0 && glyphGroup.length > 0) {
         removeGlyphAutoSpacing(glyphGroup[0], 0);
+        // a line that begins inside a run with a character border opens its box again, with the room (text-border)
+        applyTextBorderEdge(glyphGroup[0], 0);
     }
     applyGlyphKerning(glyphGroup);
     let left = offsetLeft;

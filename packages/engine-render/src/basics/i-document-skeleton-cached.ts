@@ -360,6 +360,14 @@ export interface IDocumentSkeletonGlyph {
      * advance Word gives it. Omitted when 1.
      */
     fontDrawScale?: number;
+    /**
+     * The room of the box of a character border (w:bdr) that goes on past the glyph on its left and on its right: Word
+     * closes the box and opens it again where a line breaks, and gives the glyph that room when it starts or ends a
+     * line (applyTextBorderEdge). 0 once given.
+     */
+    textBorderEdge?: [number, number];
+    /** The glyph closes the box of its character border at the end of its line: the spaces after it are outside. */
+    closesTextBorder?: boolean;
     /** Left-side punctuation space removed during shaping, restorable at a new line boundary. */
     leadingPunctuationCompression?: number;
     left: number; // left
