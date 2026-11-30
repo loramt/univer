@@ -58,6 +58,16 @@ export interface IFontLineMetrics {
     descent: number;
     lineGap: number;
     sizeAdjust?: number;
+    /**
+     * Where Word draws the underline of the face, as parts of the font size, not of sizeAdjust: its top under the
+     * baseline and its thickness (post table: -underlinePosition and underlineThickness).
+     */
+    underline?: { top: number; thickness: number };
+    /**
+     * Where Word draws the strikethrough of the face, as parts of the font size: its bottom over the baseline and its
+     * thickness (OS/2 table: yStrikeoutPosition - yStrikeoutSize and yStrikeoutSize).
+     */
+    strikeout?: { bottom: number; thickness: number };
 }
 
 /**

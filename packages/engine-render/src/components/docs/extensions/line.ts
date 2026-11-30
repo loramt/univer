@@ -15,12 +15,12 @@
  */
 
 import type { IScale } from '@univerjs/core';
+import { BaselineOffset, BooleanNumber, TextDecoration } from '@univerjs/core';
 import type { IDocumentSkeletonGlyph } from '../../../basics/i-document-skeleton-cached';
 import type { IBoundRectNoAngle } from '../../../basics/vector2';
 import type { UniverRenderingContext } from '../../../context';
 import type { IDrawInfo } from '../../extension';
 import type { IDocumentLayoutTextDecoration } from '../document-layout-presentation';
-import { BaselineOffset, BooleanNumber, TextDecoration } from '@univerjs/core';
 import { COLOR_BLACK_RGB, DEFAULT_OFFSET_SPACING } from '../../../basics/const';
 import { calculateRectRotate } from '../../../basics/draw';
 import { GlyphType } from '../../../basics/i-document-skeleton-cached';
@@ -61,9 +61,24 @@ export class Line extends docExtension {
         const { ul: underline, st: strikethrough, ol: overline, va: baselineOffset, bbl: bottomBorderLine } = textStyle;
 
         if (underline) {
-            const originY = underline.offsetReference === 'baseline' ? asc : asc + dsc;
-            const startY = originY + (underline.offset ?? 0);
-            this._drawLine(ctx, glyph, underline, startY, scale, 1, more?.viewBound);
+            const { ulTop, ulThickness } = bBox;
+            if (ulTop != null && ulThickness != null && underline.offset == null &&
+                (underline.t == null || underline.t === TextDecoration.SINGLE)) {
+                // A Word document: the underline of its face, as thick as the face says, never past the right edge of
+                // its line, and under the spaces that end a line only when the document underlines them
+                // (w:ulTrailSpace; probe sottolineature-facce of the bench, justified and left-aligned lines)
+                const trailing = this._isTrailingSpace(glyph);
+                if (!trailing || this._underlinesTrailingSpaces()) {
+                    this._drawLine(ctx, glyph, underline, asc + ulTop + ulThickness / 2, scale, 1, more?.viewBound, {
+                        thickness: ulThickness,
+                        right: this._lineRight(glyph),
+                    });
+                }
+            } else {
+                const originY = underline.offsetReference === 'baseline' ? asc : asc + dsc;
+                const startY = originY + (underline.offset ?? 0);
+                this._drawLine(ctx, glyph, underline, startY, scale, 1, more?.viewBound);
+            }
         }
 
         if (bottomBorderLine) {
@@ -71,7 +86,18 @@ export class Line extends docExtension {
             this._drawLine(ctx, glyph, bottomBorderLine, startY, scale, 2);
         }
 
-        if (strikethrough) {
+        if (strikethrough && bBox.stBottom != null && bBox.stThickness != null &&
+            (strikethrough.t == null || strikethrough.t === TextDecoration.SINGLE)) {
+            // A Word document: the strikethrough of its face, as thick as the face says, over the baseline of the text,
+            // which a script moves
+            let center = asc - bBox.stBottom - bBox.stThickness / 2;
+            if (baselineOffset === BaselineOffset.SUPERSCRIPT) {
+                center -= spo;
+            } else if (baselineOffset === BaselineOffset.SUBSCRIPT) {
+                center += sbo;
+            }
+            this._drawLine(ctx, glyph, strikethrough, center, scale, 1, undefined, { thickness: bBox.stThickness });
+        } else if (strikethrough) {
             // strikethrough position is the middle of bounding box ascent and descent.
             let startY = asc + bd - strikeoutPosition - DELTA;
 
@@ -109,7 +135,8 @@ export class Line extends docExtension {
         startY: number,
         _scale: number,
         lineWidth = 1,
-        viewBound?: IBoundRectNoAngle
+        viewBound?: IBoundRectNoAngle,
+        word?: { thickness: number; right?: number }
     ) {
         let { s: show, cl: colorStyle, t: lineType, c = BooleanNumber.TRUE } = line;
 
@@ -135,7 +162,12 @@ export class Line extends docExtension {
             return;
         }
         const lineLeft = isAccounting ? (viewBound?.left ?? left) : left;
-        const lineRight = isAccounting ? (viewBound?.right ?? left + width) : left + width;
+        const lineRight = isAccounting
+            ? (viewBound?.right ?? left + width)
+            : Math.min(left + width, word?.right ?? Number.POSITIVE_INFINITY);
+        if (lineRight <= lineLeft) {
+            return;
+        }
         const lineAlignOffset = isAccounting ? Vector2.create(0, alignOffset.y) : alignOffset;
 
         const { centerAngle: centerAngleDeg = 0, vertexAngle: vertexAngleDeg = 0 } = renderConfig;
@@ -150,6 +182,10 @@ export class Line extends docExtension {
         ctx.strokeStyle = color;
 
         this._setLineType(ctx, lineType ?? TextDecoration.SINGLE, lineWidth);
+        if (word) {
+            ctx.lineWidth = word.thickness;
+            ctx.lineCap = 'butt';
+        }
 
         startY += this._isDouble(lineType) ? -0.8 : 0;
 
@@ -257,6 +293,41 @@ export class Line extends docExtension {
                 ctx.setLineDash([0]);
                 ctx.lineWidth = lineWidth;
         }
+    }
+
+    /** The right edge of the line of a glyph, from where its text starts: past it Word draws no underline. */
+    private _lineRight(glyph: IDocumentSkeletonGlyph): number | undefined {
+        const divide = glyph.parent;
+        const right = divide ? divide.width - (divide.paddingLeft ?? 0) : undefined;
+        return right != null && Number.isFinite(right) ? right : undefined;
+    }
+
+    /** A space with nothing after it on its line but spaces and the end of the paragraph. */
+    private _isTrailingSpace(glyph: IDocumentSkeletonGlyph): boolean {
+        const isSpace = (content: string) => content === ' ' || content === '\u3000';
+        if (!isSpace(glyph.content)) {
+            return false;
+        }
+        const divide = glyph.parent;
+        const divides = divide?.parent?.divides ?? (divide ? [divide] : []);
+        let after = false;
+        for (const each of divides) {
+            for (const candidate of each.glyphGroup ?? []) {
+                if (candidate === glyph) {
+                    after = true;
+                } else if (after && candidate.content && !isSpace(candidate.content) &&
+                    candidate.content !== '\r' && candidate.content !== '\n') {
+                    return false;
+                }
+            }
+        }
+        return after;
+    }
+
+    /** Whether the document underlines the spaces that end a line (w:ulTrailSpace, given by the converter). */
+    private _underlinesTrailingSpaces(): boolean {
+        const config = this.extensionOffset.renderConfig as { underlineTrailingSpaces?: BooleanNumber } | undefined;
+        return config?.underlineTrailingSpaces === BooleanNumber.TRUE;
     }
 
     private _isWave(lineType?: TextDecoration): boolean {

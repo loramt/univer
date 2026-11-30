@@ -80,6 +80,85 @@ describe('docs line extension', () => {
         expect(glyph.width).toBe(24);
     });
 
+    // Word documents: the underline and the strikethrough of the face (post and OS/2 tables), probe sottolineature-facce
+    const wordGlyph = (content: string, left: number, width: number) => {
+        const glyph: any = {
+            content,
+            left,
+            width,
+            ts: { ul: { s: BooleanNumber.TRUE } },
+            bBox: { sp: 2, spo: 1, sbo: 3, bd: 8, ulTop: 1, ulThickness: 2 / 3, stBottom: 2, stThickness: 0.5 },
+        };
+        return glyph;
+    };
+    const wordLine = (...glyphs: any[]) => {
+        const divide: any = { width: 100, paddingLeft: 0, glyphGroup: glyphs };
+        divide.parent = { asc: 6, dsc: 2, divides: [divide] };
+        glyphs.forEach((glyph) => {
+            glyph.parent = divide;
+        });
+        return glyphs;
+    };
+
+    it('draws the underline of a Word document from its face, as thick as the face says', () => {
+        const extension = new Line();
+        extension.extensionOffset = {};
+        const ctx = createCtx();
+        const [glyph] = wordLine(wordGlyph('A', 10, 12), wordGlyph('B', 22, 12));
+        extension.draw(ctx, { scaleX: 1, scaleY: 1 }, glyph);
+        // the top 1 px under the baseline (6), 2/3 px thick: the middle of the stroke at 7 + 1/3
+        expect(ctx.moveTo.mock.calls[0][1]).toBeCloseTo(6 + 1 + 1 / 3);
+        expect(ctx.lineWidth).toBeCloseTo(2 / 3);
+        expect(ctx.lineTo.mock.calls[0][0]).toBeCloseTo(22);
+    });
+
+    it('stops the underline of a Word document at the right edge of its line', () => {
+        const extension = new Line();
+        extension.extensionOffset = {};
+        const ctx = createCtx();
+        const [glyph] = wordLine(wordGlyph('A', 95, 10));
+        extension.draw(ctx, { scaleX: 1, scaleY: 1 }, glyph);
+        expect(ctx.lineTo.mock.calls[0][0]).toBeCloseTo(100);
+    });
+
+    it('underlines the spaces that end a line only when the document asks for it (w:ulTrailSpace)', () => {
+        const extension = new Line();
+        const glyphs = wordLine(wordGlyph('A', 80, 12), wordGlyph(' ', 92, 4), wordGlyph(' ', 96, 6));
+        extension.extensionOffset = {};
+        const ctx = createCtx();
+        extension.draw(ctx, { scaleX: 1, scaleY: 1 }, glyphs[1]);
+        expect(ctx.stroke).not.toHaveBeenCalled();
+
+        extension.extensionOffset = { renderConfig: { underlineTrailingSpaces: BooleanNumber.TRUE } } as any;
+        const underlined = createCtx();
+        extension.draw(underlined, { scaleX: 1, scaleY: 1 }, glyphs[2]);
+        expect(underlined.stroke).toHaveBeenCalledTimes(1);
+        expect(underlined.lineTo.mock.calls[0][0]).toBeCloseTo(100);
+
+        // a space between words is underlined either way
+        const between = wordLine(wordGlyph('A', 10, 12), wordGlyph(' ', 22, 4), wordGlyph('B', 26, 12));
+        extension.extensionOffset = {};
+        const inside = createCtx();
+        extension.draw(inside, { scaleX: 1, scaleY: 1 }, between[1]);
+        expect(inside.stroke).toHaveBeenCalledTimes(1);
+    });
+
+    it('draws the strikethrough of a Word document from its face, over the baseline a script moves', () => {
+        const extension = new Line();
+        extension.extensionOffset = {};
+        const ctx = createCtx();
+        const [glyph] = wordLine(wordGlyph('A', 10, 12));
+        glyph.ts = { st: { s: BooleanNumber.TRUE } };
+        extension.draw(ctx, { scaleX: 1, scaleY: 1 }, glyph);
+        // the bottom 2 px over the baseline (6), 0.5 px thick: the middle at 3.75
+        expect(ctx.moveTo.mock.calls[0][1]).toBeCloseTo(3.75);
+        expect(ctx.lineWidth).toBeCloseTo(0.5);
+        glyph.ts.va = BaselineOffset.SUPERSCRIPT;
+        const raised = createCtx();
+        extension.draw(raised, { scaleX: 1, scaleY: 1 }, glyph);
+        expect(raised.moveTo.mock.calls[0][1]).toBeCloseTo(2.75);
+    });
+
     it('draws underline/bottom-border/strikethrough/overline', () => {
         const line = new Line();
         (line as any).extensionOffset = {};

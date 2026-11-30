@@ -575,9 +575,28 @@ export function _createSkeletonWordOrLetter(
         documentCompatibilityPolicy
     );
     // Word moves the scripts of a Word document by half points from the metrics of the face (getWordScriptOffsets).
-    const wordScriptOffsets = getWordScriptOffsets(textStyle, fontStyle, documentCompatibilityPolicy, isTraditionalDocumentCompatibility(documentCompatibilityPolicy) ? FontCache.getLineMetrics(fontStyle.fontString) : undefined);
+    const wordLineMetrics = isTraditionalDocumentCompatibility(documentCompatibilityPolicy) ? FontCache.getLineMetrics(fontStyle.fontString) : undefined;
+    const wordScriptOffsets = getWordScriptOffsets(textStyle, fontStyle, documentCompatibilityPolicy, wordLineMetrics);
     if (wordScriptOffsets) {
         bBox = { ...bBox, spo: wordScriptOffsets.superscript, sbo: wordScriptOffsets.subscript };
+    }
+    // Word draws the underline and the strikethrough of a face from its post and OS/2 tables at the size of its text
+    // (probe sottolineature-facce of the bench, twelve faces at ten sizes; SL1 and BA1 of the pixel review of the
+    // Mosaico: Queens Park 10 pt, underline 0.75 pt under the baseline and 0.5 thick, where it was 2.8 and 0.75)
+    const fontPixels = fontStyle.fontSize / 0.75;
+    if (wordLineMetrics?.underline) {
+        bBox = {
+            ...bBox,
+            ulTop: wordLineMetrics.underline.top * fontPixels,
+            ulThickness: wordLineMetrics.underline.thickness * fontPixels,
+        };
+    }
+    if (wordLineMetrics?.strikeout) {
+        bBox = {
+            ...bBox,
+            stBottom: wordLineMetrics.strikeout.bottom * fontPixels,
+            stThickness: wordLineMetrics.strikeout.thickness * fontPixels,
+        };
     }
     // Canvas normalizes a line separator to a space; DrawingML breaks must not consume line width.
     if (isDrawingMLLineSeparator ||

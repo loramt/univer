@@ -466,6 +466,12 @@ export interface IDocumentSkeletonBoundingBox {
     aba: number; // actualBoundingBoxAscent
     abd: number; // actualBoundingBoxDescent
     sp: number; // strikeoutPosition
+    /** Word documents: the top of the underline under the baseline and its thickness, px (IFontLineMetrics). */
+    ulTop?: number;
+    ulThickness?: number;
+    /** Word documents: the bottom of the strikethrough over the baseline and its thickness, px (IFontLineMetrics). */
+    stBottom?: number;
+    stThickness?: number;
     sbr: number; // subscriptSizeRatio
     sbo: number; // subscriptOffset
     spr: number; // superscriptSizeRatio
