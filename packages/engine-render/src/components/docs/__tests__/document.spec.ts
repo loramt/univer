@@ -2562,6 +2562,46 @@ describe('documents render', () => {
         documents.dispose();
     });
 
+    it('closes a table fragment with the table bottom border alone, not the top border of the next page', () => {
+        // probe tabella-bordi-pagina2 of the bench, T5: a table with a red top border and no bottom border has no line
+        // at the bottom of a part; the row below opens the next page with the red line, an edge of its own
+        const documents = new Documents('docs-fragment-bottom', { getSkeletonData: () => ({ pages: [] }) } as any, {
+            pageLayoutType: PageLayoutType.VERTICAL,
+            pageMarginLeft: 0,
+            pageMarginTop: 0,
+        });
+        vi.spyOn(documents as any, '_getDocumentFlavor').mockReturnValue(DocumentFlavor.TRADITIONAL);
+        const cell = createPage(DocumentSkeletonPageType.CELL, 'cell-fragment-bottom');
+        cell.marginLeft = 0;
+        cell.marginTop = 0;
+        cell.pageWidth = 120;
+        cell.pageHeight = 60;
+        const none = { color: { rgb: 'transparent' }, width: { v: 0 } };
+        const red = { color: { rgb: '#FF0000' }, width: { v: 1 } };
+        const inside = { color: { rgb: '#000000' }, width: { v: 2 } };
+        const cells = () => ({
+            borderTop: { ...inside, tableTopBorder: red },
+            borderBottom: { ...inside, tableBottomBorder: none },
+            borderLeft: none,
+            borderRight: none,
+        });
+        const sourceRows = Array.from({ length: 7 }, () => ({ tableCells: [cells()] }));
+        const row = { index: 3, cells: [cell], rowSource: sourceRows[3] } as any;
+        cell.parent = row;
+        // the part on this page: rows 2 and 3, the row below is on the next page
+        const previous = { index: 2, cells: [createPage(DocumentSkeletonPageType.CELL, 'cell-above')], rowSource: sourceRows[2] } as any;
+        row.parent = { rows: [previous, row], tableSource: { tableRows: sourceRows } };
+        previous.parent = row.parent;
+        (documents as any)._drawLiquid = { x: 0, y: 0 };
+        const calls: unknown[] = [];
+        vi.spyOn(documents as any, '_drawBorder').mockImplementation((...args: any[]) => {
+            calls.push([args[1]?.color?.rgb ?? null, args[2]]);
+        });
+        (documents as any)._drawTableCellBordersAndBg({}, { marginLeft: 0, marginTop: 0 }, cell);
+        expect(calls.filter((call: any) => call[1] === 'b')).toEqual([[null, 'b']]);
+        documents.dispose();
+    });
+
     it('closes the edges of a table fragment with the table borders, none here', () => {
         // probe tabella-bordi-pagina of the bench: where a page break divides a table between two rows, Word draws the
         // table's own top and bottom borders at the edges of its parts; a table without them has no line there, even

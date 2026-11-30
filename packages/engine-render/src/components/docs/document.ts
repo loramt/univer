@@ -2089,12 +2089,13 @@ export class Documents extends DocComponent {
         const bottom = lastMerged?.mergedBorderBottom ?? cellSource.borderBottom;
         const endsPart = traditional && rowIndex + (mergeRows?.length ?? 1) - 1 === (tableSke?.rows.length ?? 1) - 1;
         const bottomBorder = endsPart ? bottom?.tableBottomBorder ?? bottom : bottom;
-        // At the bottom of a part of the table, the row below opens the next page with the table's top border where it
-        // takes the inside one: the edge pairs with that, as Word draws it (probe tabella-bordi-pagina of the bench: a
-        // table without a bottom border has no line where a page break divides it).
-        const adjacentTop = endsPart && bottomCellSource == null
-            ? adjacentCellSource?.borderTop?.tableTopBorder ?? adjacentCellSource?.borderTop
-            : adjacentCellSource?.borderTop;
+        // At the bottom of a part of the table, where the cell takes the inside border, Word draws the table's own
+        // bottom border and nothing else: the row below opens the next page with the table's top border, an edge of
+        // its own (probes tabella-bordi-pagina and tabella-bordi-pagina2 of the bench: a table without a bottom
+        // border has no line where a page break divides it, also with a top border).
+        const pageEdge = endsPart && bottomCellSource == null;
+        const tableEdge = pageEdge && bottom?.tableBottomBorder != null;
+        const adjacentTop = tableEdge ? undefined : adjacentCellSource?.borderTop;
         if (mergeRows && mergeRows.length > 1) {
             this._drawMergedCellSides(ctx, mergeRows, index, cellSource, position);
         } else {
@@ -2103,21 +2104,26 @@ export class Documents extends DocComponent {
         const nextRow = tableSke && (cellSource.rowSpan ?? 1) <= 1 ? tableSke.rows[rowIndex + 1] : undefined;
         if (!this._drawTableCellBottomByParts(ctx, cell, bottomBorder, nextRow, position)) {
             // the edge of a part of the table is not shared with the row on the other page
-            const resolved = endsPart && bottomCellSource == null
-                ? this._resolveTableCellBorder(bottomBorder, adjacentTop)
-                : this._resolveSharedTableCellBorder(bottomBorder, adjacentTop);
+            const resolved = tableEdge
+                ? this._resolveTableCellBorder(bottomBorder)
+                : pageEdge
+                    ? this._resolveTableCellBorder(bottomBorder, adjacentTop)
+                    : this._resolveSharedTableCellBorder(bottomBorder, adjacentTop);
             this._drawBorder(ctx, resolved, BORDER_TYPE.BOTTOM, position);
         }
 
         if (rowIndex <= 0) {
             const top = cellSource.borderTop;
-            const border = traditional ? top?.tableTopBorder ?? top : top;
             const previousCellSource = rowSourceIndex > 0 ? sourceRows?.[rowSourceIndex - 1]?.tableCells[index] : undefined;
-            // the row above ended the page before with the table's bottom border where it takes the inside one
-            const previousBottom = traditional
-                ? previousCellSource?.borderBottom?.tableBottomBorder ?? previousCellSource?.borderBottom
-                : previousCellSource?.borderBottom;
-            this._drawBorder(ctx, this._resolveTableCellBorder(border, previousBottom), BORDER_TYPE.TOP, position);
+            // where the cell takes the inside border, the part opens with the table's own top border and nothing else
+            this._drawBorder(
+                ctx,
+                traditional && top?.tableTopBorder != null
+                    ? this._resolveTableCellBorder(top.tableTopBorder)
+                    : this._resolveTableCellBorder(top, previousCellSource?.borderBottom),
+                BORDER_TYPE.TOP,
+                position
+            );
         } else if (tableSke) {
             // The preceding row owns shared horizontal edges, but omitted grid
             // columns can leave part of this cell's top without an owner.
