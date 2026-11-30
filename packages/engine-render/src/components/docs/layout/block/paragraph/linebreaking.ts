@@ -66,6 +66,7 @@ import { getDocumentCompatibilityPolicy, isTraditionalDocumentCompatibility } fr
 import { getDocumentBorderWidth } from '../../../page-borders';
 import { parseDataStreamToTree } from '../../../view-model/document-view-model';
 import { BreakPointType } from '../../line-breaker/break';
+import { getLineWrapSplits } from '../../model/line';
 import { createSkeletonPage, getNextSkeletonPageNumber } from '../../model/page';
 import { setColumnFullState } from '../../model/section';
 import { getFontCreateConfig, getLastNotFullColumnInfo, getLastSection, getLineHeightConfig, getNumberUnitValue, hasSameParagraphBorderSet, isBlankColumn } from '../../tools';
@@ -1681,6 +1682,101 @@ function _layoutShapedTexts({
     return allPages;
 }
 
+interface IMoveDividesCheck {
+    /** Takes the divides the lines of the pages have now as those they keep. */
+    snapshot: () => void;
+    /** Whether a move keeps them; when not, records the paragraph to lay out again from the next page. */
+    keeps: () => boolean;
+    /** The first paragraph of a move refused because its lines would not keep their divides. */
+    refusedFrom?: number;
+}
+
+/**
+ * Word lays a paragraph that keep-lines, keep-with-next or widow control takes to the next page out again there, around
+ * the floating objects of that page: of the page itself and of its header and footer, such as a floating table of the
+ * header the body goes around. The layout moves the lines instead, with the divides they got where they were laid out:
+ * a line keeps them at another place only where those objects take the same parts of it (the verifier's
+ * v10-ab-tabella-mobile of the tenth check: the first line of every page, which widow control took there from the foot of
+ * the page before, went across the table of the header, and the lines below it kept the room beside it). The check
+ * refuses such a move when it takes whole paragraphs, the first line of the first one with it, and records that
+ * paragraph to be laid out again from the next page. A move of the last lines of a paragraph alone keeps their divides
+ * as before, and so does a paragraph that opened its page, which Word does not take to the next one (it would leave the
+ * page empty, and laying it out again would take it there once more). Undefined where no page, header or footer holds
+ * floating objects.
+ */
+function _createMoveDividesCheck(
+    pages: IDocumentSkeletonPage[],
+    resources: ILayoutContext['skeletonResourceReference'],
+    traditionalLayout: boolean
+): IMoveDividesCheck | undefined {
+    const storiesOf = (page: IDocumentSkeletonPage) => [
+        resources?.skeHeaders?.get(page.headerId)?.get(page.headerLayoutKey ?? page.pageWidth),
+        resources?.skeFooters?.get(page.footerId)?.get(page.footerLayoutKey ?? page.pageWidth),
+    ] as const;
+    const holdsObjects = (page: Nullable<IDocumentSkeletonPage>) => page != null &&
+        ((page.skeDrawings?.size ?? 0) > 0 ||
+            [...(page.skeTables?.values() ?? [])].some((table) => table.tableSource?.textWrap === TableTextWrapType.WRAP));
+    if (!pages.some((page) => holdsObjects(page) || storiesOf(page).some(holdsObjects))) {
+        return undefined;
+    }
+    type Line = IParagraphLineRef['line'];
+    const visit = (callback: (line: Line, page: IDocumentSkeletonPage, splits: string, opensColumn: boolean) => void) => {
+        for (const page of pages) {
+            const [headerPage, footerPage] = storiesOf(page);
+            for (const section of page.sections ?? []) {
+                for (const column of section.columns) {
+                    for (const line of column.lines) {
+                        const splits = getLineWrapSplits(
+                            line.lineHeight,
+                            section.top + line.top,
+                            column.left,
+                            column.width,
+                            page,
+                            headerPage,
+                            footerPage,
+                            traditionalLayout
+                        );
+                        callback(
+                            line,
+                            page,
+                            splits.map(({ left, width }) => `${left.toFixed(2)}:${width.toFixed(2)}`).sort().join(' '),
+                            column.lines[0] === line
+                        );
+                    }
+                }
+            }
+        }
+    };
+    let before = new Map<Line, { page: IDocumentSkeletonPage; splits: string; opensColumn: boolean }>();
+    const check: IMoveDividesCheck = {
+        snapshot: () => {
+            before = new Map();
+            visit((line, page, splits, opensColumn) => before.set(line, { page, splits, opensColumn }));
+            check.refusedFrom = undefined;
+        },
+        keeps: () => {
+            let firstMoved: Line | undefined;
+            let changed = false;
+            visit((line, page, splits) => {
+                const place = before.get(line);
+                if (place == null) {
+                    return;
+                }
+                if (place.page !== page) {
+                    firstMoved ??= line;
+                }
+                changed ||= place.splits !== splits;
+            });
+            if (!changed || !firstMoved?.paragraphStart || before.get(firstMoved)?.opensColumn) {
+                return true;
+            }
+            check.refusedFrom = firstMoved.paragraphIndex;
+            return false;
+        },
+    };
+    return check;
+}
+
 interface IApplyPaginationConstraintsParams {
     ctx: ILayoutContext;
     allPages: IDocumentSkeletonPage[];
@@ -1718,7 +1814,21 @@ function _applyPaginationConstraints({
         wordCompatibilityMode >= 11 && wordCompatibilityMode < 15;
     const keepLines = !legacyCell && resolvedParagraphStyle.keepLines === BooleanNumber.TRUE;
     const widowControl = !legacyCell && resolvedParagraphStyle.widowControl === BooleanNumber.TRUE;
-    const validateMove = ctx.footnoteLayout ? () => ctx.footnoteLayout!.reconcilePages(allPages, sectionBreakConfig) : undefined;
+    const reconcileNotes = ctx.footnoteLayout ? () => ctx.footnoteLayout!.reconcilePages(allPages, sectionBreakConfig) : undefined;
+    // A move that takes whole paragraphs where floating objects give their lines other divides is laid out again
+    // instead (see _createMoveDividesCheck): only in the body, which can be laid out again from a paragraph.
+    const dividesCheck = traditionalPagination && curPage.type === DocumentSkeletonPageType.BODY && curPage.segmentId === ''
+        ? _createMoveDividesCheck(allPages, ctx.skeletonResourceReference, traditionalPagination)
+        : undefined;
+    const validateMove = dividesCheck
+        ? () => {
+            // called again once a refused move is undone: then it only puts the notes back
+            if (dividesCheck.refusedFrom == null && !dividesCheck.keeps()) {
+                return false;
+            }
+            return reconcileNotes?.() ?? true;
+        }
+        : reconcileNotes;
     const needsPaginationCheckpoint =
         forcePageBreakBefore ||
         (
@@ -1750,13 +1860,22 @@ function _applyPaginationConstraints({
         paragraphNonInlineSkeDrawingsByBlockId.size === 0) {
         // Apply Word-compatible soft constraints from strongest to weakest.
         // Each helper only relocates already-shaped local lines and remains bounded.
-        if (tableSkeleton == null && keepLines &&
+        // Before each move the lines keep the divides they have; once a move is refused because those of whole paragraphs
+        // would not keep them, nothing else moves and those paragraphs are laid out again from the next page.
+        const mayMove = () => {
+            if (dividesCheck?.refusedFrom != null) {
+                return false;
+            }
+            dividesCheck?.snapshot();
+            return true;
+        };
+        if (tableSkeleton == null && keepLines && mayMove() &&
             _applyKeepLines(allPages, endIndex, ctx.paginationMetrics, validateMove) > 0) {
             moved = true;
             ctx.paragraphsOpenNewPage.add(endIndex);
         }
         const keepNextMoved = allPages.length > 1 &&
-            (tableSkeleton == null || tableSkeleton.tableSource?.textWrap === TableTextWrapType.NONE)
+            (tableSkeleton == null || tableSkeleton.tableSource?.textWrap === TableTextWrapType.NONE) && mayMove()
             ? _applyKeepNext(allPages, curPage, endIndex, segmentParagraphCache, ctx.paginationMetrics, validateMove, tableSkeleton)
             : 0;
         if (keepNextMoved > 0) {
@@ -1766,7 +1885,7 @@ function _applyPaginationConstraints({
         let widowMoved = 0;
         if (
             tableSkeleton == null && allPages.length > 1 &&
-            widowControl
+            widowControl && mayMove()
         ) {
             widowMoved = _applyWidowControl(allPages, endIndex, ctx.paginationMetrics, validateMove, ctx.footnoteLayout ? (lines) => ctx.footnoteLayout!.holdsReference(lines) : undefined);
         }
@@ -1774,10 +1893,17 @@ function _applyPaginationConstraints({
         // A widow adjustment must not orphan a stronger keep-next predecessor.
         // Re-check only when the first keep-next pass made no move.
         if (widowMoved > 0 &&
-            keepNextMoved === 0 &&
+            keepNextMoved === 0 && mayMove() &&
             _applyKeepNext(allPages, curPage, endIndex, segmentParagraphCache, ctx.paginationMetrics, validateMove) > 0) {
             moved = true;
             ctx.paragraphsOpenNewPage.add(endIndex);
+        }
+        const refusedFrom = dividesCheck?.refusedFrom;
+        if (refusedFrom != null) {
+            // the body is laid out again from that paragraph, which opens the next page
+            ctx.isDirty = true;
+            ctx.layoutStartPointer[''] = Math.min(refusedFrom, ctx.layoutStartPointer[''] ?? Number.POSITIVE_INFINITY);
+            ctx.paragraphsOpenNewPage.add(refusedFrom);
         }
     }
     if (moved) {
