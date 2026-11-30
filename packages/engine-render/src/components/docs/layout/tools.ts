@@ -842,6 +842,8 @@ export function updateParagraphBorders(
         paragraphBorders?: IDocumentSkeletonParagraphBorders;
         segmentId?: string;
         target: boolean;
+        /** A line of no height: it takes no border, but its paragraph parts the bordered paragraphs around it. */
+        empty?: boolean;
     }> = [];
     const bordersByParagraphStyle = new Map<IDocumentLayoutParagraphStyle, IDocumentSkeletonParagraphBorders>();
 
@@ -873,11 +875,21 @@ export function updateParagraphBorders(
             line.paragraphBorders = paragraphBorders;
         }
 
-        // A floating object's zero-height anchor is not an extra bordered text line.
+        // A floating object's zero-height anchor is not an extra bordered text line. Its paragraph is still one of the
+        // sequence: a paragraph without the borders of those around it, as one that holds only a page break, parts
+        // their groups, as in Word, where the paragraph after it draws its top border at the top of its page (the pixel
+        // review of the Mosaico: a gold rule missing under the header of pages 182, 187, 214 and 359)
         if (line.lineHeight === 0) {
             if (target) {
                 line.borderTop = line.borderBottom = line.borderBetween = line.borderLeft = line.borderRight = undefined;
             }
+            renderLines.push({
+                line,
+                paragraphBorders: paragraphConfig ? paragraphBorders : line.paragraphBorders,
+                segmentId,
+                target: false,
+                empty: true,
+            });
             return;
         }
 
@@ -889,7 +901,10 @@ export function updateParagraphBorders(
         });
     });
 
-    renderLines.forEach(({ line, paragraphBorders, segmentId, target }, index) => {
+    renderLines.forEach(({ line, paragraphBorders, segmentId, target, empty }, index) => {
+        if (empty) {
+            return;
+        }
         const previous = renderLines[index - 1];
         const next = renderLines[index + 1];
         const updateTop = target || previous?.target === true;

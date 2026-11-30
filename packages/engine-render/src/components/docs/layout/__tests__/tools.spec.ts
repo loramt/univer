@@ -512,6 +512,44 @@ describe('docs layout tools extra', () => {
         expect(line2.borderBottom).toEqual(paragraphStyle.borderBottom);
     });
 
+    it('parts the bordered paragraphs around a paragraph of no height without their borders', () => {
+        // the Mosaico of Golden Group, pages 182, 187, 214 and 359: a paragraph with a top border, one that holds only
+        // a page break, and one with the same top border at the top of the next page, whose rule Word draws
+        const { page, column, line1, line2 } = createPageSkeleton();
+        const border = { color: { rgb: '#A19267' }, width: 2 / 3, padding: 4 / 3 };
+        const bordered = { borderTop: border };
+        const line3 = { ...line2, isBehindTable: false, tableId: undefined, top: 48 };
+        column.lines = [line1, line2, line3];
+        line1.paragraphStart = true;
+        line1.paragraphIndex = 10;
+        line1.ed = 10;
+        line2.isBehindTable = false;
+        line2.tableId = undefined;
+        line2.lineHeight = 0;
+        line2.paragraphStart = true;
+        line2.paragraphIndex = 15;
+        line2.ed = 15;
+        line3.paragraphStart = true;
+        line3.paragraphIndex = 20;
+        line3.ed = 20;
+        const ctx = {
+            paragraphConfigCache: new Map([[
+                undefined,
+                new Map<number, unknown>([
+                    [10, { paragraphStyle: bordered }],
+                    [15, { paragraphStyle: {} }],
+                    [20, { paragraphStyle: bordered }],
+                ]),
+            ]]),
+        };
+
+        updateParagraphBorders(ctx as any, [page] as any);
+
+        expect(line1.borderTop).toEqual(border);
+        expect(line2.borderTop).toBeUndefined();
+        expect(line3.borderTop).toEqual(border);
+    });
+
     it('draws a paragraph border around its text rather than its zero-height floating anchor', () => {
         const { page, line1, line2 } = createPageSkeleton();
         const border = { color: { rgb: '#111111' }, width: 1, padding: 1 };
