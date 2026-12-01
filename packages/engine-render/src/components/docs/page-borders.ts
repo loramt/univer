@@ -20,6 +20,16 @@ import type { UniverRenderingContext } from '../../context';
 import { COLOR_BLACK_RGB } from '../../basics/const';
 import { getColorStyleForCanvas } from './layout/style/color';
 
+/**
+ * The lines of a border of Word of more than one, and the room between them, in increasing document coordinates (top to
+ * bottom, left to right, whatever the side), as Word for Windows draws them (probe bordi-doppi of the bench: every style
+ * at 2 to 24 eighths of a point, in tables and paragraphs, on the grid of 1/600 inch of its PDF). The width of the
+ * border, w, is that of the line the size of the file gives; the thin line and the small gap are 0.75 pt (1 px) and
+ * the thick line of the large gaps 1.5 pt (2 px), whatever the size; a medium gap and its thin line are half of w.
+ */
+const THIN = 1;
+const THICK = 2;
+
 export function getDocumentBorderBands(border: IPageBorder | undefined): number[] {
     if (!border) {
         return [];
@@ -42,16 +52,40 @@ export function getDocumentBorderBands(border: IPageBorder | undefined): number[
             return [width, width, width];
         case 'triple':
             return [width, width, width, width, width];
-        case 'thickThinSmallGap':
-            return [width / 4, width / 4, width];
         case 'thinThickSmallGap':
-            return [width, width / 4, width / 4];
+            return [width, THIN, THIN];
+        case 'thickThinSmallGap':
+            return [THIN, THIN, width];
         case 'thinThickThinSmallGap':
-            return [width / 4, width / 4, width, width / 4, width / 4];
+            return [THIN, THIN, width, THIN, THIN];
+        case 'thinThickMediumGap':
+            return [width, width / 2, width / 2];
+        case 'thickThinMediumGap':
+            return [width / 2, width / 2, width];
+        case 'thinThickThinMediumGap':
+            return [width / 2, width / 2, width, width / 2, width / 2];
+        case 'thinThickLargeGap':
+            return [THICK, width, THIN];
+        case 'thickThinLargeGap':
+            return [THIN, width, THICK];
+        case 'thinThickThinLargeGap':
+            return [THIN, width, THICK, width, THIN];
         default:
             // Unsupported art/line styles retain their public model for export.
             return [];
     }
+}
+
+/**
+ * The lines of a table cell border of a Word document of more than one (its wordStyle), as getDocumentBorderBands
+ * gives them; undefined for a border of one line.
+ */
+export function getTableCellBorderBands(border: { width?: { v?: number }; wordStyle?: string } | undefined): number[] | undefined {
+    if (!border?.wordStyle) {
+        return undefined;
+    }
+    const bands = getDocumentBorderBands({ width: Math.max(0, border.width?.v ?? 1), style: border.wordStyle });
+    return bands.length > 1 ? bands : undefined;
 }
 
 export function getDocumentBorderWidth(border: IPageBorder | undefined): number {

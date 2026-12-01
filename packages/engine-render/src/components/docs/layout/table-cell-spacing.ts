@@ -16,6 +16,7 @@
 
 import type { IDocumentData, INumberUnit, ITable, ITableCellBorder, ITableRow } from '@univerjs/core';
 import { DocStyleType, NumberUnitType } from '@univerjs/core';
+import { getTableCellBorderBands } from '../page-borders';
 
 export function resolveTableCellSpacing(
     source: ITable,
@@ -58,8 +59,17 @@ export function getTableCellSpacing(table: ITable, row: number | ITableRow): num
     return Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
+/**
+ * The room a cell border takes: its width, or for a border of Word of more than one line all its lines and the room
+ * between them (getTableCellBorderBands), which Word sizes the rows and the cells with (probe bordi-doppi: a double
+ * border of 0.5 pt is 1.5 pt high, the row 1.5 pt higher than its text).
+ */
 export function getCellBorderWidth(border: ITableCellBorder | undefined): number {
-    return border == null || border.color?.rgb === 'transparent' ? 0 : Math.max(0, border.width?.v ?? 1);
+    if (border == null || border.color?.rgb === 'transparent') {
+        return 0;
+    }
+    const bands = getTableCellBorderBands(border);
+    return bands ? bands.reduce((sum, band) => sum + band, 0) : Math.max(0, border.width?.v ?? 1);
 }
 
 export function hasTableCellSpacing(table: ITable): boolean {

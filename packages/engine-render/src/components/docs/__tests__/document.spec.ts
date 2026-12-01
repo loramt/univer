@@ -893,6 +893,42 @@ describe('documents render', () => {
         }
     });
 
+    // BD1 of the coordinator: a cell border of Word of more than one line is its lines across the room it takes, which
+    // the position centres, top to bottom and left to right on every side (probe bordi-doppi of the bench).
+    it.each([
+        // a double border of 2 px: three bands of 2 px across 6 px centred on y = 40
+        { style: 'double', lines: [[38, 2], [42, 2]] },
+        // thinThickSmallGap of 2 px: its line of 2 px, the small gap and the thin line of 1 px each, across 4 px
+        { style: 'thinThickSmallGap', lines: [[39, 2], [41.5, 1]] },
+    ])('paints the lines of a $style cell border of Word across its room', ({ style, lines }) => {
+        const bed = createParagraphLayoutTestBed('Table', {
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL },
+        });
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        const documents = new Documents('compound-table-border', skeleton);
+        const ctx = canvas.getContext();
+        ctx.setTransform(8, 0, 0, 8, 0, 0);
+        const move = vi.spyOn(ctx, 'moveTo');
+        const strokes: Array<[number, number]> = [];
+        vi.spyOn(ctx, 'stroke').mockImplementation(() => {
+            const last = move.mock.calls[move.mock.calls.length - 1];
+            strokes.push([last[1], ctx.lineWidth]);
+        });
+        try {
+            const border = { color: { rgb: '#000000' }, width: { v: 2 }, wordStyle: style };
+            (documents as any)._drawBorder(ctx, border, BORDER_TYPE.TOP, { startX: 10, startY: 40, endX: 110, endY: 80 });
+            expect(strokes).toHaveLength(lines.length);
+            for (const [index, [y, width]] of lines.entries()) {
+                expect(strokes[index][0]).toBeCloseTo(y, 6);
+                expect(strokes[index][1]).toBeCloseTo(width, 6);
+            }
+        } finally {
+            documents.dispose();
+            skeleton.dispose();
+            bed.viewModel.dispose();
+        }
+    });
+
     it.each([
         { flavor: DocumentFlavor.MODERN, rotated: false },
         { flavor: DocumentFlavor.TRADITIONAL, rotated: true },

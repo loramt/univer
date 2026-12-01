@@ -15,10 +15,11 @@
  */
 
 import type { IPageBorders } from '@univerjs/core';
+import { describe, expect, it, vi } from 'vitest';
 import type { IDocumentSkeletonPage } from '../../../basics/i-document-skeleton-cached';
 import type { UniverRenderingContext } from '../../../context';
-import { describe, expect, it, vi } from 'vitest';
-import { drawPageBorders } from '../page-borders';
+import { getCellBorderWidth } from '../layout/table-cell-spacing';
+import { drawPageBorders, getDocumentBorderBands, getTableCellBorderBands } from '../page-borders';
 
 function createContext(): UniverRenderingContext {
     return {
@@ -101,5 +102,42 @@ describe('section page borders', () => {
         drawPageBorders(ctx, page, borders, 0, 0, true);
         expect(ctx.fillRect).not.toHaveBeenCalled();
         expect(ctx.stroke).not.toHaveBeenCalled();
+    });
+});
+
+// BD1 of the coordinator: the lines of a border of Word of more than one and the room between them, as Word for Windows
+// draws them (probe bordi-doppi of the bench, every style at 2 to 24 eighths of a point, on the grid of its PDF).
+describe('borders of Word of more than one line', () => {
+    it.each([
+        ['double', [2, 2, 2]],
+        ['triple', [2, 2, 2, 2, 2]],
+        ['thinThickSmallGap', [2, 1, 1]],
+        ['thickThinSmallGap', [1, 1, 2]],
+        ['thinThickThinSmallGap', [1, 1, 2, 1, 1]],
+        ['thinThickMediumGap', [2, 1, 1]],
+        ['thickThinMediumGap', [1, 1, 2]],
+        ['thinThickThinMediumGap', [1, 1, 2, 1, 1]],
+        ['thinThickLargeGap', [2, 2, 1]],
+        ['thickThinLargeGap', [1, 2, 2]],
+        ['thinThickThinLargeGap', [1, 2, 2, 2, 1]],
+        ['single', [2]],
+    ])('draws %s as Word does', (style, bands) => {
+        expect(getDocumentBorderBands({ style, width: 2 })).toEqual(bands);
+    });
+
+    it('keeps the thin line and the small gap at 0.75 pt and the thick line of a large gap at 1.5 pt', () => {
+        expect(getDocumentBorderBands({ style: 'thinThickSmallGap', width: 4 })).toEqual([4, 1, 1]);
+        expect(getDocumentBorderBands({ style: 'thinThickLargeGap', width: 4 })).toEqual([2, 4, 1]);
+        expect(getDocumentBorderBands({ style: 'thinThickMediumGap', width: 4 })).toEqual([4, 2, 2]);
+    });
+
+    it('gives a cell border of Word the room of all its lines', () => {
+        const border = { color: { rgb: '#000000' }, width: { v: 2 / 3 } };
+        expect(getTableCellBorderBands(border)).toBeUndefined();
+        expect(getTableCellBorderBands({ ...border, wordStyle: 'thick' })).toBeUndefined();
+        expect(getCellBorderWidth(border)).toBeCloseTo(2 / 3, 9);
+        expect(getCellBorderWidth({ ...border, wordStyle: 'double' })).toBeCloseTo(2, 9);
+        expect(getCellBorderWidth({ ...border, wordStyle: 'triple' })).toBeCloseTo(10 / 3, 9);
+        expect(getCellBorderWidth({ ...border, wordStyle: 'double', color: { rgb: 'transparent' } })).toBe(0);
     });
 });

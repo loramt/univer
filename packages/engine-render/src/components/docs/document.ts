@@ -96,7 +96,7 @@ import {
 import { documentSkeletonTableIterator } from './layout/tools';
 import { Liquid } from './liquid';
 import { drawEmf, parseEmf } from './metafile';
-import { drawPageBorders, getDocumentBorderBands, getDocumentBorderWidth } from './page-borders';
+import { drawPageBorders, getDocumentBorderBands, getDocumentBorderWidth, getTableCellBorderBands } from './page-borders';
 import {
     getDocsTableLayoutViewportWidth,
     getDocsTableRenderViewport,
@@ -2592,6 +2592,38 @@ export class Documents extends DocComponent {
         const lineWidth = border.width?.v ?? 1;
         const color = border.color?.rgb ?? DEFAULT_BORDER_COLOR.color.rgb!;
         if (lineWidth <= 0 || color === 'transparent') {
+            return;
+        }
+
+        // A border of Word of more than one line: its lines across the room it takes (getCellBorderWidth), which the
+        // position centres, from the top or the left (probe bordi-doppi: a double border of 0.5 pt is three bands of
+        // 0.5 pt, the middle one empty; the order of the lines is the same on every side).
+        const bands = this._getDocumentFlavor() === DocumentFlavor.TRADITIONAL ? getTableCellBorderBands(border) : undefined;
+        if (bands) {
+            const total = bands.reduce((sum, band) => sum + band, 0);
+            const centre = type === BORDER_TYPE.TOP
+                ? position.startY
+                : type === BORDER_TYPE.BOTTOM
+                    ? position.endY
+                    : type === BORDER_TYPE.LEFT ? position.startX : position.endX;
+            let offset = centre - total / 2;
+            for (const [index, band] of bands.entries()) {
+                if (index % 2 === 0 && band > 0) {
+                    const middle = offset + band / 2;
+                    const line = { ...position };
+                    if (type === BORDER_TYPE.TOP) {
+                        line.startY = middle;
+                    } else if (type === BORDER_TYPE.BOTTOM) {
+                        line.endY = middle;
+                    } else if (type === BORDER_TYPE.LEFT) {
+                        line.startX = middle;
+                    } else {
+                        line.endX = middle;
+                    }
+                    this._drawBorder(ctx, { ...border, wordStyle: undefined, width: { ...border.width, v: band } }, type, line);
+                }
+                offset += band;
+            }
             return;
         }
 
