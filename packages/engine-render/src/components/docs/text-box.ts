@@ -27,6 +27,7 @@ import type { IDocumentSkeletonDrawing, IDocumentSkeletonPage } from '../../basi
 import type { UniverRenderingContext } from '../../context';
 import type { IDocumentsConfig } from './doc-component';
 import { DocumentSkeleton } from './layout/doc-skeleton';
+import { pageParityOffset } from './layout/tools';
 import { createDocTextBoxData, getBottomMarginShift, getDocTextBox } from './text-box-content';
 import { DocumentViewModel } from './view-model/document-view-model';
 
@@ -95,7 +96,7 @@ export function getDocTextBoxFrame(
     segmentTop: number,
     segmentLeft: number,
     anchorPage?: Pick<IDocumentSkeletonPage, 'pageWidth' | 'pageHeight' | 'marginLeft' | 'marginRight'> &
-        Partial<Pick<IDocumentSkeletonPage, 'marginBottom' | 'originMarginBottom'>>
+        Partial<Pick<IDocumentSkeletonPage, 'marginBottom' | 'originMarginBottom' | 'pageNumber'>>
 ): IDocTextBoxFrame {
     const origin = drawing.drawingOrigin;
     const width = origin.docTransform?.size?.width ?? drawing.width;
@@ -115,7 +116,10 @@ export function getDocTextBoxFrame(
                     ? areaLeft + areaWidth / 2 - width / 2
                     : positionH.align != null
                         ? areaLeft
-                        : areaLeft + (positionH.posOffset ?? (positionH.percent ?? 0) * areaWidth);
+                        // the offset of an even page where Word places it elsewhere there (PC1, pageParityOffset)
+                        : areaLeft + (positionH.posOffset != null
+                            ? pageParityOffset(positionH, anchorPage, positionH.posOffset)
+                            : (positionH.percent ?? 0) * areaWidth);
         }
         const positionV = origin.docTransform?.positionV;
         if (positionV && positionV.relativeFrom === ObjectRelativeFromV.PAGE && Number.isFinite(anchorPage.pageHeight)) {
@@ -125,7 +129,9 @@ export function getDocTextBoxFrame(
                     ? anchorPage.pageHeight / 2 - height / 2
                     : positionV.align != null
                         ? 0
-                        : positionV.posOffset ?? (positionV.percent ?? 0) * anchorPage.pageHeight;
+                        : positionV.posOffset != null
+                            ? pageParityOffset(positionV, anchorPage, positionV.posOffset)
+                            : (positionV.percent ?? 0) * anchorPage.pageHeight;
             top += getBottomMarginShift(origin, anchorPage);
         }
     }

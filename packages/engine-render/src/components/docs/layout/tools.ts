@@ -1667,7 +1667,7 @@ export function getPositionHorizon(
  * interni-esterni rendered by Word for Windows: the inside margin is the left and the top one on an odd page, the
  * right and the bottom one on an even page, by the number printed on it).
  */
-function pageParityOffset(position: IObjectPositionH | IObjectPositionV, page: IDocumentSkeletonPage, posOffset: number): number {
+export function pageParityOffset(position: IObjectPositionH | IObjectPositionV, page: { pageNumber?: number }, posOffset: number): number {
     const even = (position as { evenPosOffset?: number }).evenPosOffset;
     return even != null && Number.isFinite(even) && (page.pageNumber ?? 1) % 2 === 0 ? even : posOffset;
 }

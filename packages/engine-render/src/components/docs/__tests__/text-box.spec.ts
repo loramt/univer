@@ -66,6 +66,18 @@ describe('text boxes', () => {
                 angle: 0,
             },
         } as Partial<IDocDrawingBase>), 700, 70, page)).toEqual({ left: 75, top: 1045 / 1.5, width: 120, height: 40 });
+        // PC1: from the inside margin, elsewhere on a page with an even number
+        const inside = skeletonDrawing({
+            layoutType: PositionedObjectLayoutType.WRAP_NONE,
+            docTransform: {
+                size,
+                positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 21, evenPosOffset: 515 },
+                positionV: { relativeFrom: ObjectRelativeFromV.PAGE, posOffset: 14, evenPosOffset: 765 },
+                angle: 0,
+            },
+        } as Partial<IDocDrawingBase>);
+        expect(getDocTextBoxFrame(inside, 700, 70, { ...page, pageNumber: 1 })).toEqual({ left: 21, top: 14, width: 120, height: 40 });
+        expect(getDocTextBoxFrame(inside, 700, 70, { ...page, pageNumber: 2 })).toEqual({ left: 515, top: 765, width: 120, height: 40 });
         // centred between the margins, below its paragraph
         expect(getDocTextBoxFrame(skeletonDrawing({
             layoutType: PositionedObjectLayoutType.WRAP_SQUARE,
