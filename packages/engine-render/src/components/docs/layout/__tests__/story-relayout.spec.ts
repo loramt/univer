@@ -216,6 +216,32 @@ function expectSameAsTwoPasses(snapshot: IDocumentData, expected: StoryRelayout)
     return storiesOnly.data;
 }
 
+/** The text of a story, its tables too: the content of its glyphs in the order of the skeleton. */
+function storyContent(value: unknown, seen = new Set<unknown>()): string {
+    if (value == null || typeof value !== 'object' || seen.has(value)) {
+        return '';
+    }
+    seen.add(value);
+    if (value instanceof Map) {
+        return [...value.values()].map((entry) => storyContent(entry, seen)).join('');
+    }
+    if (Array.isArray(value)) {
+        return value.map((entry) => storyContent(entry, seen)).join('');
+    }
+    const record = value as Record<string, unknown>;
+    if (Array.isArray(record.glyphGroup)) {
+        return (record.glyphGroup as Array<{ content?: string }>).map((glyph) => glyph.content ?? '').join('');
+    }
+    return Object.entries(record)
+        .filter(([key]) => key !== 'parent')
+        .map(([, entry]) => storyContent(entry, seen))
+        .join('');
+}
+
+function cellStoryText(page: unknown) {
+    return storyContent(page).replace(/[\u001A-\u001F\r\n]/g, '');
+}
+
 function storyText(page: { sections: Array<{ columns: Array<{ lines: Array<{ divides: Array<{ glyphGroup: Array<{ content: string }> }> }> }> }> }) {
     return page.sections
         .flatMap((section) => section.columns.flatMap((column) => column.lines.flatMap((line) => line.divides.flatMap((divide) => divide.glyphGroup.map((glyph) => glyph.content)))))
@@ -361,16 +387,69 @@ describe('stories laid out again for the page fields', () => {
     });
 
     it('lays the body out again when NUMPAGES takes other room once the page count is known', () => {
-        // The cached "9999" wraps in the 48 px cell at the foot of the page; the count, "2", does not.
+        // The first pass shows the pages laid out so far: "of 9 z" fills the 48 px cell at the foot of the first nine
+        // pages; the count, "10", wraps on all of them.
         const snapshot: IDocumentData = {
             id: 'narrow-page-count',
+            tableSource: { cell: narrowTable('cell', 48) },
+            body: pagesBody(10),
+            headers: {},
+            footers: { footer: { footerId: 'footer', body: fieldStory('NUMPAGES', { before: 'of ', cached: '1', cellWidth: 48, tableId: 'cell' }) } },
+            documentStyle: documentStyle({ defaultHeaderId: '', defaultFooterId: 'footer', pageSize: { width: 80, height: 400 }, marginBottom: 10 }),
+        };
+        const data = expectSameAsTwoPasses(snapshot, StoryRelayout.CHANGED);
+        for (const page of data.pages) {
+            expect(cellStoryText(data.skeFooters.get('footer')!.get(page.footerLayoutKey!)!)).toBe('of 10 z');
+        }
+    });
+
+    it('lays a Word document out the first time with the pages laid out so far, never with the count the file keeps', () => {
+        // Word for Windows (probes cento of the bench, "Pagina PAGE di NUMPAGES" in a cell where three digits wrap):
+        // with 1, 99 or 100 kept in the file, the same pages. The cached "9999" would wrap in the 48 px cell; the first
+        // pass shows "1" and "2", which do not, as the count does not: the body of the first pass stays.
+        const snapshot: IDocumentData = {
+            id: 'narrow-page-count-kept',
             tableSource: { cell: narrowTable('cell', 48) },
             body: pagesBody(2),
             headers: {},
             footers: { footer: { footerId: 'footer', body: fieldStory('NUMPAGES', { before: 'of ', cached: '9999', cellWidth: 48, tableId: 'cell' }) } },
             documentStyle: documentStyle({ defaultHeaderId: '', defaultFooterId: 'footer', pageSize: { width: 80, height: 400 }, marginBottom: 10 }),
         };
-        expectSameAsTwoPasses(snapshot, StoryRelayout.CHANGED);
+        const data = expectSameAsTwoPasses(snapshot, StoryRelayout.REUSED);
+        for (const page of data.pages) {
+            expect(cellStoryText(data.skeFooters.get('footer')!.get(page.footerLayoutKey!)!)).toBe('of 2 z');
+        }
+    });
+
+    it('takes the pages a Word document has whatever count the file keeps', () => {
+        // 140 lines take 9 pages under a footer of one line and 10 under one of two: the count "10" wraps in the
+        // 48 px cell, "9" does not. Kept as "10" in the file, a first pass with it gave 10 pages, and 10 again after
+        // it; Word gives 9 (cento-6150 of the bench: 98 pages with 99 or 100 kept, the count that wraps).
+        const lines = (count: number): IDocumentBody => {
+            const dataStream = `${'B\r'.repeat(count)}\n`;
+            return {
+                dataStream,
+                paragraphs: [...dataStream.matchAll(/\r/g)].map((match, index) => ({ paragraphId: `line-${index}`, startIndex: match.index! })),
+                sectionBreaks: [{ sectionId: 'body-section', startIndex: dataStream.length - 1 }],
+            };
+        };
+        const document = (cached: string): IDocumentData => ({
+            id: 'kept-page-count',
+            tableSource: { cell: narrowTable('cell', 48) },
+            body: lines(140),
+            headers: {},
+            footers: { footer: { footerId: 'footer', body: fieldStory('NUMPAGES', { before: 'of ', cached, cellWidth: 48, tableId: 'cell' }) } },
+            documentStyle: documentStyle({ defaultHeaderId: '', defaultFooterId: 'footer', pageSize: { width: 80, height: 200 }, marginTop: 10, marginBottom: 10 }),
+        });
+        const kept = layout(document('10'), true);
+        const small = layout(document('1'), true);
+        expect(kept.data.pages).toHaveLength(9);
+        expect(kept.data.pages.map((page) => [page.st, page.ed, page.marginBottom])).toEqual(
+            small.data.pages.map((page) => [page.st, page.ed, page.marginBottom])
+        );
+        for (const page of kept.data.pages) {
+            expect(cellStoryText(kept.data.skeFooters.get('footer')!.get(page.footerLayoutKey!)!)).toBe('of 9 z');
+        }
     });
 
     function drawingStory(anchorAfterField: boolean, fieldType: 'PAGE' | 'NUMPAGES' = 'PAGE'): { body: IDocumentBody; drawing: NonNullable<IDocumentData['drawings']>[string] } {

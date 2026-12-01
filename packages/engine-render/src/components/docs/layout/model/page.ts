@@ -130,6 +130,16 @@ export function createSkeletonPage(
 
     let header: Nullable<IDocumentSkeletonHeaderFooter>;
     let footer: Nullable<IDocumentSkeletonHeaderFooter>;
+    // The NUMPAGES of a story: the count of the pass before (_prepareFieldCountRetry), which the passes show until it
+    // settles. Word lays a document out the first time with the pages laid out so far, never with the result the
+    // file keeps (probes cento of the bench rendered by Word for Windows, "Pagina PAGE di NUMPAGES" in a cell where a
+    // total of three digits wraps: with 1, 99 or 100 kept, 6238 lines take 100 pages and 6150 lines 98, as without
+    // the wrap, in its first layout; a first pass with the 100 kept gave 6150 lines 100 pages, and kept them).
+    const fieldPageCount = ctx.fieldPageCount ?? (
+        ctx.hasPageCountDependentFields && isTraditionalDocumentCompatibility(ctx.docsConfig.documentCompatibilityPolicy)
+            ? ctx.skeleton.pages.length + 1
+            : undefined
+    );
     if (headerId) {
         const referenceKey = getHeaderFooterReferencePageKey('headers', headerId, page);
         const referenceBody = ctx.headerFooterReferenceBodies?.get(referenceKey);
@@ -137,7 +147,7 @@ export function createSkeletonPage(
         const dynamic = fieldRanges?.some((range) => range.rangeType === CustomRangeType.FIELD &&
             (range.properties?.fieldType === 'PAGE' || range.properties?.fieldType === 'NUMPAGES'));
         const pageNumbers = ctx.headerFooterFieldPageNumbers?.get(JSON.stringify(['header', headerId]));
-        const key = dynamic || referenceBody ? JSON.stringify([sectionId, pageNumber, pageNumberFormat, pageWidth, marginLeft, marginRight, ctx.hasPageCountDependentFields ? ctx.fieldPageCount : undefined, pageNumbers, ...(referenceBody ? [referenceKey] : [])]) : pageWidth;
+        const key = dynamic || referenceBody ? JSON.stringify([sectionId, pageNumber, pageNumberFormat, pageWidth, marginLeft, marginRight, ctx.hasPageCountDependentFields ? fieldPageCount : undefined, pageNumbers, ...(referenceBody ? [referenceKey] : [])]) : pageWidth;
         if (typeof key === 'string') {
             page.headerLayoutKey = key;
         }
@@ -145,7 +155,7 @@ export function createSkeletonPage(
             header = skeHeaders.get(headerId)?.get(key);
         } else if (headerTreeMap && headerTreeMap.has(headerId)) {
             const previousFieldContext = ctx.headerFooterFieldContext;
-            ctx.headerFooterFieldContext = dynamic ? { pageNumber, pageCount: ctx.fieldPageCount, pageNumberFormat, pageNumbers } : undefined;
+            ctx.headerFooterFieldContext = dynamic ? { pageNumber, pageCount: fieldPageCount, pageNumberFormat, pageNumbers } : undefined;
             try {
                 header = _createSkeletonHeaderFooterForPage(
                     ctx,
@@ -175,7 +185,7 @@ export function createSkeletonPage(
         const dynamic = fieldRanges?.some((range) => range.rangeType === CustomRangeType.FIELD &&
             (range.properties?.fieldType === 'PAGE' || range.properties?.fieldType === 'NUMPAGES'));
         const pageNumbers = ctx.headerFooterFieldPageNumbers?.get(JSON.stringify(['footer', footerId]));
-        const key = dynamic || referenceBody ? JSON.stringify([sectionId, pageNumber, pageNumberFormat, pageWidth, marginLeft, marginRight, ctx.hasPageCountDependentFields ? ctx.fieldPageCount : undefined, pageNumbers, ...(referenceBody ? [referenceKey] : [])]) : pageWidth;
+        const key = dynamic || referenceBody ? JSON.stringify([sectionId, pageNumber, pageNumberFormat, pageWidth, marginLeft, marginRight, ctx.hasPageCountDependentFields ? fieldPageCount : undefined, pageNumbers, ...(referenceBody ? [referenceKey] : [])]) : pageWidth;
         if (typeof key === 'string') {
             page.footerLayoutKey = key;
         }
@@ -183,7 +193,7 @@ export function createSkeletonPage(
             footer = skeFooters.get(footerId)?.get(key);
         } else if (footerTreeMap && footerTreeMap.has(footerId)) {
             const previousFieldContext = ctx.headerFooterFieldContext;
-            ctx.headerFooterFieldContext = dynamic ? { pageNumber, pageCount: ctx.fieldPageCount, pageNumberFormat, pageNumbers } : undefined;
+            ctx.headerFooterFieldContext = dynamic ? { pageNumber, pageCount: fieldPageCount, pageNumberFormat, pageNumbers } : undefined;
             try {
                 footer = _createSkeletonHeaderFooterForPage(
                     ctx,
