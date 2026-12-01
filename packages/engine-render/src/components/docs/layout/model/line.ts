@@ -37,7 +37,7 @@ import { isTraditionalDocumentCompatibility } from '../../document-compatibility
 export const TRADITIONAL_TABLE_WRAP_MIN_WIDTH = 24;
 // Word leaves empty the room beside a drawing narrower than 18pt (24px) and fills one of 18pt, whatever the word
 // (probe varchi-minimi of the bench: "ii" of 4.4pt and "G1" of 13.3pt beside pictures 10 to 22pt from the margin).
-const TRADITIONAL_DRAWING_WRAP_MIN_WIDTH = 24;
+export const TRADITIONAL_DRAWING_WRAP_MIN_WIDTH = 24;
 
 export interface IDrawingsSplit {
     left: number;
@@ -145,7 +145,8 @@ export function calculateLineTopByDrawings(
     sectionTop: number = 0,
     minimumTableWrapWidth: number = 0,
     paragraphAfterSpacing: number = 0,
-    traditionalLayout = false
+    traditionalLayout = false,
+    minimumDrawingWrapWidth = 0
 ) {
     const absoluteLineTop = sectionTop + lineTop;
     let maxTop = absoluteLineTop;
@@ -200,7 +201,14 @@ export function calculateLineTopByDrawings(
         if (top) {
             maxTop = Math.max(maxTop, top);
         }
-        const blockingWrapTop = _getLineTopWithFullColumnWrap(drawing, lineHeight, absoluteLineTop, columnLeft, columnWidth);
+        const blockingWrapTop = _getLineTopWithFullColumnWrap(
+            drawing,
+            lineHeight,
+            absoluteLineTop,
+            columnLeft,
+            columnWidth,
+            traditionalLayout ? minimumDrawingWrapWidth : 0
+        );
         if (blockingWrapTop) {
             maxTop = Math.max(maxTop, blockingWrapTop);
         }
@@ -269,12 +277,21 @@ function _getDrawingWrapBounds(drawing: IDocumentSkeletonDrawing) {
     };
 }
 
+/**
+ * The bottom of a wrapped drawing that leaves the line no room, which the line goes below: the drawing takes the whole
+ * column, or, in a Word document (`minimumWidth`), the room it leaves on each side is narrower than 18 pt or than the
+ * word that comes next. Word puts no text there, and never breaks a word in it: the line goes below the drawing
+ * (WR1 of the coordinator, probes spazi-stretti, spazi-minimi and spazi-soglia rendered by Word for Windows: beside a
+ * text box a room of 17.5 pt stays empty at 10, 20 and 30 pt and one of 18 pt takes words; a word of 125 pt goes below
+ * the box past rooms of 24 to 108 pt, on either side or both, whole).
+ */
 function _getLineTopWithFullColumnWrap(
     drawing: IDocumentSkeletonDrawing,
     lineHeight: number,
     lineTop: number,
     columnLeft: number,
-    columnWidth: number
+    columnWidth: number,
+    minimumWidth = 0
 ) {
     if (columnWidth <= 0) {
         return;
@@ -337,7 +354,8 @@ function _getLineTopWithFullColumnWrap(
         return;
     }
 
-    if (split.left > 0 || split.left + split.width < columnWidth) {
+    const empty = (room: number) => room <= 0 || room < minimumWidth;
+    if (!empty(split.left) || !empty(columnWidth - split.left - split.width)) {
         return;
     }
 

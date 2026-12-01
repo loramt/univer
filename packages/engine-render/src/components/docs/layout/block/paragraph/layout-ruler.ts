@@ -84,6 +84,7 @@ import {
     createAndUpdateBlockAnchor,
     createSkeletonLine,
     setLineMarginBottom,
+    TRADITIONAL_DRAWING_WRAP_MIN_WIDTH,
     TRADITIONAL_TABLE_WRAP_MIN_WIDTH,
     updateDivideInfo,
 } from '../../model/line';
@@ -836,7 +837,7 @@ function _appendOverflowingGlyphs(
             // not than another divide of the line goes to the next line, never split across it (Word 365, sonde
             // vi-quadrato-stretto and vi-ritagli of the independent verification).
             (line.divides.some((other) => other !== divide && other.width + 0.001 >= wordWidth) ||
-                calculateLineTopByDrawings(line.lineHeight, line.top, lastPage, null, null, column.left, column.width, section.top, wordWidth - 0.001, 0, true) > line.top)
+                calculateLineTopByDrawings(line.lineHeight, line.top, lastPage, null, null, column.left, column.width, section.top, wordWidth - 0.001, 0, true, wordWidth - 0.001) > line.top)
         ) {
             // Preserve the shaped word when the obstacle, rather than the
             // column, is too narrow. Normal long-word breaking still applies.
@@ -2332,7 +2333,14 @@ function _lineOperator(
                 ? Math.max(TRADITIONAL_TABLE_WRAP_MIN_WIDTH, Math.min(__getGlyphGroupWidth(glyphGroup) - 0.001, column.width - 1))
                 : 0,
             _getLegacyParagraphWrapSpacing(ctx, paragraphConfig, paragraphEnd, spaceBelowApply),
+            isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy!),
+            // beside a wrapped drawing the next word whole, in at least 18 pt; a word wider than the column is broken
+            // in the room the drawing leaves (WR1, _getLineTopWithFullColumnWrap)
             isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy!)
+                ? (__getGlyphGroupWidth(glyphGroup) < column.width
+                    ? Math.max(TRADITIONAL_DRAWING_WRAP_MIN_WIDTH, __getGlyphGroupWidth(glyphGroup) - 0.001)
+                    : TRADITIONAL_DRAWING_WRAP_MIN_WIDTH)
+                : 0
         )); // WRAP_TOP_AND_BOTTOM drawing and WRAP NONE table will change the starting top of the line
     // An empty anchor keeps its mark height, but has no text to wrap below its own picture.
     const emptyTraditionalAnchor = isTraditionalDocumentCompatibility(paragraphConfig.documentCompatibilityPolicy!) &&

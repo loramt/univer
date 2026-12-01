@@ -177,6 +177,64 @@ describe('layout-ruler', () => {
         }
     });
 
+    // WR1 of the coordinator (probes spazi-stretti, spazi-minimi and spazi-soglia rendered by Word for Windows): beside
+    // a wrapped picture Word leaves empty a room narrower than 18 pt, whatever fits in it, and one narrower than the
+    // next word, which it never breaks there: the line goes below the picture.
+    it.each([
+        // words of 5 glyphs, 40 wide, beside a room of 30
+        { room: 30, words: Array.from({ length: 30 }, (_, index) => `w${String(index).padStart(4, '0')}`).join(' ') },
+        // words of 1 glyph, 8 wide, beside a room of 20, narrower than 18 pt
+        { room: 20, words: Array.from({ length: 60 }, () => 'a').join(' ') },
+    ])('takes a line below a picture past a room of $room narrower than its word or than 18 pt', ({ room, words }) => {
+        const content = `${DataStreamTreeTokenType.CUSTOM_BLOCK}\r${words}`;
+        const bed = createParagraphLayoutTestBed(content, {
+            documentStyle: {
+                documentFlavor: DocumentFlavor.TRADITIONAL,
+                pageSize: { width: 300, height: 800 },
+                marginLeft: 0,
+                marginRight: 0,
+                marginTop: 0,
+                marginBottom: 0,
+            },
+            body: {
+                paragraphs: [{ startIndex: 1, paragraphId: 'anchor' }, { startIndex: content.length, paragraphId: 'text' }],
+                customBlocks: [{ startIndex: 0, blockId: 'float' }],
+            },
+            drawings: {
+                float: {
+                    drawingId: 'float',
+                    layoutType: PositionedObjectLayoutType.WRAP_SQUARE,
+                    wrapText: WrapTextType.BOTH_SIDES,
+                    behindDoc: BooleanNumber.FALSE,
+                    distL: 0,
+                    distR: 0,
+                    distT: 0,
+                    distB: 0,
+                    docTransform: {
+                        size: { width: 300 - room, height: 70 },
+                        positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: room },
+                        positionV: { relativeFrom: ObjectRelativeFromV.PAGE, posOffset: 0 },
+                        angle: 0,
+                    },
+                },
+            },
+        });
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        try {
+            skeleton.calculate();
+            const lines = skeleton.getSkeletonData()!.pages.flatMap((page) => page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines)));
+            const text = lines.filter((line) => line.divides.some((divide) => divide.glyphGroup.some((glyph) => /[wa0-9]/.test(glyph.content))));
+            expect(text.length).toBeGreaterThan(0);
+            for (const line of text) {
+                expect(line.top).toBeGreaterThanOrEqual(70 - 1e-6);
+            }
+        } finally {
+            skeleton.dispose();
+            bed.viewModel.dispose();
+            bed.dataModel.dispose();
+        }
+    });
+
     it('puts only whole words in the narrow room a picture leaves before the margin, as Word does', () => {
         // Latin words of 5 glyphs, 40 wide; a picture from 120 to 270 of a page 300 wide: the room after it is 30
         // wide, less than a word. Word leaves it empty rather than splitting a word across it (sonda
