@@ -737,6 +737,35 @@ describe('line model', () => {
         expect(top).toBe(50);
     });
 
+    // WR1 of the coordinator: a drawing that leaves the line a room narrower than 18 pt, or than the next word, takes
+    // the line below it in a Word document, but only when it is beside the line.
+    it.each([
+        { label: 'beside the line, a room of 10 for a word of 30', lineTop: 15, minimum: 30, expected: 50 },
+        { label: 'beside the line, a room of 10 under 18 pt', lineTop: 15, minimum: 24, expected: 50 },
+        { label: 'beside the line, a room of 10 for a word of 8', lineTop: 15, minimum: 8, expected: 15 },
+        { label: 'below the line, a room of 10 for a word of 30', lineTop: 0, minimum: 30, expected: 0 },
+    ])('takes a line below a drawing that leaves too narrow a room only $label', ({ lineTop, minimum, expected }) => {
+        const page = {
+            skeDrawings: new Map([
+                ['box', {
+                    aTop: 10,
+                    aLeft: 10,
+                    width: 90,
+                    height: 40,
+                    angle: 0,
+                    drawingOrigin: {
+                        layoutType: PositionedObjectLayoutType.WRAP_SQUARE,
+                        behindDoc: BooleanNumber.FALSE,
+                        wrapText: WrapTextType.BOTH_SIDES,
+                    },
+                }],
+            ]),
+            skeTables: new Map(),
+        } as any;
+
+        expect(calculateLineTopByDrawings(5, lineTop, page, null, null, 0, 100, 0, 0, 0, true, minimum)).toBe(expected);
+    });
+
     it('keeps line top for wrap drawings that leave side text space', () => {
         const page = {
             skeDrawings: new Map([

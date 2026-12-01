@@ -354,8 +354,13 @@ function _getLineTopWithFullColumnWrap(
         return;
     }
 
-    const empty = (room: number) => room <= 0 || room < minimumWidth;
-    if (!empty(split.left) || !empty(columnWidth - split.left - split.width)) {
+    const right = columnWidth - split.left - split.width;
+    if (split.left <= 0 && right <= 0) {
+        return bottom;
+    }
+    // a room too narrow for Word only beside the line: a drawing below it leaves it where it is
+    const narrow = (room: number) => room <= 0 || room < minimumWidth;
+    if (newTop >= lineTop + lineHeight || !narrow(split.left) || !narrow(right)) {
         return;
     }
 
