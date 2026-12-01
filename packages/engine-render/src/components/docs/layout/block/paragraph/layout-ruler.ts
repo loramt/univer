@@ -2825,7 +2825,10 @@ function __avoidNonOverlappingFloatingTables(
  * with nothing between them (only the structural mark of the converter, UniverBody::startTable) out as rows of one
  * table, with one border between them, the wider of the two: in the verifier's probes v9-ad-tre, -fine, -testata,
  * -nota and -casella (C1b of the ninth check) its rows follow each other every 12 pt, and with both borders of 0.5 pt
- * they did every 12.5. The table moves up by the narrower border, which both tables reserve otherwise.
+ * they did every 12.5. The table moves up by the narrower border, which both tables reserve otherwise. Word joins only
+ * tables of one layout: a fixed table and an autofit one that touch stay two tables, each with its borders (probe
+ * autofit-di-fila rendered by Word for Windows, D1 and D2: their rows follow each other every 12.48 pt), and the
+ * converter gives each table the layout of Word (wordLayout).
  */
 function __getBorderSharedWithPreviousTable(
     page: IDocumentSkeletonPage,
@@ -2848,6 +2851,11 @@ function __getBorderSharedWithPreviousTable(
             continue;
         }
         if (getTableCellSpacing(previous.tableSource, lastRow) != null) {
+            return 0;
+        }
+        const layoutOf = (source: unknown) => (source as { wordLayout?: string } | undefined)?.wordLayout;
+        if (layoutOf(previous.tableSource) != null && layoutOf(table.tableSource) != null &&
+            layoutOf(previous.tableSource) !== layoutOf(table.tableSource)) {
             return 0;
         }
         return 2 * Math.min(getRowBorderInset(lastRow, 'borderBottom', true), getRowBorderInset(firstRow, 'borderTop', true));

@@ -40,7 +40,7 @@ const cell = (content: string) => `${T.TABLE_CELL_START}${content}${T.SECTION_BR
 const oneCellTable = (content: string) => `${T.TABLE_START}${T.TABLE_ROW_START}${cell(content)}${T.TABLE_ROW_END}${T.TABLE_END}`;
 const border = (width: number) => ({ color: { rgb: '#000000' }, width: { v: width }, dashStyle: 1 });
 
-function tableSource(tableId: string, top: number, bottom: number): ITable {
+function tableSource(tableId: string, top: number, bottom: number, wordLayout?: string): ITable {
     const margin = { start: { v: 4 }, end: { v: 4 }, top: { v: 0 }, bottom: { v: 0 } };
     return {
         tableId,
@@ -51,6 +51,7 @@ function tableSource(tableId: string, top: number, bottom: number): ITable {
         dist: { distT: 0, distB: 0, distL: 0, distR: 0 },
         size: { type: TableSizeType.SPECIFIED, width: { v: 300 } },
         layout: TableLayoutType.FIXED,
+        ...(wordLayout ? { wordLayout } : {}),
         cellMargin: margin,
         tableColumns: [{ size: { type: TableSizeType.SPECIFIED, width: { v: 300 } } }],
         tableRows: [{
@@ -62,7 +63,7 @@ function tableSource(tableId: string, top: number, bottom: number): ITable {
 }
 
 /** Lays out a document of the given stream, paragraphs everywhere but at `structural`, and returns its tables. */
-function layout(content: string, tables: Array<{ id: string; start: number; end: number; top: number; bottom: number }>, flavor: DocumentFlavor, structural: number[], markSpacing: Record<number, number> = {}) {
+function layout(content: string, tables: Array<{ id: string; start: number; end: number; top: number; bottom: number; wordLayout?: string }>, flavor: DocumentFlavor, structural: number[], markSpacing: Record<number, number> = {}) {
     Reflect.set(FontCache, '_context', null);
     FontCache.invalidateMetrics(() => true);
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -81,7 +82,7 @@ function layout(content: string, tables: Array<{ id: string; start: number; end:
             sectionBreaks: Array.from(dataStream).flatMap((token, startIndex) => token === T.SECTION_BREAK ? [{ startIndex, sectionId: `s-${startIndex}` }] : []),
             tables: tables.map(({ id, start, end }) => ({ tableId: id, startIndex: start, endIndex: end })),
         },
-        tableSource: Object.fromEntries(tables.map(({ id, top, bottom }) => [id, tableSource(id, top, bottom)])),
+        tableSource: Object.fromEntries(tables.map(({ id, top, bottom, wordLayout }) => [id, tableSource(id, top, bottom, wordLayout)])),
         documentStyle: { documentFlavor: flavor, textStyle: { ff: 'Arial', fs: 11 }, pageSize: { width: 600, height: 800 }, marginLeft: 20, marginRight: 20, marginTop: 20, marginBottom: 20 },
     });
     const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
@@ -106,15 +107,15 @@ describe('tables that follow each other in a Word document', () => {
     afterEach(() => vi.restoreAllMocks());
 
     // "Prima", table a, the structural mark of the converter (no paragraph), table b and "Dopo" in the paragraph of b.
-    function twoTables(flavor: DocumentFlavor, bottomOfA: number, topOfB: number, structural = true) {
+    function twoTables(flavor: DocumentFlavor, bottomOfA: number, topOfB: number, structural = true, layouts: [string?, string?] = []) {
         const a = oneCellTable(`A${P}`);
         const b = oneCellTable(`B${P}`);
         const before = `Prima${P}`;
         const content = `${before}${a}${P}${b}Dopo${P}`;
         const startOfB = before.length + a.length + 1;
         const tables = layout(content, [
-            { id: 'a', start: before.length, end: before.length + a.length, top: 2, bottom: bottomOfA },
-            { id: 'b', start: startOfB, end: startOfB + b.length, top: topOfB, bottom: 2 },
+            { id: 'a', start: before.length, end: before.length + a.length, top: 2, bottom: bottomOfA, wordLayout: layouts[0] },
+            { id: 'b', start: startOfB, end: startOfB + b.length, top: topOfB, bottom: 2, wordLayout: layouts[1] },
         ], flavor, structural ? [before.length + a.length] : []);
         const tableA = [...tables.values()].find((table) => table.tableId.startsWith('a'))!;
         const tableB = [...tables.values()].find((table) => table.tableId.startsWith('b'))!;
@@ -129,6 +130,15 @@ describe('tables that follow each other in a Word document', () => {
     it('share the narrower of two borders, so that the wider one stays between them', () => {
         expect(twoTables(DocumentFlavor.TRADITIONAL, 4, 2)).toBeCloseTo(-2, 6);
         expect(twoTables(DocumentFlavor.TRADITIONAL, 2, 6)).toBeCloseTo(-2, 6);
+    });
+
+    // Word joins only tables of one layout (probe autofit-di-fila, D1 and D2): a fixed table and an autofit one keep
+    // both their borders between them, as two tables do.
+    it('keep both borders when one is fixed and the other autofit', () => {
+        expect(twoTables(DocumentFlavor.TRADITIONAL, 2, 2, true, ['autofit', 'fixed'])).toBeCloseTo(0, 6);
+        expect(twoTables(DocumentFlavor.TRADITIONAL, 2, 2, true, ['fixed', 'autofit'])).toBeCloseTo(0, 6);
+        expect(twoTables(DocumentFlavor.TRADITIONAL, 2, 2, true, ['fixed', 'fixed'])).toBeCloseTo(-2, 6);
+        expect(twoTables(DocumentFlavor.TRADITIONAL, 2, 2, true, ['autofit', 'autofit'])).toBeCloseTo(-2, 6);
     });
 
     // There the mark between them is a line of its own, and no table moves into the other.
