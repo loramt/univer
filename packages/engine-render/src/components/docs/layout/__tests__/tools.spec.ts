@@ -652,6 +652,22 @@ describe('docs layout tools extra', () => {
         expect(next.line1.borderBottom).toBe(nextBottom);
     });
 
+    // PC1 of the coordinator: a drawing of Word from the inside or the outside margin, or aligned inside or outside, is
+    // elsewhere on an even page (probes interni-esterni rendered by Word for Windows); the converter gives the offset
+    // of an even page, and the number printed on the page chooses.
+    it('takes the even offset of a drawing on a page with an even number', () => {
+        const { page, column } = createPageSkeleton();
+        const horizontal = { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 34, evenPosOffset: 740.8 };
+        const vertical = { relativeFrom: ObjectRelativeFromV.PAGE, posOffset: 18.9, evenPosOffset: 1061.9 };
+        for (const [pageNumber, left, top] of [[1, 34, 18.9], [2, 740.8, 1061.9], [3, 34, 18.9], [4, 740.8, 1061.9]]) {
+            const numbered = { ...page, pageNumber };
+            expect(getPositionHorizon(horizontal as any, column as any, numbered as any, 53)).toBe(left);
+            expect(getPositionVertical(vertical as any, numbered as any, 0, 0, 27) + numbered.marginTop).toBeCloseTo(top, 9);
+        }
+        // without an even offset, the same on every page
+        expect(getPositionHorizon({ relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 34 } as any, column as any, { ...page, pageNumber: 2 } as any, 53)).toBe(34);
+    });
+
     it('computes horizontal and vertical positioned object coordinates', () => {
         const { page, column } = createPageSkeleton();
 

@@ -1638,7 +1638,7 @@ export function getPositionHorizon(
         } else if (relativeFrom === ObjectRelativeFromH.OUTSIDE_MARGIN) {
             // TODO
         } else if (relativeFrom === ObjectRelativeFromH.PAGE) {
-            absoluteLeft = posOffset;
+            absoluteLeft = pageParityOffset(positionH, page, posOffset);
         }
 
         return absoluteLeft;
@@ -1658,6 +1658,18 @@ export function getPositionHorizon(
             return percent * pageWidth;
         }
     }
+}
+
+/**
+ * The offset of a drawing from the page on its page: a drawing of Word measured from the inside or the outside margin,
+ * or aligned inside or outside, has another one on an even page (evenPosOffset, from the converter of Word documents),
+ * the left and right, top and bottom margins taking each other's place (PC1 of the coordinator, probes
+ * interni-esterni rendered by Word for Windows: the inside margin is the left and the top one on an odd page, the
+ * right and the bottom one on an even page, by the number printed on it).
+ */
+function pageParityOffset(position: IObjectPositionH | IObjectPositionV, page: IDocumentSkeletonPage, posOffset: number): number {
+    const even = (position as { evenPosOffset?: number }).evenPosOffset;
+    return even != null && Number.isFinite(even) && (page.pageNumber ?? 1) % 2 === 0 ? even : posOffset;
 }
 
 export function getPositionVertical(
@@ -1719,7 +1731,7 @@ export function getPositionVertical(
         } else if (relativeFrom === ObjectRelativeFromV.OUTSIDE_MARGIN) {
             // TODO
         } else if (relativeFrom === ObjectRelativeFromV.PAGE) {
-            absoluteTop = posOffset - marginTop;
+            absoluteTop = pageParityOffset(positionV, page, posOffset) - marginTop;
         } else if (relativeFrom === ObjectRelativeFromV.PARAGRAPH) {
             absoluteTop = (isPageBreak ? 0 : blockAnchorTop == null ? lineTop : blockAnchorTop) + posOffset;
         }
