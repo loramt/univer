@@ -40,6 +40,41 @@ describe('custom decoration style', () => {
         });
     });
 
+    it('marks a comment in the colors its decoration carries', () => {
+        expect(getCustomDecorationStyle({
+            type: CustomDecorationType.COMMENT,
+            active: false,
+            lineColor: null,
+            background: '#f1e9fb',
+            activeBackground: '#d9c6f3',
+        } as never)).toEqual({
+            bg: { rgb: '#f1e9fb' },
+        });
+        expect(getCustomDecorationStyle({
+            type: CustomDecorationType.COMMENT,
+            active: true,
+            lineColor: '#7a5ac8',
+            background: '#f1e9fb',
+            activeBackground: '#d9c6f3',
+        } as never)).toEqual({
+            bbl: {
+                s: BooleanNumber.TRUE,
+                cl: { rgb: '#7a5ac8' },
+                c: BooleanNumber.FALSE,
+            },
+            bg: { rgb: '#d9c6f3' },
+        });
+    });
+
+    it('draws nothing for a comment without line and backgrounds', () => {
+        expect(getCustomDecorationStyle({
+            type: CustomDecorationType.COMMENT,
+            active: true,
+            lineColor: null,
+            activeBackground: null,
+        } as never)).toEqual({});
+    });
+
     it('does not style deleted decorations as active comments', () => {
         expect(getCustomDecorationStyle({ type: CustomDecorationType.DELETED } as never)).toBeNull();
     });
