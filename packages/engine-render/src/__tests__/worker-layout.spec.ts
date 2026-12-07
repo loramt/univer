@@ -192,10 +192,12 @@ describe('worker document layout session', () => {
                     if (result.progress.processedBlockCount < result.progress.totalBlockCount) {
                         pendingPublications++;
                         const pendingData = target.getSkeletonData()!;
-                        for (const page of pendingData.pages) {
+                        // before the total converges a page shows the pages laid out so far, as in the first layout of
+                        // Word, never the result the file keeps (createSkeletonPage, probes cento of the bench)
+                        for (const [index, page] of pendingData.pages.entries()) {
                             const header = pendingData.skeHeaders.get('header')!.get(page.headerLayoutKey!)!;
                             const contents = header.sections[0].columns[0].lines.flatMap((line) => line.divides.flatMap((divide) => divide.glyphGroup.map((glyph) => glyph.content))).join('');
-                            expect(contents.replace(/[\u001E\u001F\r]/g, '')).toBe(`${page.pageNumber} / 999`);
+                            expect(contents.replace(/[\u001E\u001F\r]/g, '')).toBe(`${page.pageNumber} / ${index + 1}`);
                         }
                     }
                 }
