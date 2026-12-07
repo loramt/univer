@@ -23,6 +23,7 @@ import { DocViewScaleService, resolveDocFitPaddingX } from './doc-view-scale';
 
 export class DocPageLayoutService extends Disposable implements IRenderModule {
     private _bottomReserve = 0;
+    private _rightReserve = 0;
 
     constructor(
         private _context: IRenderContext<DocumentDataModel>,
@@ -38,6 +39,24 @@ export class DocPageLayoutService extends Disposable implements IRenderModule {
         }
         this._bottomReserve = bottomReserve;
         this.calculatePagePosition();
+    }
+
+    /**
+     * Keeps a room of `width` screen pixels at the right of the pages, for what the host shows beside them, as Word
+     * shows its comments: the pages and the room are centered together, and a viewport too narrow for both scrolls to
+     * the room.
+     */
+    setRightReserve(width: number): void {
+        const rightReserve = Math.max(0, width);
+        if (rightReserve === this._rightReserve) {
+            return;
+        }
+        this._rightReserve = rightReserve;
+        this.calculatePagePosition();
+    }
+
+    getRightReserve(): number {
+        return this._rightReserve;
     }
 
     resolveSceneHeight(contentHeight: number): number {
@@ -58,7 +77,9 @@ export class DocPageLayoutService extends Disposable implements IRenderModule {
 
         const parent = scene?.getParent();
 
-        const { width: docsWidth, height: docsHeight, pageMarginLeft, pageMarginTop } = docsComponent;
+        const { width: pagesWidth, height: docsHeight, pageMarginLeft, pageMarginTop } = docsComponent;
+        // The room kept at the right of the pages goes with them: they are centered and scrolled to together.
+        const docsWidth = pagesWidth + this._rightReserve / Math.max(viewScale, 0.01);
         const horizontalMargin = isStartAlignedFit
             ? resolveDocFitPaddingX(this._docViewScaleService.getAvailableWidth(), fitOptions.paddingX) / viewScale
             : pageMarginLeft;

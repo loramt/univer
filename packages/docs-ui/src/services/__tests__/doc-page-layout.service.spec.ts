@@ -311,6 +311,65 @@ describe('DocPageLayoutService', () => {
         expect(scene.height).toBe(940);
     });
 
+    it('centers the pages together with the room kept at their right', () => {
+        const { docBackground, documentComponent, scene, service } = createLayoutService({
+            documentWidth: 600,
+            documentHeight: 900,
+            pageMarginLeft: 40,
+            pageMarginTop: 20,
+            engineWidth: 1400,
+            engineHeight: 1200,
+        });
+
+        service.setRightReserve(300);
+
+        expect(service.getRightReserve()).toBe(300);
+        expect(documentComponent.left).toBe(250);
+        expect(documentComponent.top).toBe(20);
+        expect(docBackground.left).toBe(250);
+        expect(scene.width).toBe(1320);
+        expect(scene.viewport.scrollX).toBe(0);
+
+        service.setRightReserve(0);
+
+        expect(documentComponent.left).toBe(400);
+        expect(docBackground.left).toBe(400);
+    });
+
+    it('keeps the room at the right of the pages in screen pixels at any zoom', () => {
+        TestDocViewScaleService.viewScale = 0.5;
+        const { documentComponent, service } = createLayoutService({
+            documentWidth: 600,
+            documentHeight: 900,
+            pageMarginLeft: 40,
+            pageMarginTop: 20,
+            engineWidth: 1000,
+            engineHeight: 1200,
+        });
+
+        service.setRightReserve(300);
+
+        // 300px of pages and 300px of room centered in 1000px: the pages start at 200px, 400 units of the scene.
+        expect(documentComponent.left).toBe(400);
+    });
+
+    it('scrolls to the room at the right of the pages when the viewport is too narrow for both', () => {
+        const { documentComponent, scene, service } = createLayoutService({
+            documentWidth: 600,
+            documentHeight: 900,
+            pageMarginLeft: 40,
+            pageMarginTop: 20,
+            engineWidth: 800,
+            engineHeight: 1200,
+        });
+
+        service.setRightReserve(300);
+
+        expect(documentComponent.left).toBe(40);
+        expect(scene.width).toBe(980);
+        expect(scene.viewport.scrollX).toBe(0);
+    });
+
     it('uses fit-width start alignment padding instead of centering the page', () => {
         TestDocViewScaleService.viewScale = 2;
         TestDocViewScaleService.availableWidth = 1000;
