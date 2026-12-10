@@ -1928,6 +1928,51 @@ describe('doc skeleton', () => {
         }
     });
 
+    it('publishes the pages of an edit at the start of a paginated document as calculate() lays them out', () => {
+        // The pages the page lays out for an edit and protects from the Worker are exact: an edit at the start leaves
+        // nothing on them for the Worker to correct (DocRenderController takes no page back from it after an edit).
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const content = 'Paragraph text that fills a line or two of a small page.\r'.repeat(120);
+        const sized = (text: string) => {
+            const model = createDocumentModelWithStyle(text, {});
+            model.updateDocumentDataPageSize(240, 260);
+            return model;
+        };
+        const viewModel = new DocumentViewModel(sized(content));
+        const skeleton = DocumentSkeleton.create(viewModel, localeService, { isolateIncrementalPublications: false });
+        const edited = `${content.slice(0, 6)}X${content.slice(6)}`;
+        const expected = DocumentSkeleton.create(new DocumentViewModel(sized(edited)), localeService);
+        try {
+            skeleton.calculate();
+            viewModel.reset(sized(edited));
+            const generation = skeleton.startIncrementalLayout({
+                reason: 'edit',
+                anchor: 6,
+                priorityAnchor: 7,
+                invalidation: { oldStart: 6, oldEnd: 6, newEnd: 7 },
+            });
+            let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+            for (let step = 0; step < 1000 && !(progress.didPublish && progress.publishedPageCount >= 3); step++) {
+                progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+            }
+            expected.calculate();
+            const published = skeleton.getSkeletonData()!.pages;
+            const reference = expected.getSkeletonData()!.pages;
+            expect(progress.complete).toBe(false);
+            expect(progress.publishedPageCount).toBeGreaterThanOrEqual(3);
+            // the two models generate their own section ids
+            const page = (one: typeof published[number]) => normalizeSkeleton({ ...expected.getSkeletonData()!, pages: [{ ...one, sectionId: '' }] });
+            for (let index = 0; index < progress.publishedPageCount; index++) {
+                expect(page(published[index])).toEqual(page(reference[index]));
+            }
+        } finally {
+            expected.dispose();
+            skeleton.dispose();
+            univer.dispose();
+        }
+    });
+
     it('does not resolve publication geometry while a distant edit anchor is still pending', () => {
         const univer = new Univer();
         const model = createDocumentModelWithStyle('Paragraph text.\r'.repeat(80), {});

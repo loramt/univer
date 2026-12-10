@@ -2141,27 +2141,6 @@ describe('doc render controller', () => {
         }));
     });
 
-    it('takes from the Worker, after an edit it laid out, the pages Main protected for the edit', async () => {
-        const { controller, skeletonManager } = createControllerFixture({ useWorker: true });
-        const skeleton = skeletonManager.getSkeleton() as unknown as { applyLayoutPagePublication: ReturnType<typeof vi.fn> };
-        skeleton.applyLayoutPagePublication = vi.fn();
-        const internals = controller as unknown as {
-            _layoutCoordinator: unknown;
-            _layoutRequestId: number;
-            _resolveMaterializedPageRange: () => unknown;
-            _refreshProtectedPagesFromWorker: (id: number, skeleton: unknown, range: unknown) => Promise<void>;
-        };
-        internals._layoutCoordinator = {
-            getWorkerPage: vi.fn(async (pageIndex: number) => ({ page: { pageIndex, page: {} } })),
-            hasScheduledLayout: () => false,
-        };
-        // the window shows pages 1 to 4: page 0, protected but out of view, stays a placeholder
-        internals._resolveMaterializedPageRange = () => ({ startPageIndex: 1, endPageIndex: 4 });
-        await internals._refreshProtectedPagesFromWorker(internals._layoutRequestId, skeleton, { mode: 'paginated', startPageIndex: 0, endPageIndex: 2 });
-        expect(skeleton.applyLayoutPagePublication.mock.calls.map(([publication]) => publication.pageIndex)).toEqual([1, 2]);
-        controller.dispose();
-    });
-
     it('hands the bounded table invalidation to the Worker instead of restarting at zero', async () => {
         vi.useFakeTimers();
         try {
