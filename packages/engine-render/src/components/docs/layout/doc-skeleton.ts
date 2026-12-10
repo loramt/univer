@@ -130,6 +130,7 @@ import {
     getLastPage,
     getNullSkeleton,
     getPageFromPath,
+    lineIterator,
     prepareSectionBreakConfig,
     resetContext,
     setPageParent,
@@ -410,6 +411,8 @@ interface IIncrementalLayoutState {
      * a page that did not change since is published again with the same copy (_createPublishablePartialSkeleton).
      */
     publishedPageCopies: WeakMap<IDocumentSkeletonPage, { copy: IDocumentSkeletonPage; signature: string }>;
+    /** The pages published before that the final publication changed (IDocumentLayoutProgress.revisedPageIndexes). */
+    revisedPageIndexes?: number[];
     pendingHyphenation: Promise<void> | null;
     hyphenationError: Error | null;
     waitForHyphenationPatterns: boolean;
@@ -531,6 +534,15 @@ function recordStoryPageCreations(ctx: ILayoutContext): void {
     ctx.storyPageCreations = ctx.hasPageCountDependentFields && ctx.headerFooterReferenceResolver == null
         ? []
         : undefined;
+}
+
+/** The paragraph borders of the lines of a page, as one comparable value. */
+function getParagraphBordersSignature(page: IDocumentSkeletonPage): string {
+    const parts: unknown[] = [];
+    lineIterator([page], (line) => {
+        parts.push(line.borderTop, line.borderBottom, line.borderBetween, line.borderLeft, line.borderRight, line.paragraphBorders);
+    });
+    return JSON.stringify(parts);
 }
 
 /**
@@ -2493,6 +2505,10 @@ export class DocumentSkeleton extends Skeleton {
         }
 
         const progress = this._getLayoutProgress(state, didPublish, didPublishAnchor);
+        if (didPublish && state.revisedPageIndexes?.length) {
+            progress.revisedPageIndexes = state.revisedPageIndexes;
+            state.revisedPageIndexes = undefined;
+        }
         this._layoutProgress$.next(progress);
 
         if (progress.complete || state.cancelled) {
@@ -2766,7 +2782,13 @@ export class DocumentSkeleton extends Skeleton {
             );
         }
         if (state.complete && publishedPageCount >= ctx.skeleton.pages.length) {
+            // The borders of a group that goes on to a later page may change a page published before: a consumer that
+            // copied the pages (the layout Worker) takes those again.
+            const published = ctx.skeleton.pages.slice(0, state.lastPublishedPageCount);
+            const before = published.map(getParagraphBordersSignature);
             updateParagraphBorders(ctx, ctx.skeleton.pages);
+            state.revisedPageIndexes = published.flatMap((page, index) =>
+                getParagraphBordersSignature(page) === before[index] ? [] : [index]);
         }
         state.finalizedPageCount = state.reusedTail
             ? publishedPageCount

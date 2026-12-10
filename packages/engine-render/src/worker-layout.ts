@@ -15,6 +15,7 @@
  */
 
 import type { DocumentDataModel, LocaleService, Nullable } from '@univerjs/core';
+import { Disposable } from '@univerjs/core';
 import type { IDocumentSkeletonCached, IDocumentSkeletonPage } from './basics/i-document-skeleton-cached';
 import type {
     IDocumentSkeletonContinuousSnapshot,
@@ -30,7 +31,6 @@ import type {
     IDocumentLayoutInvalidation,
     IDocumentLayoutProgress,
 } from './components/docs/layout/document-layout-types';
-import { Disposable } from '@univerjs/core';
 import { DocumentSkeleton } from './components/docs/layout/doc-skeleton';
 import {
     hydrateDocumentSkeletonPage,
@@ -80,6 +80,8 @@ export class DocumentLayoutSession extends Disposable {
     private readonly _publishedFooterPages = new Map<string, Map<number | string, IDocumentSkeletonPage>>();
     private _resetPublishedResources = true;
     private _pendingPaginatedCompletion: IDocumentLayoutProgress | null = null;
+    /** Pages already sent that the layout changed afterwards: they are sent again with the next publication. */
+    private readonly _revisedPageIndexes = new Set<number>();
 
     constructor(dataModel: DocumentDataModel, localeService: LocaleService) {
         super();
@@ -98,6 +100,7 @@ export class DocumentLayoutSession extends Disposable {
         this._publishedFooterPages.clear();
         this._resetPublishedResources = true;
         this._pendingPaginatedCompletion = null;
+        this._revisedPageIndexes.clear();
         if (options?.reason !== 'edit') {
             this._continuousPageSnapshot = null;
         }
@@ -213,6 +216,12 @@ export class DocumentLayoutSession extends Disposable {
             this._paginationRevision = progress.paginationRevision ?? 0;
             this._lastPublishedPageCount = 0;
             this._didPublishEditAnchor = false;
+            this._revisedPageIndexes.clear();
+        }
+        for (const pageIndex of progress.revisedPageIndexes ?? []) {
+            if (pageIndex < this._lastPublishedPageCount) {
+                this._revisedPageIndexes.add(pageIndex);
+            }
         }
         if (!progress.didPublish) {
             return { progress, publication: null };
@@ -305,10 +314,17 @@ export class DocumentLayoutSession extends Disposable {
             };
         }
 
-        const endPageIndex = progress.publishedPageCount;
         const publishEditAnchor = this._layoutReason === 'edit' &&
             progress.didPublishAnchor &&
             !this._didPublishEditAnchor;
+        // A layout that keeps its body for the page fields of its stories publishes again the pages already sent:
+        // they go a few at a time, as a backlog does, not all in one message.
+        const endPageIndex = progress.complete || publishEditAnchor
+            ? progress.publishedPageCount
+            : Math.min(progress.publishedPageCount, this._lastPublishedPageCount + MAX_PAGES_PER_PUBLICATION);
+        if (endPageIndex !== progress.publishedPageCount) {
+            progress = { ...progress, publishedPageCount: endPageIndex };
+        }
         const startPageIndex = publishEditAnchor
             ? Math.min(this._lastPublishedPageCount, Math.max(0, endPageIndex - 1))
             : this._lastPublishedPageCount;
@@ -318,6 +334,18 @@ export class DocumentLayoutSession extends Disposable {
                 pageIndex: startPageIndex + offset,
                 page: serializeDocumentSkeletonPage(page, true),
             }));
+        // The pages sent before that the layout changed since, a few with each publication and the rest with the last.
+        const revised = [...this._revisedPageIndexes]
+            .filter((pageIndex) => pageIndex < startPageIndex)
+            .sort((left, right) => left - right)
+            .slice(0, progress.complete ? undefined : MAX_PAGES_PER_PUBLICATION);
+        for (const pageIndex of revised) {
+            this._revisedPageIndexes.delete(pageIndex);
+            const page = skeletonData.pages[pageIndex];
+            if (page != null) {
+                pages.push({ pageIndex, page: serializeDocumentSkeletonPage(page, true) });
+            }
+        }
         this._lastPublishedPageCount = Math.max(this._lastPublishedPageCount, endPageIndex);
         this._didPublishEditAnchor ||= publishEditAnchor;
 
