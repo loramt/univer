@@ -2003,16 +2003,54 @@ export class DocumentSkeleton extends Skeleton {
     }
 
     /** The stories the pages kept from the layout before were created with, recorded for the field retry. */
-    private _pushStoryPageCreations(ctx: ILayoutContext, pages: IDocumentSkeletonPage[]): void {
+    private _pushStoryPageCreations(ctx: ILayoutContext, pages: IDocumentSkeletonPage[], numberShift = 0): void {
         if (ctx.storyPageCreations == null) {
             return;
         }
         for (const page of pages) {
-            const creation = getStoryPageCreation(page);
-            if (creation != null) {
-                ctx.storyPageCreations.push(creation.page === page ? creation : { ...creation, page });
+            let creation = getStoryPageCreation(page);
+            if (creation == null) {
+                continue;
+            }
+            if (creation.page !== page || numberShift !== 0) {
+                creation = { ...creation, page, pageNumber: creation.pageNumber + numberShift };
+                setStoryPageCreation(page, creation);
+            }
+            ctx.storyPageCreations.push(creation);
+        }
+    }
+
+    /**
+     * Whether the pages of the layout before from `from` can take numbers shifted by `shift`: their numbers follow
+     * each other to the end (no section restarts the numbering), and for an odd shift nothing depends on the parity
+     * of a page (stories of even pages, sections that start on an odd or even page, drawings placed from the inside
+     * margin). `pageShift` is the shift of their indexes, which a shift of the numbers must follow.
+     */
+    private _canShiftPageNumbers(pages: IDocumentSkeletonPage[], from: number, shift: number, pageShift: number): boolean {
+        if (shift !== pageShift) {
+            return false;
+        }
+        for (let index = from + 1; index < pages.length; index++) {
+            if (pages[index].pageNumber !== pages[index - 1].pageNumber + 1) {
+                return false;
             }
         }
+        if (shift % 2 === 0) {
+            return true;
+        }
+        const snapshot = this.getViewModel().getSnapshot();
+        const style = snapshot.documentStyle;
+        const sections = snapshot.body?.sectionBreaks ?? [];
+        if (
+            style.evenAndOddHeaders === BooleanNumber.TRUE ||
+            sections.some((section) => section.evenAndOddHeaders === BooleanNumber.TRUE ||
+                section.sectionType === SectionType.EVEN_PAGE || section.sectionType === SectionType.ODD_PAGE)
+        ) {
+            return false;
+        }
+        const drawings = Object.values(snapshot.drawings ?? {}) as Array<{ docTransform?: { positionH?: object; positionV?: object } }>;
+        return !drawings.some((drawing) => [drawing.docTransform?.positionH, drawing.docTransform?.positionV]
+            .some((position) => position != null && (position as { evenPosOffset?: number }).evenPosOffset != null));
     }
 
     /**
@@ -5947,10 +5985,16 @@ export class DocumentSkeleton extends Skeleton {
             !(next.notes ?? []).some((note) => note.continued) &&
             !(next.noteDecorations ?? []).some((decoration) => decoration.kind !== 'separator') &&
             next.sections[0].columns[0]?.lines[0]?.paragraphBorders == null;
+        // The pages after the edit can be as many more or fewer as the edit added or removed: their numbers shift by
+        // as many (shown by the fields of their stories, which the end of the layout lays out again), when nothing
+        // else on them depends on the number (the parity of the page, a section that restarts the numbering).
+        const numberShift = page.pageNumber - old.pageNumber;
+        if (numberShift !== 0 && !this._canShiftPageNumbers(previous.pages, match, numberShift, index - match)) {
+            return false;
+        }
         if (
             newState == null || oldState == null ||
             oldBefore.ed >= old.st ||
-            page.pageNumber !== old.pageNumber ||
             page.pageNumberStart !== old.pageNumberStart ||
             page.breakType !== old.breakType ||
             (page.isExplicitPageBreak ?? null) !== (old.isExplicitPageBreak ?? null) ||
@@ -5966,6 +6010,7 @@ export class DocumentSkeleton extends Skeleton {
         for (const target of tail) {
             shiftPageCharacterOffsets(target, delta);
             target.parent = ctx.skeleton;
+            target.pageNumber += numberShift;
         }
         const removed = new Set(pages.splice(index, pages.length - index, ...tail));
         if (ctx.storyPageCreations != null) {
@@ -5973,7 +6018,7 @@ export class DocumentSkeleton extends Skeleton {
             const kept = ctx.storyPageCreations.filter((creation) => !removed.has(creation.page));
             ctx.storyPageCreations.splice(0, ctx.storyPageCreations.length, ...kept);
         }
-        this._pushStoryPageCreations(ctx, tail);
+        this._pushStoryPageCreations(ctx, tail, numberShift);
         // What the layout before wrote down for the blocks and the rows after: the map of the edited document.
         const paragraphs = new Map((ctx.viewModel.getBody()?.paragraphs ?? []).map((paragraph) => [paragraph.startIndex, paragraph]));
         const shiftLists = (lists: Map<string, IParagraphList[][]>) => new Map([...lists].map(([key, levels]) => [key, levels.map((level) => (level ?? []).map((item) => {

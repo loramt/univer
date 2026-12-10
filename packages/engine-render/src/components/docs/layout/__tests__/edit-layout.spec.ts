@@ -293,6 +293,66 @@ describe('the layout of an edit', () => {
         fresh.dispose();
     });
 
+    it('ends as calculate() after a row inserted in a table of many pages', () => {
+        const snapshot = withText(document(60, (row) => 1 + (row % 2)), 120);
+        const skeleton = skeletonOf(snapshot);
+        skeleton.calculate();
+        const stream = snapshot.body!.dataStream;
+        const rowStart = stream.lastIndexOf(T.TABLE_ROW_START, stream.indexOf('r30l0'));
+        const rowEnd = stream.indexOf(T.TABLE_ROW_END, rowStart);
+        const rowText = stream.slice(rowStart, rowEnd + 1);
+        const { next } = insert(snapshot, rowStart, rowText);
+        // the paragraphs and the section break of the new row
+        const body = next.body!;
+        for (let index = 0; index < rowText.length; index++) {
+            if (rowText[index] === P) {
+                body.paragraphs!.push({ ...structuredClone(body.paragraphs![0]), startIndex: rowStart + index, paragraphId: `n-${index}` });
+            } else if (rowText[index] === T.SECTION_BREAK) {
+                body.sectionBreaks!.push({ startIndex: rowStart + index, sectionId: `n-${index}` });
+            }
+        }
+        body.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+        body.sectionBreaks!.sort((a, b) => a.startIndex - b.startIndex);
+        next.tableSource!.t.tableRows.splice(30, 0, structuredClone(next.tableSource!.t.tableRows[30]));
+        // as docs-ui gives it: the text, merged with the range of the table whose source changed
+        const table = snapshot.body!.tables![0];
+        const invalidation = { oldStart: table.startIndex, oldEnd: table.endIndex + 1, newEnd: table.endIndex + 1 + rowText.length };
+        edit(skeleton, next, invalidation);
+        const fresh = skeletonOf(next);
+        fresh.calculate();
+        expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+        expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+        skeleton.dispose();
+        fresh.dispose();
+    });
+
+    for (const lines of [11, 22]) {
+        it(`meets the layout before when the edit adds pages (${lines} lines), with the numbers of the pages after shifted`, () => {
+            const snapshot = withPageHeader(withText(document(1, () => 1), 300));
+            const skeleton = skeletonOf(snapshot);
+            skeleton.calculate();
+            const count = skeleton.getSkeletonData()!.pages.length;
+            const offset = snapshot.body!.dataStream.indexOf('line 40 of');
+            const added = Array.from({ length: lines }, (_, line) => `added ${line}${P}`).join('');
+            const { next, invalidation } = insert(snapshot, offset, added);
+            next.body!.paragraphs!.push(...Array.from(added).flatMap((token, index) => token === P
+                ? [{ startIndex: offset + index, paragraphId: `a-${index}`, paragraphStyle: next.body!.paragraphs![0].paragraphStyle }]
+                : []));
+            next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+            const relaid = edit(skeleton, next, invalidation);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            expect(pages.length).toBeGreaterThan(count);
+            expect(normalize(pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(normalize([...skeleton.getSkeletonData()!.skeHeaders])).toEqual(normalize([...fresh.getSkeletonData()!.skeHeaders]));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            expect(relaid).toBeLessThan(pages.length / 2);
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
     it('ends as calculate() after edits one after the other, each started before the last one ended', () => {
         const snapshot = document(60, () => 1);
         let current = snapshot;
