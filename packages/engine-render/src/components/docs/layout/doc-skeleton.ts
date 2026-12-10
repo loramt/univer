@@ -2907,15 +2907,10 @@ export class DocumentSkeleton extends Skeleton {
             const isFinalPublication = state.complete && publishedPageCount >= pageCount;
             if (isFinalPublication && state.publishedSignatures != null) {
                 // The end of the layout (the fields, the stories, the borders, the notes) may change pages published
-                // before: a consumer that copied them (the layout Worker) takes again every one that changed.
-                const revised: number[] = [];
-                for (const [index, published] of state.publishedSignatures) {
-                    const page = state.ctx.skeleton.pages[index];
-                    if (page != null && (page !== published.page || getPageContentSignature(page) !== published.signature)) {
-                        revised.push(index);
-                    }
-                }
-                state.revisedPageIndexes = revised.sort((left, right) => left - right);
+                // before: a consumer that copied them (the layout Worker) takes again every one that changed. The
+                // pages are compared a few at a time after the end (checkRevisedPages), not all in this step.
+                this._pendingRevisionChecks = { pages: state.ctx.skeleton.pages, entries: [...state.publishedSignatures] };
+                state.revisedPageIndexes = [];
                 state.publishedSignatures = undefined;
             }
             if (isFinalPublication) {
@@ -6297,6 +6292,46 @@ export class DocumentSkeleton extends Skeleton {
      * The layout map of the last complete layout (layout-map.ts): plain JSON, with the pages, their geometry, the
      * clean starts and what the pages depend on across the document. Null for a document laid out without pages.
      */
+    /**
+     * Whether pages published before the end of the last layout still wait to be compared with what they show now
+     * (checkRevisedPages).
+     */
+    hasPendingRevisionChecks(): boolean {
+        return this._pendingRevisionChecks != null;
+    }
+
+    /**
+     * Compares, within `budgetMs`, the pages a shared publication published before the end of the layout with what
+     * they show now: the indexes of those that changed, and whether every page has been compared.
+     */
+    checkRevisedPages(budgetMs: number): { done: boolean; revised: number[] } {
+        const checks = this._pendingRevisionChecks;
+        if (checks == null) {
+            return { done: true, revised: [] };
+        }
+        const started = performance.now();
+        const revised: number[] = [];
+        while (checks.entries.length > 0) {
+            const [index, published] = checks.entries.pop()!;
+            const page = checks.pages[index];
+            if (page != null && (page !== published.page || getPageContentSignature(page) !== published.signature)) {
+                revised.push(index);
+            }
+            if (performance.now() - started >= budgetMs) {
+                break;
+            }
+        }
+        if (checks.entries.length === 0) {
+            this._pendingRevisionChecks = null;
+        }
+        return { done: this._pendingRevisionChecks == null, revised: revised.sort((left, right) => left - right) };
+    }
+
+    private _pendingRevisionChecks: {
+        pages: IDocumentSkeletonPage[];
+        entries: Array<[number, { page: IDocumentSkeletonPage; signature: string }]>;
+    } | null = null;
+
     getLayoutMap(): IDocumentLayoutMap | null {
         // The map of the document as it is: none while the layout of an edit goes on, or when the document changed
         // after its last complete layout.

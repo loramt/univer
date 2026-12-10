@@ -42,6 +42,8 @@ import {
 import { DocumentViewModel } from './components/docs/view-model/document-view-model';
 
 const MAX_PAGES_PER_PUBLICATION = 4;
+/** The time a step of the completion backlog spends comparing pages published before the end of the layout. */
+const REVISION_CHECK_BUDGET_MS = 8;
 
 export interface IDocumentLayoutSessionStartOptions {
     reason?: DocumentLayoutReason;
@@ -110,6 +112,12 @@ export class DocumentLayoutSession extends Disposable {
         this._resetPublishedResources = true;
         this._pendingPaginatedCompletion = null;
         this._revisedPageIndexes.clear();
+        // The pages the last layout changed after publishing them, not compared yet: sent again by this layout.
+        while (this._skeleton.hasPendingRevisionChecks()) {
+            for (const pageIndex of this._skeleton.checkRevisedPages(Number.POSITIVE_INFINITY).revised) {
+                this._revisedPageIndexes.add(pageIndex);
+            }
+        }
         if (options?.reason !== 'edit') {
             this._continuousPageSnapshot = null;
         }
@@ -305,7 +313,7 @@ export class DocumentLayoutSession extends Disposable {
         if (
             progress.complete &&
             progress.mode === 'paginated' &&
-            progress.publishedPageCount > this._lastPublishedPageCount + 1
+            (progress.publishedPageCount > this._lastPublishedPageCount + 1 || this._skeleton.hasPendingRevisionChecks())
         ) {
             this._pendingPaginatedCompletion = progress;
             return this._publishPaginatedCompletionBacklog();
@@ -323,7 +331,14 @@ export class DocumentLayoutSession extends Disposable {
             completion.publishedPageCount,
             this._lastPublishedPageCount + (completion.didPublishAnchor && !this._didPublishEditAnchor ? 1 : MAX_PAGES_PER_PUBLICATION)
         );
-        const complete = publishedPageCount === completion.publishedPageCount;
+        // The pages published before the end that it changed, compared a few at a time.
+        const checks = this._skeleton.checkRevisedPages(REVISION_CHECK_BUDGET_MS);
+        for (const pageIndex of checks.revised) {
+            if (pageIndex < this._lastPublishedPageCount) {
+                this._revisedPageIndexes.add(pageIndex);
+            }
+        }
+        const complete = publishedPageCount === completion.publishedPageCount && checks.done;
         const progress: IDocumentLayoutProgress = {
             ...completion,
             publicationRevision: completion.publicationRevision + publishedPageCount,
