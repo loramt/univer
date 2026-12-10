@@ -353,6 +353,29 @@ describe('the layout of an edit', () => {
         });
     }
 
+    it('shows the page of the edit as calculate() lays it out, in the interaction window of the page', () => {
+        // The page lays out the edit up to its page (isolated publications, the default), then shows that page.
+        const snapshot = withText(document(60, () => 1), 120);
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale);
+        skeleton.calculate();
+        const offset = snapshot.body!.dataStream.indexOf('line 60 of');
+        const { next, invalidation } = insert(snapshot, offset, 'xyz ');
+        skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+        const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: offset + 4, invalidation, reuseUnaffectedTail: false });
+        let progress = skeleton.stepIncrementalLayout(generation, 12);
+        for (let slice = 0; slice < 10_000 && !progress.didPublishAnchor && !progress.complete; slice++) {
+            progress = skeleton.stepIncrementalLayout(generation, 12);
+        }
+        const shown = skeleton.getSkeletonData();
+        expect(shown).not.toBeNull();
+        const fresh = skeletonOf(next);
+        fresh.calculate();
+        const index = fresh.getSkeletonData()!.pages.findIndex((page) => page.st <= offset + 4 && offset + 4 <= page.ed);
+        expect(normalize(shown!.pages[index])).toEqual(normalize(fresh.getSkeletonData()!.pages[index]));
+        skeleton.dispose();
+        fresh.dispose();
+    });
+
     it('ends as calculate() after edits one after the other, each started before the last one ended', () => {
         const snapshot = document(60, () => 1);
         let current = snapshot;
