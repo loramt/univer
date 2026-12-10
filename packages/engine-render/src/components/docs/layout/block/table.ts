@@ -720,7 +720,9 @@ export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): 
             state.columnIndex,
             firstCellPageHeight,
             pageContentHeight,
-            joinRowPageHeights(state.cellPageHeights, nestedCellPageHeights)
+            joinRowPageHeights(state.cellPageHeights, nestedCellPageHeights),
+            // A row of the sliced table is laid out as createTableSkeletons lays it out: with createSkeletonCellPages.
+            true
         );
         if (!stepSkeletonCellPagesBuild(state.pendingCellBuild)) {
             return false;
