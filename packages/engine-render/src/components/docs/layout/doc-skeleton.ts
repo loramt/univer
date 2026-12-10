@@ -767,6 +767,8 @@ function clonePageFlowForPublish(source: IDocumentSkeletonPage): IDocumentSkelet
             groupId,
             { ...group },
         ])),
+        // a copy shifted for a preview of the edit moves its own notes, not those of the page it copies
+        ...(source.notes == null ? {} : { notes: source.notes.map((note) => ({ ...note })) }),
         parent: undefined,
     };
 

@@ -478,6 +478,53 @@ describe('the layout of an edit', () => {
         });
     }
 
+    it('keeps the note references of the pages it shows while the page lays an edit out (isolated publications)', () => {
+        // The page publishes copies of the pages of the layout before, their offsets shifted by the edit, until it
+        // has laid them out: the copies shared the notes of the pages they copy, and each publication shifted them.
+        const lines = Array.from({ length: 120 }, (_, line) => `line ${line}${line % 15 === 3 ? '\uFFFC' : ''}${P}`).join('');
+        const dataStream = `${lines}${T.SECTION_BREAK}`;
+        const references = Array.from(dataStream).flatMap((token, startIndex) => token === '\uFFFC' ? [startIndex] : []);
+        const base = document(1, () => 1);
+        const noteBody = `A note.${P}${T.SECTION_BREAK}`;
+        const snapshot: IDocumentData = {
+            ...base,
+            body: {
+                dataStream,
+                paragraphs: Array.from(dataStream).flatMap((token, startIndex) => token === P
+                    ? [{ startIndex, paragraphId: `p-${startIndex}`, paragraphStyle: base.body!.paragraphs![0].paragraphStyle }]
+                    : []),
+                sectionBreaks: [{ startIndex: dataStream.length - 1, sectionId: 's' }],
+                customRanges: references.map((startIndex, index) => ({ rangeId: `reference-${index}`, rangeType: CustomRangeType.FOOTNOTE, startIndex, endIndex: startIndex, wholeEntity: true, properties: { noteId: `note-${index}` } })),
+            },
+            tableSource: {},
+            notes: Object.fromEntries(references.map((_, index) => [`note-${index}`, {
+                type: 'footnote' as const,
+                noteId: `note-${index}`,
+                body: { dataStream: noteBody, paragraphs: [{ startIndex: noteBody.indexOf(P), paragraphId: `n-${index}` }], sectionBreaks: [{ startIndex: noteBody.length - 1, sectionId: `ns-${index}` }] },
+            }])),
+        } as IDocumentData;
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale);
+        skeleton.calculate();
+        expect(skeleton.getSkeletonData()!.pages.filter((page) => page.notes?.length).length).toBeGreaterThan(4);
+        const { next, invalidation } = insert(snapshot, 0, 'x');
+        for (const range of next.body!.customRanges ?? []) {
+            expect(range.startIndex).toBe(snapshot.body!.customRanges!.find((item) => item.rangeId === range.rangeId)!.startIndex + 1);
+        }
+        skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+        const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: 0, priorityAnchor: 1, invalidation, reuseUnaffectedTail: false });
+        let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+        for (let slice = 0; slice < 10_000 && !progress.complete; slice++) {
+            progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+        }
+        const fresh = skeletonOf(next);
+        fresh.calculate();
+        const notesOf = (target: DocumentSkeleton) => target.getSkeletonData()!.pages.map((page) => (page.notes ?? []).map((note) => note.referenceIndex));
+        expect(notesOf(skeleton)).toEqual(notesOf(fresh));
+        expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+        skeleton.dispose();
+        fresh.dispose();
+    });
+
     it('ends as calculate() after edits one after the other, each started before the last one ended', () => {
         const snapshot = document(60, () => 1);
         let current = snapshot;
