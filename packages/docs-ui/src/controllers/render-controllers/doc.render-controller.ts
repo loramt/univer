@@ -1228,6 +1228,9 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                 onComplete: () => {
                     if (layoutRequestId === this._layoutRequestId) {
                         this._pendingWorkerEditBatch = null;
+                        if (options.reason === 'edit' && protectedRange?.mode === 'paginated') {
+                            this._refreshProtectedPagesFromWorker(layoutRequestId, skeleton, protectedRange);
+                        }
                     }
                 },
             },
@@ -1246,6 +1249,40 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             ),
             preserveCompletedLayout,
             () => this._resolveWorkerFullPageRanges(skeleton, protectedRange)
+        );
+    }
+
+    /**
+     * After an edit the Worker laid out, the pages Main laid out for the edit and protected from its publications: the
+     * Worker publishes again only the pages from the edit on, and a page before it that Main laid out otherwise (its
+     * interaction window starts before the edit) stayed as Main laid it out. Each is taken from the Worker, whose layout
+     * is the complete one.
+     */
+    private async _refreshProtectedPagesFromWorker(
+        layoutRequestId: number,
+        skeleton: DocumentSkeleton,
+        protectedRange: Extract<IDocumentLayoutProtectedRange, { mode: 'paginated' }>
+    ): Promise<void> {
+        let applied = false;
+        for (let pageIndex = protectedRange.startPageIndex; pageIndex <= protectedRange.endPageIndex; pageIndex++) {
+            const result = await this._layoutCoordinator.getWorkerPage(pageIndex).catch(() => null);
+            if (this._disposed || layoutRequestId !== this._layoutRequestId || this._layoutCoordinator.hasScheduledLayout()) {
+                return;
+            }
+            const range = this._resolveMaterializedPageRange(skeleton);
+            if (result?.page == null || range == null || pageIndex < range.startPageIndex || pageIndex > range.endPageIndex) {
+                continue;
+            }
+            skeleton.applyLayoutPagePublication(result.page, range);
+            this._markDocumentRenderDirty();
+            applied = true;
+        }
+        if (!applied) {
+            return;
+        }
+        this._textSelectionManagerService.refreshSelection(
+            { unitId: this._context.unitId, subUnitId: this._context.unitId },
+            this._getActiveEditingRange(this._context.unitId) != null
         );
     }
 
