@@ -1266,7 +1266,9 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         let applied = false;
         for (let pageIndex = protectedRange.startPageIndex; pageIndex <= protectedRange.endPageIndex; pageIndex++) {
             const result = await this._layoutCoordinator.getWorkerPage(pageIndex).catch(() => null);
-            if (this._disposed || layoutRequestId !== this._layoutRequestId || this._layoutCoordinator.hasScheduledLayout()) {
+            // a newer layout takes the pages from here on
+            if (this._disposed || layoutRequestId !== this._layoutRequestId) {
+                this._logService.debug('[DocRenderController]: protected pages left to a newer layout.');
                 return;
             }
             const range = this._resolveMaterializedPageRange(skeleton);
