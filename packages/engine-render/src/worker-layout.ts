@@ -218,6 +218,12 @@ export class DocumentLayoutSession extends Disposable {
             this._didPublishEditAnchor = false;
             this._revisedPageIndexes.clear();
         }
+        // A layout that went back to an earlier page (a floating object, a kept paragraph) publishes it again: the
+        // pages from there are sent again as it publishes them.
+        if (progress.mode === 'paginated' && progress.didPublish && !progress.didPublishAnchor && !progress.complete &&
+            progress.publishedPageCount < this._lastPublishedPageCount) {
+            this._lastPublishedPageCount = progress.publishedPageCount;
+        }
         for (const pageIndex of progress.revisedPageIndexes ?? []) {
             if (pageIndex < this._lastPublishedPageCount) {
                 this._revisedPageIndexes.add(pageIndex);

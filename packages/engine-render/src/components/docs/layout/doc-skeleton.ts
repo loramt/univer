@@ -130,7 +130,6 @@ import {
     getLastPage,
     getNullSkeleton,
     getPageFromPath,
-    lineIterator,
     prepareSectionBreakConfig,
     resetContext,
     setPageParent,
@@ -413,6 +412,8 @@ interface IIncrementalLayoutState {
     publishedPageCopies: WeakMap<IDocumentSkeletonPage, { copy: IDocumentSkeletonPage; signature: string }>;
     /** The pages published before that the final publication changed (IDocumentLayoutProgress.revisedPageIndexes). */
     revisedPageIndexes?: number[];
+    /** What each page showed when a shared publication first published it (getPageContentSignature). */
+    publishedSignatures?: Map<number, { page: IDocumentSkeletonPage; signature: string }>;
     pendingHyphenation: Promise<void> | null;
     hyphenationError: Error | null;
     waitForHyphenationPatterns: boolean;
@@ -536,13 +537,90 @@ function recordStoryPageCreations(ctx: ILayoutContext): void {
         : undefined;
 }
 
-/** The paragraph borders of the lines of a page, as one comparable value. */
-function getParagraphBordersSignature(page: IDocumentSkeletonPage): string {
-    const parts: unknown[] = [];
-    lineIterator([page], (line) => {
-        parts.push(line.borderTop, line.borderBottom, line.borderBetween, line.borderLeft, line.borderRight, line.paragraphBorders);
-    });
-    return JSON.stringify(parts);
+/**
+ * What a page shows, as one comparable value: every field of plain value (number, string, boolean) of the page and of
+ * everything drawn on it, its sections, columns, lines, divides and glyphs, its tables, rows and cells, its drawings,
+ * notes and note decorations, and the objects of plain data of its lines (borders, paragraph borders, bullet). A page published before the end of the
+ * layout whose value changes since is published again (IDocumentLayoutProgress.revisedPageIndexes).
+ */
+function getPageContentSignature(page: IDocumentSkeletonPage): string {
+    let a = 0x811C9DC5;
+    let b = 0x01000193;
+    const mix = (text: string) => {
+        for (let index = 0; index < text.length; index++) {
+            const code = text.charCodeAt(index);
+            a = Math.imul(a ^ code, 0x01000193);
+            b = Math.imul(b ^ code, 0x5BD1E995) + (b << 5);
+        }
+    };
+    const plain = (node: object | null | undefined) => {
+        if (node == null) {
+            mix('~');
+            return;
+        }
+        for (const key in node) {
+            const value = (node as Record<string, unknown>)[key];
+            const type = typeof value;
+            if (type === 'number' || type === 'string' || type === 'boolean') {
+                mix(key);
+                mix(String(value));
+            }
+        }
+        mix('|');
+    };
+    // A line's objects of plain data too: its borders, the borders of its paragraph, its bullet.
+    const lineObjects = (line: IDocumentSkeletonLine) => {
+        for (const key in line) {
+            const value = (line as unknown as Record<string, unknown>)[key];
+            if (value != null && typeof value === 'object' && key !== 'parent' && key !== 'divides') {
+                mix(key);
+                mix(JSON.stringify(value, (inner, item) => (inner === 'parent' ? undefined : item)));
+            }
+        }
+    };
+    const flow = (flowPage: IDocumentSkeletonPage) => {
+        plain(flowPage);
+        for (const section of flowPage.sections) {
+            plain(section);
+            for (const column of section.columns) {
+                plain(column);
+                for (const line of column.lines) {
+                    plain(line);
+                    lineObjects(line);
+                    for (const divide of line.divides) {
+                        plain(divide);
+                        for (const glyph of divide.glyphGroup) {
+                            plain(glyph);
+                        }
+                    }
+                }
+            }
+        }
+        for (const [id, drawing] of flowPage.skeDrawings) {
+            mix(id);
+            plain(drawing);
+        }
+        for (const [id, table] of flowPage.skeTables) {
+            mix(id);
+            plain(table);
+            for (const row of table.rows) {
+                plain(row);
+                for (const cell of row.cells) {
+                    if (cell != null) {
+                        flow(cell);
+                    }
+                }
+            }
+        }
+        for (const note of [...(flowPage.notes ?? []), ...(flowPage.noteDecorations ?? [])]) {
+            plain(note);
+            if (note.page != null) {
+                flow(note.page);
+            }
+        }
+    };
+    flow(page);
+    return `${(a >>> 0).toString(16)}${(b >>> 0).toString(16)}`;
 }
 
 /**
@@ -2479,6 +2557,19 @@ export class DocumentSkeleton extends Skeleton {
                 this._finalizePaginatedPagesForPublication(state, publishedPageCount);
             }
             const isFinalPublication = state.complete && publishedPageCount >= pageCount;
+            if (isFinalPublication && state.publishedSignatures != null) {
+                // The end of the layout (the fields, the stories, the borders, the notes) may change pages published
+                // before: a consumer that copied them (the layout Worker) takes again every one that changed.
+                const revised: number[] = [];
+                for (const [index, published] of state.publishedSignatures) {
+                    const page = state.ctx.skeleton.pages[index];
+                    if (page != null && (page !== published.page || getPageContentSignature(page) !== published.signature)) {
+                        revised.push(index);
+                    }
+                }
+                state.revisedPageIndexes = revised.sort((left, right) => left - right);
+                state.publishedSignatures = undefined;
+            }
             if (isFinalPublication) {
                 this._lastCompleteSkeletonData = state.ctx.skeleton;
                 this._completedHeadingCollapseSignature = this._getHeadingCollapseSignature();
@@ -2498,6 +2589,16 @@ export class DocumentSkeleton extends Skeleton {
             didPublishAnchor = shouldPublishPriority;
             state.publicationRevision++;
             state.anchorPublished ||= shouldPublishPriority;
+            if (!isFinalPublication && !this._isolateIncrementalPublications && state.mode === 'paginated') {
+                // What the shared publication shows of the pages it publishes for the first time.
+                state.publishedSignatures ??= new Map();
+                for (let index = state.lastPublishedPageCount; index < publishedPageCount; index++) {
+                    const page = state.ctx.skeleton.pages[index];
+                    if (page != null && !state.publishedSignatures.has(index)) {
+                        state.publishedSignatures.set(index, { page, signature: getPageContentSignature(page) });
+                    }
+                }
+            }
             state.lastPublishedPageCount = state.mode === 'continuous'
                 ? Math.min(1, publishedPageCount)
                 : publishedPageCount;
@@ -2782,13 +2883,7 @@ export class DocumentSkeleton extends Skeleton {
             );
         }
         if (state.complete && publishedPageCount >= ctx.skeleton.pages.length) {
-            // The borders of a group that goes on to a later page may change a page published before: a consumer that
-            // copied the pages (the layout Worker) takes those again.
-            const published = ctx.skeleton.pages.slice(0, state.lastPublishedPageCount);
-            const before = published.map(getParagraphBordersSignature);
             updateParagraphBorders(ctx, ctx.skeleton.pages);
-            state.revisedPageIndexes = published.flatMap((page, index) =>
-                getParagraphBordersSignature(page) === before[index] ? [] : [index]);
         }
         state.finalizedPageCount = state.reusedTail
             ? publishedPageCount

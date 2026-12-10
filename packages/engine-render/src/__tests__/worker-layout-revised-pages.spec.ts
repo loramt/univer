@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import type { IDocumentData, IParagraph } from '@univerjs/core';
-import { DashStyleType, DataStreamTreeTokenType, DocumentDataModel, DocumentFlavor, LocaleService, LocaleType, SpacingRule, Univer } from '@univerjs/core';
+import type { ICustomRange, IDocumentData, IParagraph } from '@univerjs/core';
+import { CustomRangeType, DashStyleType, DataStreamTreeTokenType, DocumentDataModel, DocumentFlavor, LocaleService, LocaleType, SpacingRule, Univer } from '@univerjs/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DocumentSkeleton } from '../components/docs/layout/doc-skeleton';
 import { FontCache } from '../components/docs/layout/shaping-engine/font-cache';
@@ -122,5 +122,72 @@ describe('pages the layout Worker sent before the layout ended', () => {
         }
         borders.partial = true;
         univer.dispose();
+    });
+
+    it('are sent again when the fields of the body take their pages at the end of the layout', () => {
+        // A table of contents whose PAGEREF fields show the saved "9" until the layout knows the pages of their
+        // headings, and then show them in place: the pages of the table of contents were sent before (probes
+        // sonda-collegamenti-indice and verifica26-p26-collegamenti of the bench).
+        Reflect.set(FontCache, '_context', null);
+        FontCache.invalidateMetrics(() => true);
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText(this: CanvasRenderingContext2D, value: string) {
+                return { width: value.length * 5, fontBoundingBoxAscent: 8, fontBoundingBoxDescent: 2, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 };
+            },
+        } as unknown as CanvasRenderingContext2D);
+        const P = DataStreamTreeTokenType.PARAGRAPH;
+        let dataStream = '';
+        const customRanges: ICustomRange[] = [];
+        for (let n = 1; n <= 6; n++) {
+            dataStream += `Chapter ${n} `;
+            const start = dataStream.length;
+            dataStream += `${DataStreamTreeTokenType.CUSTOM_RANGE_START}9${DataStreamTreeTokenType.CUSTOM_RANGE_END}`;
+            customRanges.push({ rangeId: `field-${n}`, rangeType: CustomRangeType.FIELD, startIndex: start, endIndex: dataStream.length - 1, properties: { fieldType: 'PAGEREF', instruction: `PAGEREF _Toc${n} \\h` } });
+            dataStream += P;
+        }
+        for (let n = 1; n <= 6; n++) {
+            dataStream += Array.from({ length: 2 }, (_, k) => `R${n}.${k}${P}`).join('');
+            customRanges.push({ rangeId: `bookmark-${n}`, rangeType: CustomRangeType.BOOKMARK, startIndex: dataStream.length, endIndex: dataStream.length, properties: { name: `_Toc${n}` } });
+            dataStream += `Title ${n}${P}`;
+        }
+        dataStream += DataStreamTreeTokenType.SECTION_BREAK;
+        const snapshot: IDocumentData = {
+            id: 'worker-table-of-contents',
+            body: {
+                dataStream,
+                paragraphs: [...dataStream.matchAll(/\r/g)].map((match, index) => ({ paragraphId: `p-${index}`, startIndex: match.index!, paragraphStyle: { lineSpacing: 20, spacingRule: SpacingRule.EXACT } })),
+                sectionBreaks: [{ startIndex: dataStream.length - 1, sectionId: 'body' }],
+                customRanges,
+            },
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, pageSize: { width: 180, height: 100 }, marginTop: 10, marginBottom: 10, marginLeft: 10, marginRight: 10 },
+        };
+        const univer = new Univer();
+        const locale = univer.__getInjector().get(LocaleService);
+        locale.setLocale(LocaleType.EN_US);
+        const expected = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale);
+        const target = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale);
+        const session = new DocumentLayoutSession(new DocumentDataModel(structuredClone(snapshot)), locale);
+        try {
+            expected.calculate();
+            expect(expected.getSkeletonData()!.pages.length).toBeGreaterThan(3);
+            target.beginExternalLayout({ reason: 'initial' });
+            const generation = session.start({ reason: 'initial', priorityAnchor: 0 });
+            let complete = false;
+            for (let step = 0; step < 1000 && !complete; step++) {
+                const result = session.step(generation, 0, 1);
+                if (result.publication) {
+                    target.applyLayoutPublication(structuredClone(result.publication), result.progress);
+                }
+                complete = result.progress.complete;
+            }
+            expect(complete).toBe(true);
+            expect(normalize(target.getSkeletonData()!.pages)).toEqual(normalize(expected.getSkeletonData()!.pages));
+        } finally {
+            session.dispose();
+            target.dispose();
+            expected.dispose();
+            univer.dispose();
+        }
     });
 });
