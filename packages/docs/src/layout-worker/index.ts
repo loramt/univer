@@ -241,7 +241,9 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
             channelService.requestChannel(DOCS_LAYOUT_WORKER_CHANNEL)
         );
         try {
-            await this._withTimeout(this._runtime.initialize(this._fontFaces), 'load Worker fonts');
+            // The Worker measures the probe of its capabilities with the fonts of the host, as the page does.
+            const { hostFontState } = this._withHostFonts({});
+            await this._withTimeout(this._runtime.initialize(this._fontFaces, hostFontState), 'load Worker fonts');
             await this._withTimeout(this._verifyCapabilities(), 'verify capabilities');
             this.ensureNotDisposed();
             this._initialized = true;

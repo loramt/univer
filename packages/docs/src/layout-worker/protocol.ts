@@ -46,6 +46,7 @@ export interface IDocsLayoutWorkerCapabilities {
 }
 
 export interface IDocsLayoutWorkerRuntime extends IDocLayoutExecutor {
-    initialize(fontFaces?: IDocsLayoutFontFace[]): Promise<void>;
+    /** Loads the configured faces and installs the host fonts, before the capabilities are measured with them. */
+    initialize(fontFaces?: IDocsLayoutFontFace[], hostFontState?: unknown): Promise<void>;
     getCapabilities(): Promise<IDocsLayoutWorkerCapabilities>;
 }

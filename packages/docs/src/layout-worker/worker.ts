@@ -153,8 +153,9 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
         return applied;
     }
 
-    initialize(fontFaces: IDocsLayoutFontFace[] = []): Promise<void> {
-        return this._fontLoader.load(fontFaces);
+    async initialize(fontFaces: IDocsLayoutFontFace[] = [], hostFontState?: unknown): Promise<void> {
+        await this._fontLoader.load(fontFaces);
+        await this._applyHostFonts(hostFontState);
     }
 
     async getCapabilities(): Promise<IDocsLayoutWorkerCapabilities> {

@@ -204,3 +204,26 @@ describe('host fonts of the document layout Worker client', () => {
         service.dispose();
     });
 });
+
+describe('host fonts at the start of the document layout Worker', () => {
+    afterEach(() => {
+        FontCache.setFontGlyphMetricsResolver(null);
+        FontCache.invalidateMetrics(() => true);
+    });
+
+    it('installs the host fonts before the capabilities are measured, so that the probe compares the same fonts', async () => {
+        const order: string[] = [];
+        const runtime = new DocsLayoutWorkerRuntime(undefined, {
+            hostFonts: {
+                apply: (state) => {
+                    order.push(`apply ${String(state)}`);
+                },
+            },
+        });
+        await runtime.initialize([], 'fonts-1');
+        order.push('probe');
+        await runtime.getCapabilities();
+        expect(order).toEqual(['apply fonts-1', 'probe']);
+        runtime.dispose();
+    });
+});
