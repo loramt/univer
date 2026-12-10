@@ -189,6 +189,42 @@ describe('layout map', () => {
         steps.dispose();
     });
 
+    it('shows every page of the map, at its size, from the first page laid out, and the layout itself at the end', () => {
+        const snapshot = document();
+        const whole = skeletonOf(snapshot);
+        whole.calculate();
+        const map = JSON.parse(JSON.stringify(whole.getLayoutMap())) as IDocumentLayoutMap;
+        const pages = whole.getSkeletonData()!.pages;
+        const steps = skeletonOf(snapshot);
+        steps.setLayoutMapExtent(map);
+        const generation = steps.startIncrementalLayout({ reason: 'initial' });
+        let progress = steps.stepIncrementalLayout(generation, 0, 1);
+        for (let slice = 0; slice < 10_000 && !progress.didPublish; slice++) {
+            progress = steps.stepIncrementalLayout(generation, 0, 1);
+        }
+        const first = steps.getSkeletonData()!.pages;
+        expect(first.length).toBe(map.pageCount);
+        expect(progress.estimatedPageCount).toBe(map.pageCount);
+        const laid = first.findIndex((page) => page.isLayoutPlaceholder);
+        expect(laid).toBeGreaterThan(0);
+        first.forEach((page, index) => {
+            expect([page.pageWidth, page.pageHeight, page.marginTop, page.marginBottom]).toEqual([pages[index].pageWidth, pages[index].pageHeight, pages[index].marginTop, pages[index].marginBottom]);
+            if (index >= laid) {
+                expect([page.st, page.ed, page.pageNumber]).toEqual([pages[index].st, pages[index].ed, pages[index].pageNumber]);
+            }
+        });
+        for (let slice = 0; slice < 10_000 && !progress.complete; slice++) {
+            progress = steps.stepIncrementalLayout(generation, 0, 1);
+        }
+        const last = steps.getSkeletonData()!.pages;
+        expect(last.some((page) => page.isLayoutPlaceholder)).toBe(false);
+        expect(last.map((page) => normalize(page))).toEqual(pages.map((page) => normalize(page)));
+        // without a map, the estimate
+        steps.setLayoutMapExtent(null);
+        whole.dispose();
+        steps.dispose();
+    });
+
     it('gives the same map after the incremental layout without page fields in the stories', () => {
         // The PAGEREF fields of the body take their pages in place in calculate(); the incremental layout measured them
         // on pages without the offsets of the document, did not find them and laid the document out again.

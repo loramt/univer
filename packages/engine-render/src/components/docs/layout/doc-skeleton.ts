@@ -1539,6 +1539,13 @@ export class DocumentSkeleton extends Skeleton {
         readyTarget: number;
     } | null = null;
 
+    /**
+     * A map of the pages the first layout here shows the rest of the document with (setLayoutMapExtent): its partial
+     * publications end with a placeholder at its exact size for every page of the map after theirs, until an external
+     * executor takes over or the layout is complete.
+     */
+    private _mapExtent: IDocumentLayoutMap | null = null;
+
     private _lastCompleteSkeletonData: Nullable<IDocumentSkeletonCached> = null;
     private _completedHeadingCollapseSignature = '[]';
     private _publishedHeadingCollapseSignature = '[]';
@@ -2675,6 +2682,11 @@ export class DocumentSkeleton extends Skeleton {
                 : !this._isolateIncrementalPublications && state.mode === 'paginated'
                     ? this._createSharedPublishablePartialSkeleton(state, publishedPageCount)
                     : this._createPublishablePartialSkeleton(state, publishedPageCount);
+            if (isFinalPublication) {
+                this._mapExtent = null;
+            } else if (state.mode === 'paginated') {
+                this._appendMapExtent(this._skeletonData);
+            }
             this._publishedHeadingCollapseSignature = this._getHeadingCollapseSignature();
             this._paginationMetrics = state.ctx.paginationMetrics ?? null;
             this._dirty$.next(true);
@@ -2879,6 +2891,26 @@ export class DocumentSkeleton extends Skeleton {
         return published;
     }
 
+    /**
+     * Shows the document a map describes beyond what a layout published: the scroll extent and the page count of the
+     * complete layout from its first page. A publication is a new page list, so appending to it changes no layout.
+     */
+    setLayoutMapExtent(map: IDocumentLayoutMap | null): void {
+        this._mapExtent = map != null && map.pages.length > 0 ? map : null;
+    }
+
+    private _appendMapExtent(published: IDocumentSkeletonCached): void {
+        const map = this._mapExtent;
+        if (map == null || published.pages.length >= map.pages.length) {
+            return;
+        }
+        const placeholders = map.pages
+            .slice(published.pages.length)
+            .map((entry) => createMapPlaceholderPage(entry, map.geometries[entry.geometry]));
+        published.pages.push(...placeholders);
+        setPageParent(placeholders, published);
+    }
+
     private _createSharedPublishablePartialSkeleton(
         state: IIncrementalLayoutState,
         publishedPageCount: number
@@ -2999,6 +3031,8 @@ export class DocumentSkeleton extends Skeleton {
         protectedRange?: IDocumentLayoutProtectedRange;
     }): void {
         this.cancelIncrementalLayout();
+        // the executor publishes the extent of the document from now on (the map, when it has one)
+        this._mapExtent = null;
         const pages = this._skeletonData?.pages ?? [];
         const protectedRange = options.protectedRange;
         const protectedPageRange: IDocumentLayoutProtectedPageRange | undefined = protectedRange?.mode === 'paginated'
@@ -4679,17 +4713,20 @@ export class DocumentSkeleton extends Skeleton {
         const previousCompletePageCount = state.priorityAnchor == null
             ? 0
             : this._lastCompleteSkeletonData?.pages.length ?? 0;
-        const estimatedPageCount = state.mode === 'paginated' && !publicationComplete
-            ? previousCompletePageCount > 0
-                ? Math.max(pageCount, previousCompletePageCount)
-                : Math.max(
-                    pageCount,
-                    Math.min(
-                        Math.max(defaultEstimatedPageCount, observedEstimatedPageCount),
-                        Math.max(defaultEstimatedPageCount * 4, pageCount)
+        const mapPageCount = state.mode === 'paginated' && !publicationComplete ? this._mapExtent?.pages.length ?? 0 : 0;
+        const estimatedPageCount = mapPageCount > 0
+            ? Math.max(pageCount, mapPageCount)
+            : state.mode === 'paginated' && !publicationComplete
+                ? previousCompletePageCount > 0
+                    ? Math.max(pageCount, previousCompletePageCount)
+                    : Math.max(
+                        pageCount,
+                        Math.min(
+                            Math.max(defaultEstimatedPageCount, observedEstimatedPageCount),
+                            Math.max(defaultEstimatedPageCount * 4, pageCount)
+                        )
                     )
-                )
-            : pageCount;
+                : pageCount;
         const firstPage = pages[0];
         const estimatedHeight = state.mode === 'continuous'
             ? publicationComplete

@@ -805,6 +805,11 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             // size as soon as it takes over from the first pages laid out here, and lays out from the map the pages
             // asked for before its layout reaches them.
             const layoutMap = this._docLayoutExecutorService.takeLayoutMap(unitId);
+            // ...and the pages laid out here show it whole from the first one: every page at its size, so the scroll
+            // extent and the page count of the complete layout (none without a map: the extent is estimated)
+            if (layoutMap != null || skeleton.setLayoutMapExtent != null) {
+                skeleton.setLayoutMapExtent(layoutMap);
+            }
             this._scheduleInitialInteractionWindow(
                 layoutRequestId,
                 unitId,
