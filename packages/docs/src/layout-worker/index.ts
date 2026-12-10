@@ -89,6 +89,11 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
     private _runtimeEpoch = 0;
     /** The revision of the host fonts the current Worker received, or null before it received any. */
     private _sentHostFontRevision: number | null = null;
+    /**
+     * Rejects when the current Worker fails on its own (its script not served or refused, an error thrown at its top
+     * level): every request to it fails then, instead of waiting for its timeout.
+     */
+    private _workerFailure: Promise<never> | null = null;
 
     constructor(
         private readonly _workerFactory: () => Worker,
@@ -236,6 +241,16 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
         const worker = this._workerFactory();
         const channelService = new ChannelService(createDocsLayoutWorkerMessageProtocol(worker, this._performanceTracker));
         this._worker = worker;
+        this._workerFailure = new Promise<never>((_resolve, reject) => {
+            const fail = (event: Event) => {
+                const message = event instanceof ErrorEvent && event.message ? `: ${event.message}` : '';
+                reject(new Error(`Document layout Worker failed${message}.`));
+            };
+            worker.addEventListener('error', fail, { once: true });
+            worker.addEventListener('messageerror', fail, { once: true });
+        });
+        // A failure nobody is waiting for is not an unhandled rejection: the next request reports it.
+        this._workerFailure.catch(() => undefined);
         this._channelService = channelService;
         this._runtime = toModule<IDocsLayoutWorkerRuntime>(
             channelService.requestChannel(DOCS_LAYOUT_WORKER_CHANNEL)
@@ -259,6 +274,7 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
         this._fontFamilies.clear();
         this._initialized = false;
         this._sentHostFontRevision = null;
+        this._workerFailure = null;
         this._channelService?.dispose();
         this._channelService = null;
         this._runtime = null;
@@ -281,7 +297,8 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
                 reject(new Error(`Document layout Worker timed out while attempting to ${operation}.`));
             }, this._requestTimeoutMs);
         });
-        return Promise.race([task, timeout]).finally(() => {
+        const failure = this._workerFailure;
+        return Promise.race(failure == null ? [task, timeout] : [task, timeout, failure]).finally(() => {
             if (timeoutId != null) {
                 clearTimeout(timeoutId);
             }

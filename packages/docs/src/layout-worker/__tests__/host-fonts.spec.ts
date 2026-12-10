@@ -227,3 +227,20 @@ describe('host fonts at the start of the document layout Worker', () => {
         runtime.dispose();
     });
 });
+
+describe('a document layout Worker that fails on its own', () => {
+    it('fails its requests at once, instead of waiting for their timeout', async () => {
+        const workers: EventTarget[] = [];
+        const service = new DocsLayoutWorkerClientService(() => {
+            const worker = Object.assign(new EventTarget(), { postMessage: () => undefined, terminate: () => undefined });
+            workers.push(worker);
+            return worker as unknown as Worker;
+        }, 60_000, []);
+        const initialization = service.initialize();
+        await vi.waitFor(() => expect(workers).toHaveLength(1));
+        // its script was refused, or threw at its top level
+        workers[0].dispatchEvent(new Event('error'));
+        await expect(initialization).rejects.toThrow('Document layout Worker failed');
+        service.dispose();
+    });
+});
