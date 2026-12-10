@@ -735,6 +735,31 @@ function _reindexColumnLines(column: IDocumentSkeletonColumn): void {
     });
 }
 
+/**
+ * The pages on which lines were moved after their layout (keep together, keep with next, widow control): their
+ * positions are not those of a fresh layout, to the last bit, so the layout map does not start a layout on them.
+ */
+const pagesWithMovedLines = new WeakSet<IDocumentSkeletonPage>();
+
+export function hasMovedLines(page: IDocumentSkeletonPage): boolean {
+    return pagesWithMovedLines.has(page);
+}
+
+/** A copy of a page made during the layout (a checkpoint) keeps the mark of its moved lines. */
+export function copyMovedLinesMark(source: IDocumentSkeletonPage, target: IDocumentSkeletonPage): void {
+    if (pagesWithMovedLines.has(source)) {
+        pagesWithMovedLines.add(target);
+    }
+}
+
+function markMovedLines(...pages: Array<IDocumentSkeletonPage | undefined>): void {
+    for (const page of pages) {
+        if (page != null) {
+            pagesWithMovedLines.add(page);
+        }
+    }
+}
+
 function _prependLines(
     sourceColumn: IDocumentSkeletonColumn,
     targetColumn: IDocumentSkeletonColumn,
@@ -777,6 +802,7 @@ function _prependLines(
         return 0;
     }
 
+    markMovedLines(sourcePage, targetPage);
     const sourceLines = sourceColumn.lines.slice();
     const targetLines = targetColumn.lines.slice();
     const originalTops = validateMove ? new Map([...sourceLines, ...targetLines].map((line) => [line, line.top])) : undefined;
@@ -847,6 +873,7 @@ function _appendLines(
     const originalTops = new Map([...fromLines, ...toLines].map((line) => [line, line.top]));
     const fromWasFull = fromColumn.isFull;
     const fromPage = fromColumn.parent?.parent;
+    markMovedLines(fromPage, toColumn.parent?.parent);
     const fromTables = [...(fromPage?.skeTables.values() ?? [])].filter((table) => table.tableSource?.textWrap === TableTextWrapType.NONE);
     const firstTop = lines[0].top;
     const rest = fromColumn.lines.slice(count);

@@ -92,6 +92,7 @@ import type { DocumentFootnoteLayout } from './footnote-layout';
 import type { IPageReference } from './header-footer-field';
 import type { Hyphen } from './hyphenation/hyphen';
 import type { LanguageDetector } from './hyphenation/language-detector';
+import type { IBodyBlockStates } from './layout-map';
 import type { INoteReferenceLayout } from './note-numbering';
 import { DEFAULT_DOCUMENT_FONTSIZE } from '../../../basics/const';
 import { GlyphType, LineType } from '../../../basics/i-document-skeleton-cached';
@@ -2252,6 +2253,8 @@ export interface ILayoutContext {
      * starts a page) is the first page of that next block.
      */
     sectionPages?: IDocumentSkeletonPage[];
+    /** The state before each top-level block of the body, for the layout map (layout-map.ts). */
+    bodyBlockStates?: IBodyBlockStates;
     // The position coordinates of the layout,
     // which are used to indicate which section and paragraph are currently layout,
     // and used to support the starting point of the reflow when re-layout.
