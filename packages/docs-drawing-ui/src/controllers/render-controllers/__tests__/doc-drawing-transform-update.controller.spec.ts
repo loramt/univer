@@ -627,6 +627,18 @@ describe('DocDrawingTransformUpdateController', () => {
         }
     });
 
+    it('places no drawing on a page the presentation has not laid out', () => {
+        const controller = Object.create(DocDrawingTransformUpdateController.prototype);
+        controller._collectSegmentDrawingPositions = vi.fn();
+        const header = { marginTop: 10 };
+        const skeHeaders = new Map([['h1', new Map([[600, header]])]]);
+        const page = { headerId: 'h1', footerId: '', pageWidth: 600, marginLeft: 20, skeDrawings: new Map(), skeTables: new Map(), skeColumnGroups: new Map() };
+        controller._collectPublishedPageDrawingPositions('unit', { ...page, isMaterializationPlaceholder: true }, skeHeaders, new Map(), 0, 0, {});
+        expect(controller._collectSegmentDrawingPositions).not.toHaveBeenCalled();
+        controller._collectPublishedPageDrawingPositions('unit', page, skeHeaders, new Map(), 0, 0, {});
+        expect(controller._collectSegmentDrawingPositions).toHaveBeenCalled();
+    });
+
     it('does not eagerly refresh drawings for table metadata mutations', () => {
         expect(doesDocMutationAffectDrawingPresentation([
             'tableSource',

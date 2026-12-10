@@ -672,6 +672,22 @@ describe('DocEventManagerService list marker helpers', () => {
         service.dispose();
     });
 
+    it('looks for custom ranges only on the pages laid out, not on placeholders', () => {
+        const { service, skeletonManager } = createDocEventManagerService();
+        const skeleton = skeletonManager.getSkeleton();
+        const data = skeleton.getSkeletonData();
+        const page = { ...data.pages[0], st: 0, ed: 40, headerId: 'header-1' };
+        const placeholder = { ...data.pages[0], st: 41, ed: 90, headerId: 'header-1', sections: [], isMaterializationPlaceholder: true };
+        skeleton.getSkeletonData = () => ({ ...data, pages: [page, placeholder] });
+        skeletonManager.getSkeleton = () => skeleton;
+        const build = vi.spyOn(service as never as { _buildCustomRangeBoundsBySegment: (...args: unknown[]) => unknown[] }, '_buildCustomRangeBoundsBySegment');
+        (service as never as { _customRangeDirty: boolean })._customRangeDirty = true;
+        (service as never as { _buildCustomRangeBounds: () => void })._buildCustomRangeBounds();
+        expect(build.mock.calls).toEqual([[undefined, -1, [[0, 40]]], ['header-1', 0]]);
+
+        service.dispose();
+    });
+
     it('builds the paragraph bounds of a header or a footer once, however many pages name it', () => {
         const { service, skeletonManager } = createDocEventManagerService();
         const skeleton = skeletonManager.getSkeleton();

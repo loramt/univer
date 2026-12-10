@@ -688,10 +688,14 @@ export class DocEventManagerService extends Disposable implements IRenderModule 
         return this._calcActiveBullet(point) ?? this._calcActiveListParagraph(point);
     }
 
-    private _buildCustomRangeBoundsBySegment(segmentId?: string, segmentPage = -1) {
+    private _buildCustomRangeBoundsBySegment(segmentId?: string, segmentPage = -1, laidOut?: Array<[number, number]>) {
         const customRanges = this._context.unit.getSelfOrHeaderFooterModel(segmentId)?.getBody()?.customRanges ?? [];
         const layouts: ICustomRangeBound[] = [];
         customRanges.forEach((range) => {
+            // a range on pages not laid out here (placeholders) has no place to hit: not looked for, page by page
+            if (laidOut != null && !laidOut.some(([st, ed]) => range.startIndex <= ed && range.endIndex >= st)) {
+                return;
+            }
             const textRange: ITextRangeParam = {
                 startOffset: range.startIndex,
                 endOffset: range.endIndex + 1,
@@ -736,8 +740,17 @@ export class DocEventManagerService extends Disposable implements IRenderModule 
         this._customRangeSkeletonSignature = currentSkeletonSignature;
         const customRangeBounds: ICustomRangeBound[] = [];
 
-        customRangeBounds.push(...this._buildCustomRangeBoundsBySegment());
+        // With pages that are placeholders, the ranges of the laid-out pages only: every range of a long document was
+        // looked for page by page at each pointer move (0.8 s on the Mosaico).
+        const placeholder = (page: IDocumentSkeletonPage) => page.isLayoutPlaceholder === true || page.isMaterializationPlaceholder === true;
+        const laidOut = pages.some(placeholder)
+            ? pages.filter((page) => !placeholder(page)).map((page): [number, number] => [page.st, page.ed])
+            : undefined;
+        customRangeBounds.push(...this._buildCustomRangeBoundsBySegment(undefined, -1, laidOut));
         this._skeleton.getSkeletonData()?.pages.forEach((page, pageIndex) => {
+            if (placeholder(page)) {
+                return;
+            }
             if (page.headerId) {
                 customRangeBounds.push(...this._buildCustomRangeBoundsBySegment(page.headerId, pageIndex));
             }

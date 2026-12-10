@@ -951,6 +951,12 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
         updateDrawingMap: Record<string, IDrawingParamsWithBehindText>
     ): void {
         const selectable = !page.isLayoutPlaceholder && !page.isMaterializationPlaceholder;
+        // A page the presentation has not laid out (the Worker materialises only the pages near the view) places no
+        // drawing: those of a header repeated on all of them were placed for hundreds of pages at every refresh. Its
+        // drawings are placed when it is materialised (layoutPageMaterialized$).
+        if (page.isMaterializationPlaceholder) {
+            return;
+        }
         const { headerId, footerId, pageWidth } = page;
         const headerPage = headerId ? skeHeaders.get(headerId)?.get(page.headerLayoutKey ?? pageWidth) : undefined;
         if (headerPage != null) {
