@@ -24,7 +24,7 @@ import type {
 } from '../../../../basics/i-document-skeleton-cached';
 import type { ISectionBreakConfig } from '../../../../basics/interfaces';
 import type { DataStreamTreeNode } from '../../view-model/data-stream-tree-node';
-import type { ILayoutContext } from '../tools';
+import type { ILayoutContext, IStoryPageCreation } from '../tools';
 import { BreakType, DocumentSkeletonPageType } from '../../../../basics/i-document-skeleton-cached';
 import { ptToPixel } from '../../../../basics/tools';
 import { getDocumentCompatibilityPolicy, isTraditionalDocumentCompatibility } from '../../document-compatibility';
@@ -54,6 +54,21 @@ export function getNextSkeletonPageNumber(page: IDocumentSkeletonPage, section: 
     return page.type === DocumentSkeletonPageType.BODY && page.sectionId !== section.sectionId
         ? (section.pageNumberStart ?? page.pageNumber) + 1
         : page.pageNumber + 1;
+}
+
+/**
+ * The record of how each page that shows a story was made (IStoryPageCreation), kept with the page: a layout that keeps
+ * the pages of a layout before it (an edit) records them again from here (getStoryPageCreation).
+ */
+const storyPageCreationRecords = new WeakMap<IDocumentSkeletonPage, IStoryPageCreation>();
+
+export function getStoryPageCreation(page: IDocumentSkeletonPage): IStoryPageCreation | undefined {
+    return storyPageCreationRecords.get(page);
+}
+
+/** A page that takes the place of another one (a copy) takes its creation record too. */
+export function setStoryPageCreation(page: IDocumentSkeletonPage, creation: IStoryPageCreation): void {
+    storyPageCreationRecords.set(page, creation);
 }
 
 export function createSkeletonPage(
@@ -249,6 +264,7 @@ export function createSkeletonPage(
             pageContext: pageContext && { type: pageContext.type, segmentId: pageContext.segmentId },
             frame: getStoryFrame(page, header, footer),
         });
+        storyPageCreationRecords.set(page, ctx.storyPageCreations[ctx.storyPageCreations.length - 1]);
     }
 
     const sections = page.sections;
