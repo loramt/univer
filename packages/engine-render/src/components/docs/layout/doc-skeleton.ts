@@ -405,6 +405,11 @@ interface IIncrementalLayoutState {
     tailConvergencePageCount: number;
     dirtyRetries: Map<number, number>;
     preparedHyphenationNodes: WeakSet<DataStreamTreeNode>;
+    /**
+     * The copies an isolated publication made of the pages of the active layout, with what the page looked like then:
+     * a page that did not change since is published again with the same copy (_createPublishablePartialSkeleton).
+     */
+    publishedPageCopies: WeakMap<IDocumentSkeletonPage, { copy: IDocumentSkeletonPage; signature: string }>;
     pendingHyphenation: Promise<void> | null;
     hyphenationError: Error | null;
     waitForHyphenationPatterns: boolean;
@@ -526,6 +531,40 @@ function recordStoryPageCreations(ctx: ILayoutContext): void {
     ctx.storyPageCreations = ctx.hasPageCountDependentFields && ctx.headerFooterReferenceResolver == null
         ? []
         : undefined;
+}
+
+/**
+ * What a publication shows of a page of the active layout, as one comparable value: its offsets, margins, notes, the
+ * places of its drawings and tables, and the place and offsets of each of its lines.
+ */
+function getPublishedPageSignature(page: IDocumentSkeletonPage): string {
+    const parts: unknown[] = [
+        page.st,
+        page.ed,
+        page.pageNumber,
+        page.marginTop,
+        page.marginBottom,
+        page.footnoteHeight,
+        page.notes?.length,
+        page.headerLayoutKey,
+        page.footerLayoutKey,
+    ];
+    for (const [id, drawing] of page.skeDrawings) {
+        parts.push(id, drawing.aLeft, drawing.aTop, drawing.width, drawing.height);
+    }
+    for (const [id, table] of page.skeTables) {
+        parts.push(id, table.top, table.left, table.height, table.rows.length);
+    }
+    for (const section of page.sections) {
+        parts.push(section.top, section.height, section.st, section.ed);
+        for (const column of section.columns) {
+            parts.push(column.lines.length, column.st, column.ed);
+            for (const line of column.lines) {
+                parts.push(line.top, line.lineHeight, line.st, line.ed, line.divides.length);
+            }
+        }
+    }
+    return JSON.stringify(parts);
 }
 
 function clonePageFlowForPublish(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
@@ -1686,6 +1725,7 @@ export class DocumentSkeleton extends Skeleton {
             tailConvergencePageCount: incrementalStart.ctx.skeleton.pages.length,
             dirtyRetries: new Map(),
             preparedHyphenationNodes: new WeakSet(),
+            publishedPageCopies: new WeakMap(),
             pendingHyphenation: null,
             hyphenationError: null,
             waitForHyphenationPatterns: layoutOptions?.waitForHyphenationPatterns === true,
@@ -2474,9 +2514,27 @@ export class DocumentSkeleton extends Skeleton {
             state.priorityPageIndex >= 0 &&
             previous != null;
         const stablePages = source.pages.slice(0, state.stablePageCount);
+        // A first layout of a paginated document publishes again, with the copy it already made, a page that did not
+        // change since: copying every page at every publication made the publications of the Mosaico of Golden Group
+        // grow with its pages, 0.6 s each at its end. A page the layout changed again is copied again; the page that
+        // is still laid out, and the one before it, whose borders a publication may finish, always are.
+        const reuseCopies = state.mode === 'paginated' && !preservesPreviousPagination;
         const activePages = source.pages
             .slice(state.stablePageCount, Math.max(state.stablePageCount, publishedPageCount))
-            .map(clonePageFlowForPublish);
+            .map((page, offset) => {
+                const index = state.stablePageCount + offset;
+                if (!reuseCopies) {
+                    return clonePageFlowForPublish(page);
+                }
+                const signature = getPublishedPageSignature(page);
+                const known = state.publishedPageCopies.get(page);
+                if (known != null && known.signature === signature && index < state.lastPublishedPageCount - 1) {
+                    return known.copy;
+                }
+                const copy = clonePageFlowForPublish(page);
+                state.publishedPageCopies.set(page, { copy, signature });
+                return copy;
+            });
         const startIndex = stablePages.at(-1)?.ed ?? -1;
 
         updateBlockIndex(
