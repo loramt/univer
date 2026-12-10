@@ -628,8 +628,11 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         }
 
         // TODO: `disabled` is only used for read only demo, and will be removed in the future.
+        // A disabled document laid out by an executor is scheduled as any other: its skeleton is not calculated when
+        // it is created, and a read-only preview opens with its first pages at once and lays out again (late fonts)
+        // without a whole synchronous layout.
         const disabled = !!skeleton.getViewModel().getDataModel().getSnapshot().disabled;
-        if (disabled) {
+        if (disabled && !docSkeletonManagerService.supportsIncrementalLayout()) {
             return;
         }
 

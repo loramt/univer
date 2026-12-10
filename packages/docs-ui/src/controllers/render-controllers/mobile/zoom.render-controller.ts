@@ -16,8 +16,6 @@
 
 import type { DocumentDataModel, ICommandInfo } from '@univerjs/core';
 import type { IRenderContext } from '@univerjs/engine-render';
-import type { IDocPageSetupCommandParams } from '../../../commands/commands/doc-page-setup.command';
-import type { ISetDocZoomRatioOperationParams } from '../../../commands/operations/set-doc-zoom-ratio.operation';
 import {
     DocumentFlavor,
     ICommandService,
@@ -29,6 +27,8 @@ import {
 } from '@univerjs/core';
 import { DocSelectionManagerService, DocSkeletonManagerService } from '@univerjs/docs';
 import { IRenderManagerService } from '@univerjs/engine-render';
+import type { IDocPageSetupCommandParams } from '../../../commands/commands/doc-page-setup.command';
+import type { ISetDocZoomRatioOperationParams } from '../../../commands/operations/set-doc-zoom-ratio.operation';
 import { VIEWPORT_KEY } from '../../../basics/docs-view-key';
 import { DocPageSetupCommand } from '../../../commands/commands/doc-page-setup.command';
 import { SetDocZoomRatioCommand } from '../../../commands/commands/set-doc-zoom-ratio.command';

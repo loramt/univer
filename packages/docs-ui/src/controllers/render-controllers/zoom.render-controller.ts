@@ -16,8 +16,6 @@
 
 import type { DocumentDataModel, ICommandInfo, Workbook } from '@univerjs/core';
 import type { IRenderContext, IRenderModule, IWheelEvent } from '@univerjs/engine-render';
-import type { IDocPageSetupCommandParams } from '../../commands/commands/doc-page-setup.command';
-import type { ISetDocZoomRatioOperationParams } from '../../commands/operations/set-doc-zoom-ratio.operation';
 import {
     Disposable,
     DOCS_NORMAL_EDITOR_UNIT_ID_KEY,
@@ -35,6 +33,8 @@ import {
 import { DocSelectionManagerService, DocSkeletonManagerService } from '@univerjs/docs';
 import { getNextWheelZoomRatio, IRenderManagerService } from '@univerjs/engine-render';
 import { animationFrameScheduler, throttleTime } from 'rxjs';
+import type { IDocPageSetupCommandParams } from '../../commands/commands/doc-page-setup.command';
+import type { ISetDocZoomRatioOperationParams } from '../../commands/operations/set-doc-zoom-ratio.operation';
 import { neoGetDocObject } from '../../basics/component-tools';
 import { DocPageSetupCommand } from '../../commands/commands/doc-page-setup.command';
 import { SetDocZoomRatioCommand } from '../../commands/commands/set-doc-zoom-ratio.command';

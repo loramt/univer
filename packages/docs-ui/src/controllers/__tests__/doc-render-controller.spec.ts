@@ -579,6 +579,27 @@ describe('doc render controller', () => {
         controller.dispose();
     });
 
+    it('lays a disabled document out again through its executor, and leaves it alone without one', () => {
+        for (const supportsIncrementalLayout of [true, false]) {
+            const { controller, skeletonManager } = createControllerFixture({ supportsIncrementalLayout });
+            const skeleton = skeletonManager.getSkeleton();
+            skeleton.getViewModel = vi.fn(() => ({
+                getDataModel: vi.fn(() => ({ getSnapshot: vi.fn(() => ({ disabled: true })) })),
+            }));
+
+            controller.reRender('doc-unit');
+
+            if (supportsIncrementalLayout) {
+                expect(skeleton.startIncrementalLayout).toHaveBeenCalledWith(expect.objectContaining({ reason: 'edit', anchor: 0 }));
+            } else {
+                // the host lays a read-only document without an executor out itself (recalculate)
+                expect(skeleton.startIncrementalLayout).not.toHaveBeenCalled();
+                expect(skeletonManager.recalculate).not.toHaveBeenCalled();
+            }
+            controller.dispose();
+        }
+    });
+
     it('restarts an incomplete initial layout when a non-interactive rerender has no anchor', () => {
         const { controller, skeletonManager } = createControllerFixture({ hasCompleteLayout: false });
         const skeleton = skeletonManager.getSkeleton();

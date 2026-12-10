@@ -25,7 +25,6 @@ import type {
     IRenderModule,
     RenderComponentType,
 } from '@univerjs/engine-render';
-import type { LocaleKey } from '../locale/types';
 import {
     ColorKit,
     Disposable,
@@ -39,6 +38,7 @@ import {
 } from '@univerjs/core';
 import { DocSkeletonManagerService, RichTextEditingMutation } from '@univerjs/docs';
 import { DocumentEditArea, DRAWING_OBJECT_UPPER_LAYER_INDEX, PageLayoutType, Path, Vector2 } from '@univerjs/engine-render';
+import type { LocaleKey } from '../locale/types';
 import { neoGetDocObject } from '../basics/component-tools';
 import { CloseHeaderFooterCommand, CoreHeaderFooterCommand } from '../commands/commands/doc-header-footer.command';
 import { IEditorService } from '../services/editor/editor-manager.service';

@@ -16,7 +16,6 @@
 
 import type { DocumentDataModel } from '@univerjs/core';
 import type { DocumentSkeleton, IRenderContext } from '@univerjs/engine-render';
-import type { IDocLayoutScheduleOptions } from '../doc.render-controller';
 import {
     DocumentFlavor,
     fromEventSubject,
@@ -29,6 +28,7 @@ import {
 import { DocLayoutExecutorService, DocSelectionManagerService, DocSkeletonManagerService } from '@univerjs/docs';
 import { IRenderManagerService } from '@univerjs/engine-render';
 import { animationFrameScheduler, takeUntil, throttleTime } from 'rxjs';
+import type { IDocLayoutScheduleOptions } from '../doc.render-controller';
 import { DocLayoutInteractionService } from '../../../services/doc-layout-interaction.service';
 import { DocPageLayoutService } from '../../../services/doc-page-layout.service';
 import { DocViewScaleService } from '../../../services/doc-view-scale';

@@ -18,8 +18,6 @@
 
 import type { DocumentDataModel, IDocumentData } from '@univerjs/core';
 import type { IPointerEvent } from '@univerjs/engine-render';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { DocumentFlavor, getDocsEmptySnapshot, ICommandService, IUniverInstanceService, LocaleType, RichTextBuilder, Univer, UniverInstanceType } from '@univerjs/core';
 import { DocLayoutExecutorService, DocSelectionManagerService, DocSkeletonManagerService, SetTextSelectionsOperation } from '@univerjs/docs';
 import {
@@ -36,6 +34,8 @@ import {
     Viewport,
 } from '@univerjs/engine-render';
 import { DesktopLayoutService, ILayoutService } from '@univerjs/ui';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DOCS_VIEW_KEY, VIEWPORT_KEY } from '../../../basics/docs-view-key';
 import { DocPageLayoutService } from '../../../services/doc-page-layout.service';

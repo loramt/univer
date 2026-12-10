@@ -17,10 +17,10 @@
 import type { ICommandService, IContextService } from '@univerjs/core';
 import type { DocSelectionManagerService } from '@univerjs/docs';
 import type { Engine, Scene, Viewport } from '@univerjs/engine-render';
-import type { DocViewScaleService } from '../../../services/doc-view-scale';
 import { Disposable, toDisposable } from '@univerjs/core';
 import { Vector2 } from '@univerjs/engine-render';
 import { MobileZoomIndicator } from '@univerjs/ui';
+import type { DocViewScaleService } from '../../../services/doc-view-scale';
 import { SetDocZoomRatioOperation } from '../../../commands/operations/set-doc-zoom-ratio.operation';
 import { MOBILE_DOC_PINCH_ZOOMING } from '../../../consts/mobile-context';
 

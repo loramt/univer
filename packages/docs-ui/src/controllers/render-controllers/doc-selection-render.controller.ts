@@ -22,7 +22,6 @@ import type {
     IRenderModule,
     RenderComponentType,
 } from '@univerjs/engine-render';
-import type { ISetDocZoomRatioOperationParams } from '../../commands/operations/set-doc-zoom-ratio.operation';
 import {
     Disposable,
     DOCS_FORMULA_BAR_EDITOR_UNIT_ID_KEY,
@@ -43,6 +42,7 @@ import {
     Vector2,
 } from '@univerjs/engine-render';
 import { filter, take } from 'rxjs';
+import type { ISetDocZoomRatioOperationParams } from '../../commands/operations/set-doc-zoom-ratio.operation';
 import { neoGetDocObject } from '../../basics/component-tools';
 import { findFirstCursorOffset } from '../../basics/selection';
 import { SetDocZoomRatioOperation } from '../../commands/operations/set-doc-zoom-ratio.operation';
