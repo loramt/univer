@@ -132,6 +132,7 @@ import { projectDocumentReferenceLayout } from './reference-layout-projection';
 import { FontCache } from './shaping-engine/font-cache';
 import { layoutStoriesForFieldRetry, StoryRelayout } from './story-relayout';
 import {
+    getDrawingAnchorClearCount,
     getLastLine,
     getLastNotFullColumnInfo,
     getLastPage,
@@ -141,6 +142,7 @@ import {
     resetContext,
     setPageParent,
     updateBlockIndex,
+    updateInlineDrawingCoords,
     updateInlineDrawingCoordsAndBorder,
     updateParagraphBorders,
 } from './tools';
@@ -514,6 +516,8 @@ interface IInteractionWindowResume {
 
 interface IIncrementalParagraphCheckpoint {
     pageIndex: number;
+    /** How many times a layout had cleared the anchors of the drawings when the checkpoint was taken. */
+    drawingAnchorClears: number;
     page: IDocumentSkeletonPage;
     /** The page the checkpoint copied: the pages that show a story record it, and the copy replaces it. */
     source: IDocumentSkeletonPage;
@@ -5462,7 +5466,13 @@ export class DocumentSkeleton extends Skeleton {
                 const lists = checkpoint.listsAtDefer === getListLevelSignature(checkpoint.skeListLevel)
                     ? new Map([...ctx.skeletonResourceReference.skeListLevel ?? []].map(([key, levels]) => [key, Array.from(levels, (level) => [...(level ?? [])])]))
                     : null;
+                const clearedAnchors = getDrawingAnchorClearCount(ctx.skeletonResourceReference.drawingAnchor) !== checkpoint.drawingAnchorClears;
                 this._restoreIncrementalParagraphCheckpoint(ctx, checkpoint);
+                if (clearedAnchors) {
+                    // calculate() lays the slices out inside the paragraph: a layout of a cell that cleared the
+                    // anchors of the drawings (resetContext) cleared them for the paragraphs before, and they stay so.
+                    ctx.skeletonResourceReference.drawingAnchor?.clear();
+                }
                 if (lists != null) {
                     const target = ctx.skeletonResourceReference.skeListLevel!;
                     target.clear();
@@ -5700,6 +5710,7 @@ export class DocumentSkeleton extends Skeleton {
         copyMovedLinesMark(currentPage, copy);
         return {
             pageIndex,
+            drawingAnchorClears: getDrawingAnchorClearCount(ctx.skeletonResourceReference.drawingAnchor),
             page: copy,
             source: currentPage,
             storyPageCreationCount: ctx.storyPageCreations?.length,
@@ -6253,6 +6264,9 @@ export class DocumentSkeleton extends Skeleton {
             // As at the end of a pass of calculate(): every page has its offsets and inline drawings before the fields
             // are measured, and with the context that laid the body out.
             this._finalizePaginatedPagesForPublication(state, skeleton.pages.length);
+            // calculate() places the inline drawings once, with the anchors its pass ends with (a layout of a cell
+            // may have cleared them since, resetContext): the pages placed them as they were finalized.
+            updateInlineDrawingCoords(ctx, skeleton.pages);
         }
         // The fields of the stories and of the body, as calculate() settles them: when the stories keep their room
         // and drawings on every page, the body of this pass stays and only the stories are laid out again.

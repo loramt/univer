@@ -800,6 +800,31 @@ export function hasSameParagraphBorderSet(first: IDocumentSkeletonParagraphBorde
         Math.abs((first.indentEnd?.v ?? 0) - (second.indentEnd?.v ?? 0)) < 0.01;
 }
 
+/**
+ * The positions of the inline drawings of the pages, from the anchors of their paragraphs as the layout ends with
+ * them: calculate() places them once, at the end of its pass, where the incremental layout placed them page by page.
+ */
+export function updateInlineDrawingCoords(ctx: ILayoutContext, pages: IDocumentSkeletonPage[]) {
+    lineIterator(pages, (line, _, __, page) => {
+        const { segmentId } = page;
+        const paragraphConfig = ctx.paragraphConfigCache.get(segmentId)?.get(line.paragraphIndex);
+        const affectInlineDrawings = paragraphConfig?.paragraphInlineSkeDrawings;
+        if (affectInlineDrawings && affectInlineDrawings.size > 0) {
+            const drawingAnchor = ctx.skeletonResourceReference?.drawingAnchor?.get(segmentId)?.get(line.paragraphIndex);
+            updateInlineDrawingPosition(
+                line,
+                affectInlineDrawings,
+                ctx.dataModel.getUnitId?.() ?? '',
+                drawingAnchor?.top,
+                paragraphConfig?.paragraphNonInlineSkeDrawings,
+                paragraphConfig?.documentCompatibilityPolicy,
+                drawingAnchor?.left,
+                ctx.dataModel.documentStyle.documentFlavor === DocumentFlavor.TRADITIONAL
+            );
+        }
+    });
+}
+
 export function updateInlineDrawingCoordsAndBorder(ctx: ILayoutContext, pages: IDocumentSkeletonPage[]) {
     lineIterator(pages, (line, _, __, page) => {
         const { segmentId } = page;
@@ -2538,8 +2563,19 @@ export function prepareSectionBreakConfig(ctx: ILayoutContext, nodeIndex: number
     return sectionBreakConfig;
 }
 
+const drawingAnchorClears = new WeakMap<object, number>();
+
+/** How many times a layout cleared the anchors of the drawings of a skeleton (resetContext). */
+export function getDrawingAnchorClearCount(drawingAnchor: object | undefined): number {
+    return drawingAnchor == null ? 0 : drawingAnchorClears.get(drawingAnchor) ?? 0;
+}
+
 export function resetContext(ctx: ILayoutContext) {
     ctx.isDirty = false;
+    const drawingAnchor = ctx.skeleton.drawingAnchor;
+    if (drawingAnchor != null) {
+        drawingAnchorClears.set(drawingAnchor, getDrawingAnchorClearCount(drawingAnchor) + 1);
+    }
     ctx.skeleton.drawingAnchor?.clear();
 }
 
