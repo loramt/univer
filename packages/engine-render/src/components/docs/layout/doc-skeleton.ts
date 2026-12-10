@@ -1325,6 +1325,8 @@ export class DocumentSkeleton extends Skeleton {
         pages: Map<number, {
             page: IDocumentSkeletonPage;
             checkpoint: string;
+            /** The whole page as an executor publishes it, to tell a page whose text changed in the same geometry. */
+            content: string;
         }>;
         divergenceStartPageIndex: number | null;
         pendingPages: Map<number, IDocumentSkeletonPage>;
@@ -2731,6 +2733,7 @@ export class DocumentSkeleton extends Skeleton {
                 protectedPages.set(pageIndex, {
                     page,
                     checkpoint: serializePaginatedContinuationCheckpoint(serializeDocumentSkeletonPage(page)),
+                    content: JSON.stringify(serializeDocumentSkeletonPage(page, true)),
                 });
             }
             this._externalProtectedPages = {
@@ -2977,6 +2980,16 @@ export class DocumentSkeleton extends Skeleton {
                             pagePublication.pageIndex
                         );
                         protectedPages.pendingPages.set(pagePublication.pageIndex, hydratedPage);
+                    } else if (protectedPage.content !== JSON.stringify(pagePublication.page)) {
+                        // The same geometry with other text, such as the page numbers of a table of contents that the
+                        // executor resolved once it laid out the pages they point to: the page stays behind the
+                        // presentation barrier and is replaced when the layout completes.
+                        protectedPages.pendingPages.set(
+                            pagePublication.pageIndex,
+                            hydrateDocumentSkeletonPage(pagePublication.page, skeletonData, this._docViewModel.getSnapshot())
+                        );
+                    } else {
+                        protectedPages.pendingPages.delete(pagePublication.pageIndex);
                     }
                 } else if (
                     materializedPageRange == null ||
@@ -3026,6 +3039,7 @@ export class DocumentSkeleton extends Skeleton {
         const protectedPages = this._externalProtectedPages;
         const didReplaceProtectedPages = progress.complete && (
             protectedPages?.divergenceStartPageIndex != null ||
+            (protectedPages?.pendingPages.size ?? 0) > 0 ||
             (commitsProtectedContinuousLayout && protectedContinuousLayout.pendingPublications.length > 0)
         );
         if (progress.complete) {
@@ -3044,6 +3058,12 @@ export class DocumentSkeleton extends Skeleton {
                         }
                         continue;
                     }
+                    skeletonData.pages[pageIndex] = pendingPage;
+                }
+            }
+            // the protected pages whose text changed in the same geometry, before the divergent boundary
+            for (const [pageIndex, pendingPage] of protectedPages?.pendingPages ?? []) {
+                if (pageIndex < progress.pageCount) {
                     skeletonData.pages[pageIndex] = pendingPage;
                 }
             }

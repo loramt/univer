@@ -14,8 +14,6 @@
  * limitations under the License.
  */
 
-import type { IDocumentSkeletonPage } from '../basics/i-document-skeleton-cached';
-import { cpuUsage, memoryUsage, stdout } from 'node:process';
 import {
     BooleanNumber,
     ColumnLayoutType,
@@ -42,7 +40,9 @@ import {
     Univer,
     VerticalAlignmentType,
 } from '@univerjs/core';
+import { cpuUsage, memoryUsage, stdout } from 'node:process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IDocumentSkeletonPage } from '../basics/i-document-skeleton-cached';
 import { DocumentSkeleton } from '../components/docs/layout/doc-skeleton';
 import { FontCache } from '../components/docs/layout/shaping-engine/font-cache';
 import { DocumentViewModel } from '../components/docs/view-model/document-view-model';
@@ -1354,6 +1354,69 @@ describe('worker document layout session', () => {
         expect(targetSkeleton.getSkeletonData()?.pages[protectedPageIndex]?.isLayoutPlaceholder).not.toBe(true);
         expect(initialTargetSkeletonData?.pages).not.toHaveLength(0);
         expect(protectedPage?.sections).not.toHaveLength(0);
+
+        session.dispose();
+        targetSkeleton.dispose();
+        dataModel.dispose();
+        targetModel.dispose();
+        localeService.dispose();
+    });
+
+    it('replaces at completion a protected page whose text changed in the same geometry', () => {
+        mockWorkerCanvas();
+        const dataModel = createDocumentModelWithStyle(`${'Protected page content '.repeat(120)}\r`, {});
+        dataModel.updateDocumentStyle({ documentFlavor: DocumentFlavor.TRADITIONAL });
+        dataModel.updateDocumentDataPageSize(240, 180);
+        const localeService = new LocaleService();
+        const session = new DocumentLayoutSession(dataModel, localeService);
+        const targetModel = new DocumentDataModel(structuredClone(dataModel.getSnapshot()));
+        const targetSkeleton = DocumentSkeleton.create(new DocumentViewModel(targetModel), new LocaleService());
+
+        // Main lays out the first page, the interaction window the Worker must not replace while it lays out the rest
+        const mainGeneration = targetSkeleton.startIncrementalLayout({ reason: 'initial', priorityAnchor: 0 });
+        let mainProgress = targetSkeleton.stepIncrementalLayout(mainGeneration, 8);
+        for (let step = 0; step < 2_000 && !mainProgress.didPublishAnchor && !mainProgress.complete; step++) {
+            mainProgress = targetSkeleton.stepIncrementalLayout(mainGeneration, 8);
+        }
+        const protectedPage = targetSkeleton.getSkeletonData()?.pages[0];
+        expect(protectedPage?.sections).not.toHaveLength(0);
+        targetSkeleton.beginExternalLayout({
+            reason: 'initial',
+            protectedRange: { mode: 'paginated', startPageIndex: 0, endPageIndex: 0 },
+        });
+
+        const generation = session.start({ reason: 'initial' });
+        let result = session.step(generation, 0);
+        let changedText = false;
+        for (let step = 0; step < 2_000; step++) {
+            if (result.publication?.kind === 'page') {
+                const first = result.publication.pages.find((page) => page.pageIndex === 0);
+                if (first != null) {
+                    // the text of a glyph changes and its geometry does not, as a page number the Worker resolved
+                    const glyph = first.page.sections[0].columns[0].lines[0].divides[0].glyphGroup[0];
+                    glyph.content = glyph.content === 'P' ? 'Q' : 'P';
+                    changedText = true;
+                }
+                const applied = targetSkeleton.applyLayoutPublication(result.publication, result.progress);
+                if (!result.progress.complete) {
+                    expect(targetSkeleton.getSkeletonData()?.pages[0]).toBe(protectedPage);
+                } else {
+                    expect(applied.didReplaceProtectedPages).toBe(true);
+                }
+            }
+            if (result.progress.complete) {
+                break;
+            }
+            result = session.step(generation, 0);
+        }
+
+        expect(changedText).toBe(true);
+        expect(result.progress.complete).toBe(true);
+        const shown = targetSkeleton.getSkeletonData()?.pages[0];
+        expect(shown).not.toBe(protectedPage);
+        expect(shown?.sections[0].columns[0].lines[0].divides[0].glyphGroup[0].content).not.toBe(
+            protectedPage?.sections[0].columns[0].lines[0].divides[0].glyphGroup[0].content
+        );
 
         session.dispose();
         targetSkeleton.dispose();
