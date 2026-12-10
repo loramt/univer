@@ -5429,18 +5429,20 @@ export class DocumentSkeleton extends Skeleton {
         }
         // The fields of the stories and of the body, as calculate() settles them: when the stories keep their room
         // and drawings on every page, the body of this pass stays and only the stories are laid out again.
+        // Every page has the offsets of the document once finalized: the fields are measured on the pages themselves.
+        const pagesFinalized = state.mode === 'paginated' && state.finalizedPageCount >= skeleton.pages.length;
         let fields = ctx;
-        let retry = this._prepareFieldCountRetry(fields);
+        let retry = this._prepareFieldCountRetry(fields, pagesFinalized);
         while (retry != null) {
             const stories = layoutStoriesForFieldRetry(fields, retry);
             if (stories !== StoryRelayout.REUSED) {
                 if (stories === StoryRelayout.CHANGED) {
-                    retry = this._prepareFieldCountRetry(fields)!;
+                    retry = this._prepareFieldCountRetry(fields, pagesFinalized)!;
                 }
                 break;
             }
             fields = retry;
-            retry = this._prepareFieldCountRetry(fields);
+            retry = this._prepareFieldCountRetry(fields, pagesFinalized);
         }
         if (fields !== ctx) {
             // The body stays: the pages it laid out keep their objects and get the new stories. The context that laid
@@ -5497,7 +5499,7 @@ export class DocumentSkeleton extends Skeleton {
      * The pages of the bookmarks the PAGEREF fields of the body point to, as this pass laid them out: a bookmark is on
      * the page whose text holds the character it starts at. Undefined for a body without such fields.
      */
-    private _measurePageReferences(ctx: ILayoutContext): Map<string, IPageReference> | undefined {
+    private _measurePageReferences(ctx: ILayoutContext, pagesFinalized = false): Map<string, IPageReference> | undefined {
         const ranges = ctx.viewModel.getBody()?.customRanges ?? [];
         const names = new Set<string>();
         // the PAGE and NUMPAGES fields of the body of a Word document (getBodyPageFieldKey)
@@ -5520,8 +5522,12 @@ export class DocumentSkeleton extends Skeleton {
         if (names.size === 0 && pageFields.length === 0) {
             return undefined;
         }
-        const measuredPages = ctx.skeleton.pages.map(clonePageFlowForPublish);
-        updateBlockIndex(measuredPages, -1, ctx.docsConfig.documentCompatibilityPolicy);
+        // Pages whose offsets are already those of the document are read as they are: copying every page of a long
+        // document costs more than the rest of the measure.
+        const measuredPages = pagesFinalized ? ctx.skeleton.pages : ctx.skeleton.pages.map(clonePageFlowForPublish);
+        if (!pagesFinalized) {
+            updateBlockIndex(measuredPages, -1, ctx.docsConfig.documentCompatibilityPolicy);
+        }
         const pages = new Map<string, IPageReference>();
         for (const range of pageFields) {
             const key = getBodyPageFieldKey(range)!;
@@ -5637,10 +5643,10 @@ export class DocumentSkeleton extends Skeleton {
         return true;
     }
 
-    private _prepareFieldCountRetry(ctx: ILayoutContext): ILayoutContext | null {
+    private _prepareFieldCountRetry(ctx: ILayoutContext, pagesFinalized = false): ILayoutContext | null {
         // The PAGEREF fields of the body show the pages of their bookmarks: the layout is done again while they change,
         // and stops when they come back to those of a pass before.
-        const references = this._measurePageReferences(ctx);
+        const references = this._measurePageReferences(ctx, pagesFinalized);
         const referencesSignature = (pages?: Map<string, IPageReference>): string => JSON.stringify(
             [...(pages ?? [])].sort(([left], [right]) => left.localeCompare(right))
         );
