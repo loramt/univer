@@ -208,6 +208,9 @@ interface IDocumentDrawingPublicationSkeletonData {
     skeFooters: ReadonlyMap<string, ReadonlyMap<number | string, IDocumentDrawingPublicationNestedPage>>;
 }
 
+/** How often the drawings of the pages a running layout adds are placed, in milliseconds. */
+export const DRAWING_TAIL_REFRESH_MS = 500;
+
 export class DocDrawingPublicationTracker {
     private _generation = -1;
     private _publishedPageCount = 0;
@@ -563,6 +566,8 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
     private _pendingMultiDrawingSelection = new Set<string>();
     private _pendingMultiDrawingSelectionSubscription?: IDisposable;
     private readonly _publicationTracker = new DocDrawingPublicationTracker();
+    /** A refresh for the pages a layout still running published, run once for all of them (DRAWING_TAIL_REFRESH_MS). */
+    private _tailRefresh: ReturnType<typeof setTimeout> | null = null;
 
     constructor(
         private readonly _context: IRenderContext<DocumentDataModel>,
@@ -596,6 +601,7 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
             this._docSkeletonManagerService.currentSkeleton$.pipe(
                 switchMap((documentSkeleton) => {
                     this._publicationTracker.reset();
+                    this._cancelTailRefresh();
 
                     if (documentSkeleton == null) {
                         return EMPTY;
@@ -632,9 +638,22 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
                     );
                 })
             ).subscribe(({ documentSkeleton, progress }) => {
-                if (progress == null || this._publicationTracker.shouldRefresh(documentSkeleton, progress)) {
-                    this._refreshDrawing(documentSkeleton);
+                if (progress != null && !this._publicationTracker.shouldRefresh(documentSkeleton, progress)) {
+                    return;
                 }
+                // Every refresh places the drawings of every page, those of a header repeated on all of them: done
+                // for each page a long layout published, it cost the Mosaico 25 s on the page. While the layout runs,
+                // the pages it adds after its anchor are refreshed together, at most every DRAWING_TAIL_REFRESH_MS;
+                // the anchor, the completion and every other change refresh at once.
+                if (progress != null && !progress.complete && !progress.didPublishAnchor) {
+                    this._tailRefresh ??= setTimeout(() => {
+                        this._tailRefresh = null;
+                        this._refreshDrawing(documentSkeleton);
+                    }, DRAWING_TAIL_REFRESH_MS);
+                    return;
+                }
+                this._cancelTailRefresh();
+                this._refreshDrawing(documentSkeleton);
             })
         );
 
@@ -647,6 +666,18 @@ export class DocDrawingTransformUpdateController extends Disposable implements I
                 this._refreshDrawing(skeleton);
             })
         );
+    }
+
+    override dispose(): void {
+        this._cancelTailRefresh();
+        super.dispose();
+    }
+
+    private _cancelTailRefresh(): void {
+        if (this._tailRefresh != null) {
+            clearTimeout(this._tailRefresh);
+            this._tailRefresh = null;
+        }
     }
 
     private _commandExecutedListener() {

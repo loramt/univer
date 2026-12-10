@@ -79,6 +79,7 @@ import { doesDocMutationAffectDrawingPresentation, getDocMutationAffectedDrawing
 import {
     DocDrawingPublicationTracker,
     DocDrawingTransformUpdateController,
+    DRAWING_TAIL_REFRESH_MS,
     getDocsDrawingBehindText,
     getDocsDrawingClipPage,
     getDocsDrawingPageClipBounds,
@@ -582,6 +583,47 @@ describe('DocDrawingTransformUpdateController', () => {
         } finally {
             subscriptions.forEach((subscription) => subscription.unsubscribe());
             vi.unstubAllGlobals();
+        }
+    });
+
+    it('places the drawings of the pages a running layout adds together, and at once on its anchor and its end', () => {
+        vi.useFakeTimers();
+        vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+        vi.stubGlobal('cancelAnimationFrame', vi.fn());
+        const controller = Object.create(DocDrawingTransformUpdateController.prototype);
+        const currentSkeleton$ = new Subject();
+        const skeleton = { layoutProgress$: new Subject(), layoutPageMaterialized$: new Subject<void>() };
+        const subscriptions: Array<{ unsubscribe?: () => void; dispose?: () => void }> = [];
+        controller.disposeWithMe = (subscription: { unsubscribe: () => void }) => subscriptions.push(subscription);
+        controller._context = { mainComponent: null };
+        controller._docSkeletonManagerService = { currentSkeleton$ };
+        controller._docRefreshDrawingsService = { refreshDrawings$: new Subject() };
+        // every publication would refresh: the controller decides how often
+        controller._publicationTracker = { reset: () => undefined, shouldRefresh: () => true };
+        controller._refreshDrawing = vi.fn();
+        controller._initialRenderRefresh();
+        const progress = (overrides: object) => ({ generation: 1, didPublish: true, didPublishAnchor: false, complete: false, ...overrides });
+        try {
+            currentSkeleton$.next(skeleton);
+            expect(controller._refreshDrawing).toHaveBeenCalledTimes(1);
+            skeleton.layoutProgress$.next(progress({ didPublishAnchor: true }));
+            expect(controller._refreshDrawing).toHaveBeenCalledTimes(2);
+            for (let page = 0; page < 50; page++) {
+                skeleton.layoutProgress$.next(progress({}));
+            }
+            expect(controller._refreshDrawing).toHaveBeenCalledTimes(2);
+            vi.advanceTimersByTime(DRAWING_TAIL_REFRESH_MS);
+            expect(controller._refreshDrawing).toHaveBeenCalledTimes(3);
+            skeleton.layoutProgress$.next(progress({}));
+            skeleton.layoutProgress$.next(progress({ complete: true }));
+            expect(controller._refreshDrawing).toHaveBeenCalledTimes(4);
+            // the end took the place of the pending refresh
+            vi.advanceTimersByTime(DRAWING_TAIL_REFRESH_MS);
+            expect(controller._refreshDrawing).toHaveBeenCalledTimes(4);
+        } finally {
+            subscriptions.forEach((subscription) => subscription.unsubscribe?.() ?? subscription.dispose?.());
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
         }
     });
 
