@@ -1362,6 +1362,78 @@ describe('worker document layout session', () => {
         localeService.dispose();
     });
 
+    it('sends the header of a page only with the page sent whole, or asked for alone', () => {
+        mockWorkerCanvas();
+        const univer = new Univer();
+        const locale = univer.__getInjector().get(LocaleService);
+        locale.setLocale(LocaleType.EN_US);
+        const count = 8;
+        const text = Array.from({ length: count }, (_, index) => String.fromCharCode(65 + index)).join('\r');
+        const model = new DocumentDataModel({
+            id: 'worker-stories',
+            body: {
+                dataStream: `${text}\r\n`,
+                paragraphs: Array.from({ length: count }, (_, index) => ({
+                    paragraphId: `p${index}`,
+                    startIndex: index * 2 + 1,
+                    ...(index > 0 ? { paragraphStyle: { pageBreakBefore: BooleanNumber.TRUE } } : {}),
+                })),
+            },
+            headers: { header: { headerId: 'header', body: {
+                dataStream: '\u001F9\u001E\r\n',
+                paragraphs: [{ paragraphId: 'hp', startIndex: 3 }],
+                customRanges: [{ rangeId: 'page', rangeType: CustomRangeType.FIELD, startIndex: 0, endIndex: 2, wholeEntity: false, properties: { fieldType: 'PAGE' } }],
+            } } },
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, defaultHeaderId: 'header', pageSize: { width: 300, height: 400 }, marginTop: 50, marginBottom: 50 },
+        });
+        const target = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(model.getSnapshot()))), locale);
+        const expected = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(model.getSnapshot()))), locale);
+        const session = new DocumentLayoutSession(model, locale);
+        const headerText = (page: IDocumentSkeletonPage | undefined) => page?.sections[0].columns[0].lines
+            .flatMap((line) => line.divides.flatMap((divide) => divide.glyphGroup.map((glyph) => glyph.content)))
+            .join('')
+            .replace(/[\u001E\u001F\r]/g, '');
+        try {
+            expected.calculate();
+            const reference = expected.getSkeletonData()!;
+            expect(reference.pages).toHaveLength(count);
+            target.beginExternalLayout({ reason: 'initial' });
+            session.setFullPageRanges([{ startPageIndex: 0, endPageIndex: 0 }]);
+            const generation = session.start({ reason: 'initial' });
+            const sent = new Set<string>();
+            let result = session.step(generation, 1_000);
+            for (let step = 0; step < 200; step++) {
+                if (result.publication?.kind === 'page') {
+                    for (const [, pages] of result.publication.resources.skeHeaders) {
+                        pages.forEach(([key]) => sent.add(String(key)));
+                    }
+                    target.applyLayoutPublication(structuredClone(result.publication), result.progress);
+                }
+                if (result.progress.complete) {
+                    break;
+                }
+                result = session.step(generation, 1_000);
+            }
+            expect(result.progress.complete).toBe(true);
+            // one header went with the layout: the one of the page shown
+            expect([...sent]).toEqual([String(reference.pages[0].headerLayoutKey ?? reference.pages[0].pageWidth)]);
+            // a page asked for brings its own, and is drawn with it
+            const asked = session.getPage(5)!;
+            expect(asked.stories?.skeHeaders).toHaveLength(1);
+            target.applyLayoutPagePublication(structuredClone(asked), { startPageIndex: 5, endPageIndex: 5 });
+            const data = target.getSkeletonData()!;
+            const page = data.pages[5];
+            expect(headerText(data.skeHeaders.get('header')?.get(page.headerLayoutKey ?? page.pageWidth))).toBe('6');
+            expect(headerText(data.skeHeaders.get('header')?.get(page.headerLayoutKey ?? page.pageWidth)))
+                .toBe(headerText(reference.skeHeaders.get('header')?.get(reference.pages[5].headerLayoutKey ?? reference.pages[5].pageWidth)));
+        } finally {
+            session.dispose();
+            target.dispose();
+            expected.dispose();
+            univer.dispose();
+        }
+    });
+
     it('sends whole only the pages the presentation shows, the others as placeholders it asks for', () => {
         mockWorkerCanvas();
         const dataModel = createDocumentModelWithStyle(`${'Placeholder page content '.repeat(600)}\r`, {});

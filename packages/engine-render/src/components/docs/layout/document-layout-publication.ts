@@ -26,6 +26,11 @@ export type IDocumentLayoutDrawingAnchorPublication = Array<[
 export interface IDocumentLayoutPagePublication {
     pageIndex: number;
     page: IDocumentSkeletonPagePatch;
+    /**
+     * The header and footer of the page, laid out for it, when they are sent with it (a page asked for alone): the
+     * publications of a layout carry only those of the pages they send whole.
+     */
+    stories?: Pick<IDocumentLayoutResourcePublication, 'skeHeaders' | 'skeFooters'>;
 }
 
 export interface IDocumentLayoutResourcePublication {

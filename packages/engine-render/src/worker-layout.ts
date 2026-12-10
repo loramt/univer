@@ -261,12 +261,14 @@ export class DocumentLayoutSession extends Disposable {
     }
 
     getPage(pageIndex: number): IDocumentLayoutPagePublication | null {
-        const page = this._skeleton.getSkeletonData()?.pages[pageIndex];
-        if (page == null || page.isLayoutPlaceholder) {
+        const skeletonData = this._skeleton.getSkeletonData();
+        const page = skeletonData?.pages[pageIndex];
+        if (skeletonData == null || page == null || page.isLayoutPlaceholder) {
             return null;
         }
         return {
             pageIndex,
+            stories: this._storiesOf(skeletonData, [page]),
             page: serializeDocumentSkeletonPage(page, true),
         };
     }
@@ -493,10 +495,71 @@ export class DocumentLayoutSession extends Disposable {
         };
     }
 
+    /** The header and footer pages the given pages are drawn with, serialized. */
+    private _storiesOf(
+        skeletonData: IDocumentSkeletonCached,
+        pages: IDocumentSkeletonPage[]
+    ): Pick<IDocumentLayoutResourcePublication, 'skeHeaders' | 'skeFooters'> {
+        const pick = (
+            source: typeof skeletonData.skeHeaders,
+            id: (page: IDocumentSkeletonPage) => string | undefined,
+            key: (page: IDocumentSkeletonPage) => number | string | undefined
+        ): IDocumentLayoutResourcePublication['skeHeaders'] => {
+            const chosen = new Map<string, Map<number | string, IDocumentSkeletonPagePatch>>();
+            for (const page of pages) {
+                const segmentId = id(page);
+                const layoutKey = key(page) ?? page.pageWidth;
+                const story = segmentId ? source.get(segmentId)?.get(layoutKey) : undefined;
+                if (segmentId == null || story == null) {
+                    continue;
+                }
+                let byKey = chosen.get(segmentId);
+                if (byKey == null) {
+                    byKey = new Map();
+                    chosen.set(segmentId, byKey);
+                }
+                if (!byKey.has(layoutKey)) {
+                    byKey.set(layoutKey, serializeDocumentSkeletonPage(story, true));
+                }
+            }
+            return [...chosen].map(([segmentId, byKey]) => [segmentId, [...byKey]]);
+        };
+        return {
+            skeHeaders: pick(skeletonData.skeHeaders, (page) => page.headerId, (page) => page.headerLayoutKey),
+            skeFooters: pick(skeletonData.skeFooters, (page) => page.footerId, (page) => page.footerLayoutKey),
+        };
+    }
+
+    /**
+     * The header and footer pages the pages sent whole are drawn with (setFullPageRanges), by segment and layout key;
+     * null, every one, when every page is sent whole.
+     */
+    private _wholeStoryKeys(skeletonData: IDocumentSkeletonCached): { headers: Set<string>; footers: Set<string> } | null {
+        if (this._fullPageRanges == null) {
+            return null;
+        }
+        const headers = new Set<string>();
+        const footers = new Set<string>();
+        skeletonData.pages.forEach((page, pageIndex) => {
+            if (!this._isFullPage(pageIndex) || page.isLayoutPlaceholder) {
+                return;
+            }
+            if (page.headerId) {
+                headers.add(`${page.headerId}\u0000${page.headerLayoutKey ?? page.pageWidth}`);
+            }
+            if (page.footerId) {
+                footers.add(`${page.footerId}\u0000${page.footerLayoutKey ?? page.pageWidth}`);
+            }
+        });
+        return { headers, footers };
+    }
+
     private _collectResourcePublication(
         skeletonData: IDocumentSkeletonCached,
         complete: boolean
     ): IDocumentLayoutResourcePublication {
+        // Only the stories of the pages sent whole: the others come with their page when it is asked for (getPage).
+        const wanted = this._wholeStoryKeys(skeletonData);
         // Width-dependent header/footer pages can be created speculatively while
         // pagination converges and then removed from the final source cache. Delta
         // publications cannot express that removal, so the completion publication
@@ -507,7 +570,8 @@ export class DocumentLayoutSession extends Disposable {
         }
         const collect = (
             source: typeof skeletonData.skeHeaders,
-            published: Map<string, Map<number | string, IDocumentSkeletonPage>>
+            published: Map<string, Map<number | string, IDocumentSkeletonPage>>,
+            keys: Set<string> | undefined
         ): IDocumentLayoutResourcePublication['skeHeaders'] => {
             const patches: IDocumentLayoutResourcePublication['skeHeaders'] = [];
             for (const [segmentId, pagesByWidth] of source) {
@@ -519,7 +583,7 @@ export class DocumentLayoutSession extends Disposable {
 
                 const pagePatches: Array<[number | string, IDocumentSkeletonPagePatch]> = [];
                 for (const [width, page] of pagesByWidth) {
-                    if (publishedPagesByWidth.get(width) === page) {
+                    if (publishedPagesByWidth.get(width) === page || (keys != null && !keys.has(`${segmentId}\u0000${width}`))) {
                         continue;
                     }
                     publishedPagesByWidth.set(width, page);
@@ -531,12 +595,14 @@ export class DocumentLayoutSession extends Disposable {
             }
             return patches;
         };
-        const reset = this._resetPublishedResources || complete;
+        // A complete layout's stories replace those sent before; sent for some pages only, they replace them story by
+        // story, and a page asked for later brings its own.
+        const reset = (this._resetPublishedResources || complete) && wanted == null;
         this._resetPublishedResources = false;
         return {
             reset,
-            skeHeaders: collect(skeletonData.skeHeaders, this._publishedHeaderPages),
-            skeFooters: collect(skeletonData.skeFooters, this._publishedFooterPages),
+            skeHeaders: collect(skeletonData.skeHeaders, this._publishedHeaderPages, wanted?.headers),
+            skeFooters: collect(skeletonData.skeFooters, this._publishedFooterPages, wanted?.footers),
             skeListLevel: complete
                 ? [...(skeletonData.skeListLevel ?? [])].map(([listId, levels]) => [
                     listId,

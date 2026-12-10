@@ -3446,6 +3446,16 @@ export class DocumentSkeleton extends Skeleton {
             return false;
         }
 
+        if (publication.stories != null) {
+            // the header and footer the page is drawn with, laid out for it
+            this._applyExternalLayoutResources(skeletonData, {
+                reset: false,
+                skeHeaders: publication.stories.skeHeaders,
+                skeFooters: publication.stories.skeFooters,
+                skeListLevel: null,
+                drawingAnchor: null,
+            });
+        }
         skeletonData.pages[publication.pageIndex] = hydrateDocumentSkeletonPage(
             publication.page,
             skeletonData,
