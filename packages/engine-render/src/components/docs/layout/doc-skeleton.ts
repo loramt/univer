@@ -124,7 +124,7 @@ import { Lang } from './hyphenation/lang';
 import { LanguageDetector } from './hyphenation/language-detector';
 import { createMapPlaceholderPage, DOCUMENT_LAYOUT_MAP_VERSION, getBlockFlowStart, getBodyBlockStates, getPageGeometry, matchesMapPage, recordBodyBlockState, recordBodyBlockStates, serializeListState } from './layout-map';
 import { warnLayout } from './layout-warnings';
-import { createSkeletonPage, getNextSkeletonPageNumber, getStoryPageCreation } from './model/page';
+import { createSkeletonPage, getNextSkeletonPageNumber, getStoryPageCreation, setStoryPageCreation } from './model/page';
 import { createSkeletonSection } from './model/section';
 import { formatNoteNumber, resolveNoteReferences } from './note-numbering';
 import { layoutPagelessDocumentNotes } from './pageless-note-layout';
@@ -1999,12 +1999,18 @@ export class DocumentSkeleton extends Skeleton {
         ctx.fieldPageCount = undefined;
         ctx.fieldReferencePages = undefined;
         recordStoryPageCreations(ctx);
-        if (ctx.storyPageCreations != null) {
-            for (const page of prefix) {
-                const creation = getStoryPageCreation(page);
-                if (creation != null) {
-                    ctx.storyPageCreations.push(creation);
-                }
+        this._pushStoryPageCreations(ctx, prefix);
+    }
+
+    /** The stories the pages kept from the layout before were created with, recorded for the field retry. */
+    private _pushStoryPageCreations(ctx: ILayoutContext, pages: IDocumentSkeletonPage[]): void {
+        if (ctx.storyPageCreations == null) {
+            return;
+        }
+        for (const page of pages) {
+            const creation = getStoryPageCreation(page);
+            if (creation != null) {
+                ctx.storyPageCreations.push(creation.page === page ? creation : { ...creation, page });
             }
         }
     }
@@ -2091,17 +2097,24 @@ export class DocumentSkeleton extends Skeleton {
         } as IDocumentSkeletonPage);
         page.parent = ctx.skeleton;
         ctx.skeleton.pages.push(page);
-        const pendingRowBuild = start.tableRow == null || tableNode == null
-            ? null
-            : startTableSkeletonsBuildFromRow(
+        let pendingRowBuild: ReturnType<typeof startTableSkeletonsBuildFromRow> = null;
+        if (start.tableRow != null && tableNode != null) {
+            // the page the table measures its rows on stands for the page before: it is not a page of the document
+            const creationCount = ctx.storyPageCreations?.length;
+            const measurePage = createSkeletonPage(ctx, sectionBreakConfig, ctx.skeletonResourceReference, map.pages[startPageIndex - 1].number);
+            if (creationCount != null) {
+                ctx.storyPageCreations!.length = creationCount;
+            }
+            pendingRowBuild = startTableSkeletonsBuildFromRow(
                 ctx,
                 ctx.skeleton.pages[start.tableRow.tablePage],
                 viewModel,
                 tableNode,
                 sectionBreakConfig,
                 start.tableRow,
-                createSkeletonPage(ctx, sectionBreakConfig, ctx.skeletonResourceReference, map.pages[startPageIndex - 1].number)
+                measurePage
             );
+        }
         if (start.tableRow != null && pendingRowBuild == null) {
             return null;
         }
@@ -3168,9 +3181,16 @@ export class DocumentSkeleton extends Skeleton {
             updateInlineDrawingCoordsAndBorder(ctx, pages);
             const previousPageIndex = state.finalizedPageCount - 1;
             if (previousPageIndex >= 0 && previousPageIndex < state.stablePageCount) {
-                const previousPage = clonePageFlowForPublish(ctx.skeleton.pages[previousPageIndex]);
+                const sourcePage = ctx.skeleton.pages[previousPageIndex];
+                const previousPage = clonePageFlowForPublish(sourcePage);
                 previousPage.parent = ctx.skeleton;
                 ctx.skeleton.pages[previousPageIndex] = previousPage;
+                // the copy is the page of the document: the stories it was created with are its own
+                const creation = getStoryPageCreation(sourcePage);
+                if (creation != null) {
+                    creation.page = previousPage;
+                    setStoryPageCreation(previousPage, creation);
+                }
             }
             updateParagraphBorders(
                 ctx,
@@ -5683,6 +5703,7 @@ export class DocumentSkeleton extends Skeleton {
             for (const creation of ctx.storyPageCreations) {
                 if (creation.page === checkpoint.source) {
                     creation.page = checkpoint.page;
+                    setStoryPageCreation(checkpoint.page, creation);
                 }
             }
         }
@@ -5911,8 +5932,15 @@ export class DocumentSkeleton extends Skeleton {
         const newState = newStates.blocks.get(block.block.startIndex);
         const oldState = oldStates.blocks.get(block.block.startIndex - delta);
         const shiftOffset = (offset: number) => (offset >= invalidation.oldEnd ? offset + delta : offset);
-        const listsOf = (lists: Map<string, IParagraphList[][]>, shift: boolean) => JSON.stringify(serializeListState(lists).map(([key, levels]) =>
-            [key, levels.map((level) => level == null ? null : [shift ? shiftOffset(level[0]) : level[0], level[1]])]));
+        // The paragraphs the layout before counted: those the edit changed in place have their new offsets already.
+        const currentParagraphs = new Set(ctx.viewModel.getBody()?.paragraphs ?? []);
+        const offsetOf = (paragraph: IParagraphList['paragraph']) =>
+            currentParagraphs.has(paragraph as never) ? paragraph.startIndex : shiftOffset(paragraph.startIndex);
+        const listsOf = (lists: Map<string, IParagraphList[][]>, shift: boolean) => JSON.stringify([...lists].map(([key, levels]) =>
+            [key, levels.map((level) => {
+                const last = level?.[level.length - 1];
+                return last == null ? null : [shift ? offsetOf(last.paragraph) : last.paragraph.startIndex, last.bullet];
+            })]));
         const noCrossing = (target: IDocumentSkeletonPage, next: IDocumentSkeletonPage) =>
             !hasMovedLines(target) && !hasMovedLines(next) &&
             next.sections.length === 1 &&
@@ -5939,19 +5967,17 @@ export class DocumentSkeleton extends Skeleton {
             shiftPageCharacterOffsets(target, delta);
             target.parent = ctx.skeleton;
         }
-        pages.splice(index, pages.length - index, ...tail);
+        const removed = new Set(pages.splice(index, pages.length - index, ...tail));
         if (ctx.storyPageCreations != null) {
-            for (const target of tail) {
-                const creation = getStoryPageCreation(target);
-                if (creation != null) {
-                    ctx.storyPageCreations.push(creation);
-                }
-            }
+            // the pages laid out again from the start of the met page are not pages of the document
+            const kept = ctx.storyPageCreations.filter((creation) => !removed.has(creation.page));
+            ctx.storyPageCreations.splice(0, ctx.storyPageCreations.length, ...kept);
         }
+        this._pushStoryPageCreations(ctx, tail);
         // What the layout before wrote down for the blocks and the rows after: the map of the edited document.
         const paragraphs = new Map((ctx.viewModel.getBody()?.paragraphs ?? []).map((paragraph) => [paragraph.startIndex, paragraph]));
         const shiftLists = (lists: Map<string, IParagraphList[][]>) => new Map([...lists].map(([key, levels]) => [key, levels.map((level) => (level ?? []).map((item) => {
-            const offset = shiftOffset(item.paragraph.startIndex);
+            const offset = offsetOf(item.paragraph);
             return { bullet: item.bullet, paragraph: (paragraphs.get(offset) ?? { ...item.paragraph, startIndex: offset }) as IParagraphList['paragraph'] };
         }))]));
         for (const [offset, value] of oldStates.blocks) {
@@ -6185,6 +6211,8 @@ export class DocumentSkeleton extends Skeleton {
             state.fieldRestartShownPageCount = Math.max(state.fieldRestartShownPageCount, state.lastPublishedPageCount);
             state.paginationRevision++;
             state.ctx = retry;
+            // the pass lays the whole document out: no page of the layout before is kept
+            state.cleanStart = undefined;
             state.sectionIndex = 0;
             state.paragraphIndex = 0;
             state.sectionInitialized = false;

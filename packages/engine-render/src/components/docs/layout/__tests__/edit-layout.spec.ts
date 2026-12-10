@@ -21,6 +21,7 @@ import {
     DataStreamTreeTokenType,
     DocumentDataModel,
     DocumentFlavor,
+    JSONX,
     LocaleService,
     LocaleType,
     ObjectRelativeFromH,
@@ -32,6 +33,8 @@ import {
     TableRowHeightRule,
     TableSizeType,
     TableTextWrapType,
+    TextX,
+    TextXActionType,
     Univer,
 } from '@univerjs/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -132,6 +135,23 @@ function insert(snapshot: IDocumentData, offset: number, text: string) {
         }
     }
     return { next, invalidation: { oldStart: offset, oldEnd: offset, newEnd: offset + text.length } };
+}
+
+/** The document with `lines` paragraphs of text at its end, after the table. */
+function withText(snapshot: IDocumentData, lines: number): IDocumentData {
+    const long = { ...snapshot, body: { ...snapshot.body! } };
+    const extra = Array.from({ length: lines }, (_, line) => `line ${line} of the text${P}`).join('');
+    const stream = long.body.dataStream;
+    const end = stream.length - 1;
+    long.body.dataStream = `${stream.slice(0, end)}${extra}${stream.slice(end)}`;
+    long.body.paragraphs = [
+        ...(long.body.paragraphs ?? []),
+        ...Array.from(extra).flatMap((token, index) => token === P
+            ? [{ startIndex: end + index, paragraphId: `x-${index}`, paragraphStyle: long.body.paragraphs![0].paragraphStyle }]
+            : []),
+    ];
+    long.body.sectionBreaks = [{ startIndex: long.body.dataStream.length - 1, sectionId: 's' }];
+    return long;
 }
 
 /** The document with a header that shows the page number in a field (its saved value: 9). */
@@ -241,6 +261,37 @@ describe('the layout of an edit', () => {
             }
         });
     }
+
+    it('meets the layout before when the edit changed the paragraphs of the document in place, lists counted', () => {
+        // The Worker applies an edit to its model: the paragraphs the layout before counted in its lists are the
+        // objects of the document, with their new offsets already.
+        const snapshot = withText(document(40, (row) => 1 + (row % 2), 0, false, true), 120);
+        const model = new DocumentDataModel(structuredClone(snapshot));
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(model), locale, { isolateIncrementalPublications: false });
+        skeleton.calculate();
+        const pages = skeleton.getSkeletonData()!.pages;
+        const offset = snapshot.body!.dataStream.indexOf('r10l0');
+        const textX = new TextX();
+        textX.push({ t: TextXActionType.RETAIN, len: offset });
+        textX.push({ t: TextXActionType.INSERT, len: 1, body: { dataStream: 'x' } });
+        model.apply(JSONX.getInstance().editOp(textX.serialize(), ['body']));
+        skeleton.getViewModel().reset(model);
+        const before = new Set(pages);
+        const invalidation = { oldStart: offset, oldEnd: offset, newEnd: offset + 1 };
+        const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: offset + 1, invalidation });
+        let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+        for (let slice = 0; slice < 10_000 && !progress.complete; slice++) {
+            progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+        }
+        const fresh = skeletonOf(model.getSnapshot());
+        fresh.calculate();
+        const data = skeleton.getSkeletonData()!;
+        expect(normalize(data.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+        expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+        expect(data.pages.filter((page) => !before.has(page)).length).toBeLessThan(data.pages.length / 2);
+        skeleton.dispose();
+        fresh.dispose();
+    });
 
     it('ends as calculate() after edits one after the other, each started before the last one ended', () => {
         const snapshot = document(60, () => 1);

@@ -66,6 +66,11 @@ export function getStoryPageCreation(page: IDocumentSkeletonPage): IStoryPageCre
     return storyPageCreationRecords.get(page);
 }
 
+/** A page that takes the place of another one (a copy) takes its creation record too. */
+export function setStoryPageCreation(page: IDocumentSkeletonPage, creation: IStoryPageCreation): void {
+    storyPageCreationRecords.set(page, creation);
+}
+
 export function createSkeletonPage(
     ctx: ILayoutContext,
     sectionBreakConfig: ISectionBreakConfig,
