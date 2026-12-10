@@ -525,6 +525,42 @@ describe('the layout of an edit', () => {
         fresh.dispose();
     });
 
+    for (const isolate of [false, true]) {
+        it(`gives the map of calculate() after an edit before every paragraph of a list (isolated: ${isolate})`, () => {
+            // The layout of an edit took the counters of the lists from the layout before, filtered to the paragraphs
+            // before it: a list all of whose paragraphs come after it showed as counted with nothing in it.
+            const base = withText(document(1, () => 1), 80);
+            let snapshot: IDocumentData = {
+                ...base,
+                body: {
+                    ...base.body!,
+                    paragraphs: base.body!.paragraphs!.map((paragraph, index, all) => index >= all.length - 30
+                        ? { ...paragraph, bullet: { listType: PresetListType.ORDER_LIST, listId: 'late', nestingLevel: 0 } }
+                        : paragraph),
+                },
+            };
+            const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale, { isolateIncrementalPublications: isolate });
+            skeleton.calculate();
+            // the first paragraph of the document, and the first of a page without tables (the page keeps its tail)
+            for (const offset of [0, skeleton.getSkeletonData()!.pages[3].st]) {
+                const { next, invalidation } = insert(snapshot, offset, 'x');
+                skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+                const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: offset + 1, invalidation, reuseUnaffectedTail: false });
+                let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+                for (let slice = 0; slice < 10_000 && !progress.complete; slice++) {
+                    progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+                }
+                const fresh = skeletonOf(next);
+                fresh.calculate();
+                expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+                expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+                fresh.dispose();
+                snapshot = next;
+            }
+            skeleton.dispose();
+        });
+    }
+
     it('ends as calculate() after edits one after the other, each started before the last one ended', () => {
         const snapshot = document(60, () => 1);
         let current = snapshot;

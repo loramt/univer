@@ -1896,6 +1896,7 @@ export class DocumentSkeleton extends Skeleton {
                 !(previous.pages[pageIndex].noteDecorations?.length)
             ) {
                 this._prepareEditFields(pageStart.ctx, previous.pages.slice(0, pageIndex));
+                this._copyBodyBlockStates(previous, pageStart.ctx, pageStart.laidOutThrough + 1);
                 incrementalStart = pageStart;
                 cleanStart = {
                     ...cleanStart,
@@ -1914,8 +1915,13 @@ export class DocumentSkeleton extends Skeleton {
             );
             if (mode === 'paginated') {
                 // Every layout settles its fields as calculate() does, from a first layout's.
-                const kept = new Set(this._lastCompleteSkeletonData?.pages ?? []);
+                const previous = this._lastCompleteSkeletonData;
+                const kept = new Set(previous?.pages ?? []);
                 this._prepareEditFields(incrementalStart.ctx, incrementalStart.ctx.skeleton.pages.filter((page) => kept.has(page)));
+                if (previous != null && incrementalStart.laidOutThrough >= 0) {
+                    // the blocks before its start keep the states the layout before wrote down for them
+                    this._copyBodyBlockStates(previous, incrementalStart.ctx, incrementalStart.laidOutThrough + 1);
+                }
             }
         }
         // A layout of the whole document, as calculate() makes it, records the pages that show a story: when the
@@ -2137,20 +2143,7 @@ export class DocumentSkeleton extends Skeleton {
                 : [{ paragraph: (paragraphs.get(level[0]) ?? { startIndex: level[0] }) as IParagraphList['paragraph'], bullet: JSON.parse(JSON.stringify(level[1])) }]));
         }
         // The states the layout before wrote down for the blocks before the start: the map of the edited document.
-        const previousStates = getBodyBlockStates(previous);
-        if (previousStates != null && ctx.bodyBlockStates != null) {
-            for (const [offset, state] of previousStates.blocks) {
-                if (offset < blockNode.startIndex) {
-                    ctx.bodyBlockStates.blocks.set(offset, state);
-                }
-            }
-            for (const [offset, rows] of previousStates.tableRows) {
-                if (offset < blockStart || (start.tableRow != null && offset === blockStart)) {
-                    ctx.bodyBlockStates.tableRows.set(offset, new Map(rows));
-                }
-            }
-            ctx.bodyBlockStates.references = previousStates.references;
-        }
+        this._copyBodyBlockStates(previous, ctx, blockNode.startIndex, start.tableRow != null ? blockStart : undefined);
         ctx.skeleton.pages.push(...prefix);
         const sectionBreakConfig = prepareSectionBreakConfig(ctx, start.section);
         sectionBreakConfig.pageNumberStart = start.pageNumberStart;
@@ -2746,13 +2739,14 @@ export class DocumentSkeleton extends Skeleton {
             target.skeFooters.set(key, value);
         }
         for (const [key, value] of source.skeListLevel ?? []) {
-            target.skeListLevel?.set(
-                key,
-                Array.from(
-                    value,
-                    (level) => (level ?? []).filter(({ paragraph }) => paragraph.startIndex < endIndexExclusive)
-                )
+            const levels = Array.from(
+                value,
+                (level) => (level ?? []).filter(({ paragraph }) => paragraph.startIndex < endIndexExclusive)
             );
+            // a list none of whose paragraphs comes before is not counted yet, as in a first layout
+            if (levels.some((level) => level.length > 0)) {
+                target.skeListLevel?.set(key, levels);
+            }
         }
         for (const [key, value] of source.drawingAnchor ?? []) {
             target.drawingAnchor?.set(key, new Map(
@@ -6095,6 +6089,28 @@ export class DocumentSkeleton extends Skeleton {
         state.sectionIndex = ctx.viewModel.getChildren().length;
         this._finishIncrementalLayout(state);
         return true;
+    }
+
+    /**
+     * The states the layout before wrote down for the blocks before `end` (and for the rows of the table at
+     * `tableStart`, a start between two of its rows): those blocks keep them in the layout of an edit.
+     */
+    private _copyBodyBlockStates(previous: IDocumentSkeletonCached, ctx: ILayoutContext, end: number, tableStart?: number): void {
+        const previousStates = getBodyBlockStates(previous);
+        if (previousStates == null || ctx.bodyBlockStates == null) {
+            return;
+        }
+        for (const [offset, state] of previousStates.blocks) {
+            if (offset < end) {
+                ctx.bodyBlockStates.blocks.set(offset, state);
+            }
+        }
+        for (const [offset, rows] of previousStates.tableRows) {
+            if (offset < end || offset === tableStart) {
+                ctx.bodyBlockStates.tableRows.set(offset, new Map(rows));
+            }
+        }
+        ctx.bodyBlockStates.references = previousStates.references;
     }
 
     /** Lays the document out again from its start, as a first layout (an edit whose clean start does not hold). */
