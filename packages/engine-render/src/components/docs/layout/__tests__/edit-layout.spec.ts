@@ -39,7 +39,7 @@ import {
 } from '@univerjs/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocumentViewModel } from '../../view-model/document-view-model';
-import { DocumentSkeleton } from '../doc-skeleton';
+import { DocumentSkeleton, shiftPageCharacterOffsets } from '../doc-skeleton';
 import { FontCache } from '../shaping-engine/font-cache';
 
 const T = DataStreamTreeTokenType;
@@ -374,6 +374,22 @@ describe('the layout of an edit', () => {
         expect(normalize(shown!.pages[index])).toEqual(normalize(fresh.getSkeletonData()!.pages[index]));
         skeleton.dispose();
         fresh.dispose();
+    });
+
+    it('keeps the range of the divides without glyphs of the pages it takes from the layout before', () => {
+        // Text that goes around a picture leaves, on a side without room, a divide without glyphs: updateBlockIndex
+        // never gives it a range (verifica3-v4-varchi of the corpus, page 2). Shifting it made it another page.
+        const skeleton = skeletonOf(withText(document(1, () => 1), 40));
+        skeleton.calculate();
+        const page = skeleton.getSkeletonData()!.pages[1];
+        const line = page.sections[0].columns[0].lines[0];
+        const empty = { ...line.divides[0], glyphGroup: [], st: 0, ed: 0 };
+        line.divides.unshift(empty);
+        const { st, ed } = line.divides[1];
+        shiftPageCharacterOffsets(page, 3);
+        expect([empty.st, empty.ed]).toEqual([0, 0]);
+        expect([line.divides[1].st, line.divides[1].ed]).toEqual([st + 3, ed + 3]);
+        skeleton.dispose();
     });
 
     it('ends as calculate() after edits one after the other, each started before the last one ended', () => {

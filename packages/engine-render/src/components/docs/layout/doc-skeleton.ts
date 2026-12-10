@@ -862,7 +862,8 @@ function copyPageBoundaryMetadata(
     }
 }
 
-function shiftPageCharacterOffsets(page: IDocumentSkeletonPage, delta: number): void {
+/** The offsets of a page moved by `delta` characters, as a layout of the text shifted by an edit gives them. */
+export function shiftPageCharacterOffsets(page: IDocumentSkeletonPage, delta: number): void {
     for (const note of page.notes ?? []) {
         note.referenceIndex += delta;
     }
@@ -886,7 +887,10 @@ function shiftPageCharacterOffsets(page: IDocumentSkeletonPage, delta: number): 
                         line.bullet.startIndexItem += delta;
                     }
                     for (const divide of line.divides) {
-                        shiftRange(divide);
+                        // a divide without glyphs keeps the range it was created with (updateBlockIndex)
+                        if (divide.glyphGroup.length > 0) {
+                            shiftRange(divide);
+                        }
                     }
                 }
             }
