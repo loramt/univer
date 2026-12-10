@@ -16,7 +16,6 @@
 
 import type { DocumentDataModel, ICommand, IDisposable, IDocumentData, Injector, Univer } from '@univerjs/core';
 import type { IConfirmPartMethodOptions, ISidebarMethodOptions } from '@univerjs/ui';
-import type { IAutoFormat } from '../../../services/doc-auto-format.service';
 import {
     awaitTime,
     BooleanNumber,
@@ -60,6 +59,7 @@ import { DocumentEditArea, DocumentSkeleton, GlyphType, IRenderManagerService } 
 import { ISidebarService } from '@univerjs/ui';
 import { Subject } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IAutoFormat } from '../../../services/doc-auto-format.service';
 import { DocMoveCursorController } from '../../../controllers/doc-move-cursor.controller';
 import { DocParagraphSettingController } from '../../../controllers/doc-paragraph-setting.controller';
 import { DocBackScrollRenderController } from '../../../controllers/render-controllers/back-scroll.render-controller';

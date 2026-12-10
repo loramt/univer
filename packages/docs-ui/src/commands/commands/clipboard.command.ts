@@ -15,8 +15,6 @@
  */
 
 import type { IAccessor, ICommand, IMultiCommand } from '@univerjs/core';
-import type { LocaleKey } from '../../locale/types';
-import type { DocPasteMode } from '../../services/clipboard/paste-options';
 import {
     CommandType,
     DOC_RANGE_TYPE,
@@ -28,6 +26,8 @@ import {
 } from '@univerjs/core';
 import { MessageType } from '@univerjs/design';
 import { CopyCommand, CutCommand, IMessageService, IShortcutService, MOBILE_UI_MODE, PasteCommand } from '@univerjs/ui';
+import type { LocaleKey } from '../../locale/types';
+import type { DocPasteMode } from '../../services/clipboard/paste-options';
 import { IDocClipboardService } from '../../services/clipboard/clipboard.service';
 import { getCurrentParagraph } from './util';
 

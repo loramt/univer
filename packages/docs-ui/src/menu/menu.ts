@@ -20,7 +20,6 @@ import type { IMenuButtonItem, IMenuItem, IMenuSelectorItem } from '@univerjs/ui
 import {
     BaselineOffset,
     BooleanNumber,
-    BuildTextUtils,
     DEFAULT_STYLES,
     DocumentBlockRangeType,
     DocumentFlavor,
@@ -90,6 +89,7 @@ import {
 } from '../commands/commands/paragraph-align.command';
 import { SetParagraphNamedStyleCommand } from '../commands/commands/set-heading.command';
 import { CreateDocTableCommand } from '../commands/commands/table/doc-table-create.command';
+import { getParagraphsInRangeFast } from '../commands/commands/util';
 import { DocCreateTableOperation } from '../commands/operations/doc-create-table.operation';
 import {
     InsertDocumentColumnBreakOperation,
@@ -1444,7 +1444,7 @@ const listValueFactory$ = (accessor: IAccessor) => {
             if (range) {
                 const doc = docDataModel.getSelfOrHeaderFooterModel(range?.segmentId);
 
-                const paragraphs = BuildTextUtils.range.getParagraphsInRange(range, doc?.getBody()?.paragraphs ?? [], doc?.getBody()?.dataStream ?? '');
+                const paragraphs = getParagraphsInRangeFast(range, doc?.getBody()?.paragraphs ?? [], doc?.getBody()?.dataStream ?? '');
                 let listType: string | undefined;
                 if (paragraphs.every((p) => {
                     const bullet = resolveDocumentParagraphBullet(docDataModel.getSnapshot(), p);

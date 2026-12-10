@@ -15,7 +15,6 @@
  */
 
 import type { DocumentDataModel, ICommand, IDocumentData } from '@univerjs/core';
-import type { DateTimeFieldFormat } from '../../../utils/date-time-field';
 import {
     BooleanNumber,
     CustomRangeType,
@@ -53,6 +52,7 @@ import {
     UIRuntimeScopeService,
 } from '@univerjs/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DateTimeFieldFormat } from '../../../utils/date-time-field';
 import enUS from '../../../locale/en-US';
 import { UpdateDocFieldsShortcut } from '../../../shortcuts/format.shortcut';
 import { createDateTimeField } from '../../../utils/date-time-field';

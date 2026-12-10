@@ -15,9 +15,9 @@
  */
 
 import type { DocumentDataModel, ICommand, Nullable } from '@univerjs/core';
-import type { IOffsets } from './table';
 import { CommandType, ICommandService, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
 import { DocSelectionManagerService } from '@univerjs/docs';
+import type { IOffsets } from './table';
 import { getCommandSkeleton } from '../../util';
 import { DocTableInsertRowCommand } from './doc-table-insert.command';
 import { CellPosition, getCellOffsets, INSERT_ROW_POSITION } from './table';

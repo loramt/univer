@@ -15,7 +15,6 @@
  */
 
 import type { DocumentDataModel, ICommand, ITextRange } from '@univerjs/core';
-import type { DateTimeFieldFormat } from '../../utils/date-time-field';
 import {
     BooleanNumber,
     CommandType,
@@ -37,6 +36,7 @@ import {
     InsertTextCommand,
 } from '@univerjs/docs';
 import { IRenderManagerService } from '@univerjs/engine-render';
+import type { DateTimeFieldFormat } from '../../utils/date-time-field';
 import { getTextRunForSelection } from '../../basics/paragraph';
 import { DocMenuStyleService } from '../../services/doc-menu-style.service';
 import { createDateTimeField } from '../../utils/date-time-field';

@@ -16,7 +16,6 @@
 
 import type { ICommand, ICommandInfo, IDocumentData, Injector, IStyleBase, JSONXActions, Univer } from '@univerjs/core';
 import type { IRectRangeWithStyle, ITextRangeWithStyle } from '@univerjs/engine-render';
-import type { IInnerCutCommandParams, IInnerPasteCommandParams } from '../clipboard.inner.command';
 import {
     BooleanNumber,
     CustomDecorationType,
@@ -56,6 +55,7 @@ import {
     UIRuntimeScopeService,
 } from '@univerjs/ui';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IInnerCutCommandParams, IInnerPasteCommandParams } from '../clipboard.inner.command';
 import zhCN from '../../../locale/zh-CN';
 import { DocClipboardService, IDocClipboardService } from '../../../services/clipboard/clipboard.service';
 import {

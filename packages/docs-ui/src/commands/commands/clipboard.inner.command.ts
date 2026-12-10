@@ -30,11 +30,6 @@ import type {
 } from '@univerjs/core';
 import type { IRichTextEditingMutationParams } from '@univerjs/docs';
 import type { DocumentViewModel, IRectRangeWithStyle, ITextRangeWithStyle } from '@univerjs/engine-render';
-import type {
-    IDocClipboardPasteBlockRangeMapping,
-    IDocClipboardPasteCustomBlockMapping,
-    IDocClipboardPasteCustomRangeMapping,
-} from '../../services/clipboard/doc-paste-mutation-adapter.service';
 import {
     BuildTextUtils,
     cloneBodyWithFreshParagraphIds,
@@ -59,6 +54,11 @@ import {
     UniverInstanceType,
 } from '@univerjs/core';
 import { DocSelectionManagerService, RichTextEditingMutation } from '@univerjs/docs';
+import type {
+    IDocClipboardPasteBlockRangeMapping,
+    IDocClipboardPasteCustomBlockMapping,
+    IDocClipboardPasteCustomRangeMapping,
+} from '../../services/clipboard/doc-paste-mutation-adapter.service';
 import { getCustomDecorationAtPosition, getCustomRangeAtPosition } from '../../basics/paragraph';
 import {
     IDocClipboardPasteAdapterService,

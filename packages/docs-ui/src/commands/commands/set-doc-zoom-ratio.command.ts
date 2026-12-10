@@ -15,8 +15,8 @@
  */
 
 import type { DocumentDataModel, IAccessor, ICommand } from '@univerjs/core';
-import type { ISetDocZoomRatioOperationParams } from '../operations/set-doc-zoom-ratio.operation';
 import { CommandType, ICommandService, IUndoRedoService, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
+import type { ISetDocZoomRatioOperationParams } from '../operations/set-doc-zoom-ratio.operation';
 import {
     SetDocZoomRatioOperation,
     SetDocZoomRatioUndoMutationFactory,

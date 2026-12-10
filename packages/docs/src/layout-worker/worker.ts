@@ -50,6 +50,8 @@ import { DOCS_LAYOUT_WORKER_CHANNEL, DOCS_LAYOUT_WORKER_PROTOCOL_VERSION } from 
 
 const FONT_PROBE_CONTENT = 'Univer 文档 Worker 0123456789';
 const FONT_PROBE_STYLE = '16px Arial';
+/** The pages a layout from the map lays out from the one asked for: a window of the presentation. */
+const MAP_WINDOW_PAGES = 5;
 
 function yieldForWorkerMessage(): Promise<void> {
     return new Promise((resolve) => {
@@ -518,7 +520,11 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
             const mapPage = mount.mapSession?.getPage(request.pageIndex) ?? null;
             if (mapPage != null) {
                 page = mapPage;
-            } else if (this._layoutPageFromMap(session, mount, request.pageIndex).mismatch == null) {
+            } else if (
+                // the pages after it too, as far as a window of the presentation goes: a window asks for them next,
+                // and each layout from the map starts again from the clean start before its target
+                this._layoutPageFromMap(session, mount, Math.min(mount.layoutMap.pageCount - 1, request.pageIndex + MAP_WINDOW_PAGES - 1)).mismatch == null
+            ) {
                 page = mount.mapSession?.getPage(request.pageIndex) ?? null;
             }
         }

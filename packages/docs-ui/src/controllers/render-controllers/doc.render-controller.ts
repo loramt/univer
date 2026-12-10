@@ -774,28 +774,16 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             : this._accumulateWorkerEditBatch(options);
         if (isInitialLayout) {
             this._pendingWorkerEditBatch = null;
-            // With the map of its pages (DocLayoutExecutorService.setLayoutMap), the document opens with every page at
-            // its size and the first ones laid out from the map by the Worker, with nothing laid out on the page.
+            // With the map of its pages (DocLayoutExecutorService.setLayoutMap), the Worker publishes every page at its
+            // size as soon as it takes over from the first pages laid out here, and lays out from the map the pages
+            // asked for before its layout reaches them.
             const layoutMap = this._docLayoutExecutorService.takeLayoutMap(unitId);
-            if (layoutMap != null) {
-                this._scheduleWorkerLayout(
-                    layoutRequestId,
-                    unitId,
-                    skeleton,
-                    options,
-                    { ...options, layoutMap, layoutMapPageIndex: 0 },
-                    undefined,
-                    mainThreadCallbacks,
-                    preserveInactiveViewportAnchor
-                );
-                return;
-            }
             this._scheduleInitialInteractionWindow(
                 layoutRequestId,
                 unitId,
                 skeleton,
                 options,
-                workerOptions,
+                layoutMap == null ? workerOptions : { ...workerOptions, layoutMap, layoutMapPageIndex: 0 },
                 mainThreadCallbacks,
                 preserveInactiveViewportAnchor
             );
