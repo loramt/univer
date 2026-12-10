@@ -752,6 +752,16 @@ export function copyMovedLinesMark(source: IDocumentSkeletonPage, target: IDocum
     }
 }
 
+/**
+ * Whether the lines of a column stand where a fresh layout puts them, to the last bit: the first at the top, each
+ * other one below the one before it, as the layout computes it (top of the line before plus its height).
+ */
+function _hasFreshLineTops(column: IDocumentSkeletonColumn): boolean {
+    return column.lines.every((line, index) => index === 0
+        ? line.top === 0
+        : line.top === column.lines[index - 1].lineHeight + column.lines[index - 1].top);
+}
+
 function markMovedLines(...pages: Array<IDocumentSkeletonPage | undefined>): void {
     for (const page of pages) {
         if (page != null) {
@@ -802,7 +812,6 @@ function _prependLines(
         return 0;
     }
 
-    markMovedLines(sourcePage, targetPage);
     const sourceLines = sourceColumn.lines.slice();
     const targetLines = targetColumn.lines.slice();
     const originalTops = validateMove ? new Map([...sourceLines, ...targetLines].map((line) => [line, line.top])) : undefined;
@@ -843,7 +852,16 @@ function _prependLines(
         _reindexColumnLines(sourceColumn);
         _reindexColumnLines(targetColumn);
         validateMove();
+        // the tops of the lines come back as they were; those of the tables were moved there and back
+        if (targetTables.length > 0) {
+            markMovedLines(sourcePage, targetPage);
+        }
         return 0;
+    }
+    // Moved lines keep tops computed from where they were: a page whose lines do not stand where a fresh layout
+    // puts them, or whose tables or first line moved, is marked.
+    if (targetTables.length > 0 || suppressedBefore !== 0 || !_hasFreshLineTops(targetColumn)) {
+        markMovedLines(sourcePage, targetPage);
     }
     return moved.length;
 }
@@ -873,7 +891,6 @@ function _appendLines(
     const originalTops = new Map([...fromLines, ...toLines].map((line) => [line, line.top]));
     const fromWasFull = fromColumn.isFull;
     const fromPage = fromColumn.parent?.parent;
-    markMovedLines(fromPage, toColumn.parent?.parent);
     const fromTables = [...(fromPage?.skeTables.values() ?? [])].filter((table) => table.tableSource?.textWrap === TableTextWrapType.NONE);
     const firstTop = lines[0].top;
     const rest = fromColumn.lines.slice(count);
@@ -906,7 +923,13 @@ function _appendLines(
         _reindexColumnLines(fromColumn);
         _reindexColumnLines(toColumn);
         validateMove();
+        if (fromTables.length > 0) {
+            markMovedLines(fromPage, toColumn.parent?.parent);
+        }
         return 0;
+    }
+    if (fromTables.length > 0 || !_hasFreshLineTops(fromColumn) || !_hasFreshLineTops(toColumn)) {
+        markMovedLines(fromPage, toColumn.parent?.parent);
     }
     return lines.length;
 }

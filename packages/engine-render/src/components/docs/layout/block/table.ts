@@ -713,7 +713,10 @@ export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): 
         state.sectionBreakConfig
     );
     if (state.columnIndex === 0 && state.cellPageHeights == null && state.pendingCellBuild == null) {
-        recordRowStart(state.ctx, state.curPage, state.tableNode, state.rowIndex, state.skeTables, state.createCache, state.room, state.resumedRows != null ? undefined : precomputedTableSkeletons.get(state.ctx)?.get(state.tableNode));
+        recordRowStart(state.ctx, state.curPage, state.tableNode, state.rowIndex, state.skeTables, state.createCache, state.room, state.resumedRows != null
+            // a build from a row starts with the measure the whole build had: the rows after write it down too
+            ? (state.resumedPrecomputed?.precomputed ? { hasPageBreak: state.resumedPrecomputed.pageBreak } : undefined)
+            : precomputedTableSkeletons.get(state.ctx)?.get(state.tableNode));
     }
     let precomputedRow = precomputedTableSkeletons.get(state.ctx)?.get(state.tableNode)?.rows[state.rowIndex];
     if (state.resumedRows != null && state.resumedPrecomputed?.precomputed) {
@@ -1003,7 +1006,7 @@ function recordRowStart(
     skeTables: IDocumentSkeletonTable[],
     cache: ICreateTableCache,
     room: number,
-    precomputedTable: IDocumentSkeletonTable | undefined
+    precomputedTable: Pick<IDocumentSkeletonTable, 'hasPageBreak'> | undefined
 ): void {
     if (ctx.bodyBlockStates == null || curPage.type !== DocumentSkeletonPageType.BODY || curPage.segmentId !== '') {
         return;
