@@ -2458,10 +2458,10 @@ export class DocumentSkeleton extends Skeleton {
             : state.complete
                 ? state.reusedTail
                     ? pageCount
+                    // A pass laid out again for its fields publishes at once the pages the pass before it showed:
+                    // one page a slice from the first one took them off the screen.
                     : shouldPublishPriority
-                        ? Math.max(state.lastPublishedPageCount, priorityPublishedPageCount)
-                        // A pass laid out again for its fields publishes at once the pages the pass before it showed:
-                        // one page a slice from the first one took them off the screen.
+                        ? Math.min(pageCount, Math.max(state.lastPublishedPageCount, priorityPublishedPageCount, state.fieldRestartShownPageCount))
                         : Math.min(pageCount, Math.max(state.lastPublishedPageCount + 1, state.fieldRestartShownPageCount))
                 : shouldPublishPriority
                     ? Math.max(state.lastPublishedPageCount, priorityPublishedPageCount)

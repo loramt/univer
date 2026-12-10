@@ -330,6 +330,20 @@ describe('incremental layout of a document with page fields', () => {
         }, StoryRelayout.CHANGED);
     });
 
+    it('shows the pages of the first pass until the pass laid out again for a page count ends', () => {
+        // "x 9 z" fills the 40 px cell with the cached count; the count of the ten pages, "10", wraps on every page:
+        // the second pass lays the body out again, and the pages the first one showed stay on the screen.
+        const snapshot: IDocumentData = {
+            id: 'narrow-page-count',
+            tableSource: { cell: narrowTable('cell', 40) },
+            body: pagesBody(10),
+            headers: { header: { headerId: 'header', body: fieldStory('NUMPAGES', { cellWidth: 40, tableId: 'cell' }) } },
+            documentStyle: documentStyle({ pageSize: { width: 80, height: 400 }, marginTop: 10 }),
+        };
+        expectSameAsWhole(snapshot, StoryRelayout.CHANGED);
+        expect(Math.max(...incremental(snapshot, true).shown)).toBe(10);
+    });
+
     it('keeps the page numbers a table of contents shows in place, as calculate() does', () => {
         // The PAGEREF fields change from the saved "9" to the pages of their headings in the body laid out once: the
         // digits change in place, and the header's page field changes only the stories.
