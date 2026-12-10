@@ -402,6 +402,7 @@ function createControllerFixture(options?: {
         recoverExecutor: vi.fn(() => Promise.resolve()),
         completeRecovery: vi.fn(),
         recordHydrationDuration: vi.fn(),
+        takeLayoutMap: vi.fn(() => null),
         startLayout: vi.fn((identity: IDocLayoutMountIdentity, _options: unknown, _budgetMs: number) => {
             options?.onWorkerStart?.(layoutInteractionService);
             if (!options?.workerCompletes) {

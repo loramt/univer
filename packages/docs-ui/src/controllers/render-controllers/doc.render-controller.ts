@@ -27,6 +27,7 @@ import type { IRichTextEditingMutationParams } from '@univerjs/docs';
 import type {
     DocumentSkeleton,
     IDocumentLayoutInvalidation,
+    IDocumentLayoutMap,
     IDocumentLayoutPageRange,
     IDocumentLayoutProgress,
     IDocumentLayoutProtectedRange,
@@ -340,6 +341,9 @@ export interface IDocLayoutScheduleOptions {
     invalidation?: IDocumentLayoutInvalidation;
     modernPageWidth?: number;
     modernHorizontalMargin?: number;
+    /** The map of the pages to open with (IDocLayoutStartOptions.layoutMap): only for the Worker. */
+    layoutMap?: IDocumentLayoutMap;
+    layoutMapPageIndex?: number;
 }
 
 function mapPreviousOffsetToCurrent(
@@ -752,6 +756,22 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             : this._accumulateWorkerEditBatch(options);
         if (isInitialLayout) {
             this._pendingWorkerEditBatch = null;
+            // With the map of its pages (DocLayoutExecutorService.setLayoutMap), the document opens with every page at
+            // its size and the first ones laid out from the map by the Worker, with nothing laid out on the page.
+            const layoutMap = this._docLayoutExecutorService.takeLayoutMap(unitId);
+            if (layoutMap != null) {
+                this._scheduleWorkerLayout(
+                    layoutRequestId,
+                    unitId,
+                    skeleton,
+                    options,
+                    { ...options, layoutMap, layoutMapPageIndex: 0 },
+                    undefined,
+                    mainThreadCallbacks,
+                    preserveInactiveViewportAnchor
+                );
+                return;
+            }
             this._scheduleInitialInteractionWindow(
                 layoutRequestId,
                 unitId,

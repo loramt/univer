@@ -27,6 +27,7 @@ import type {
 } from '@univerjs/core';
 import type {
     IDocsCustomBlockRenderViewport,
+    IDocumentLayoutMap,
     IDocumentLayoutPagePublication,
     IDocumentLayoutPageRange,
     IDocumentLayoutSessionStartOptions,
@@ -145,6 +146,9 @@ export interface IDocLayoutStartRequest extends IDocLayoutMountIdentity {
     budgetMs: number;
     /** The pages to send whole (IDocLayoutStartOptions.fullPageRanges); all of them when absent. */
     fullPageRanges?: IDocumentLayoutPageRange[];
+    /** The map of the pages to open with (IDocLayoutStartOptions.layoutMap). */
+    layoutMap?: IDocumentLayoutMap;
+    layoutMapPageIndex?: number;
 }
 
 export interface IDocLayoutRecordPatch<T> {
@@ -214,6 +218,13 @@ export type IDocLayoutDisposeMountRequest = IDocLayoutMountIdentity;
 export interface IDocLayoutStepResult extends IDocumentLayoutStepResult, IDocLayoutMountIdentity {
     modelRevision: number;
     metricsRevision: number;
+    /** For a start with a layout map: whether the executor used it, or why it dropped it. */
+    layoutMap?: { used: boolean; mismatch: string | null };
+}
+
+export interface IDocLayoutMapRequest extends IDocLayoutMountIdentity {
+    /** The revision of the model the map must be of: none is given for another one. */
+    modelRevision: number;
 }
 
 export interface IDocLayoutExecutor {
@@ -231,6 +242,8 @@ export interface IDocLayoutExecutor {
     stepLayout(request: IDocLayoutStepRequest): Promise<IDocLayoutStepResult>;
     publishBacklog(request: Omit<IDocLayoutStepRequest, 'budgetMs'>): Promise<IDocLayoutStepResult>;
     getLayoutPage(request: IDocLayoutPageRequest): Promise<IDocLayoutPageResult>;
+    /** The map of the pages of the mount's complete layout of the model at `modelRevision`, or null (layout-map.ts). */
+    getLayoutMap?(request: IDocLayoutMapRequest): Promise<IDocumentLayoutMap | null>;
     cancelLayout(request: IDocLayoutCancelRequest): Promise<void>;
     getPerformanceMetrics(unitId: string): Promise<Omit<IDocLayoutPerformanceMetrics, 'hydrationMs'>>;
     resetPerformanceMetrics(unitId: string): Promise<void>;
@@ -393,6 +406,13 @@ export interface IDocLayoutStartOptions {
      * (their size, where they start and end), which the presentation asks for with getLayoutPage. All whole when absent.
      */
     fullPageRanges?: IDocumentLayoutPageRange[];
+    /**
+     * The map of the pages of a complete layout of this content (IDocumentLayoutMap), for an initial layout: the
+     * executor publishes every page at its size at once and lays out the page `layoutMapPageIndex` from it, then lays
+     * the document out as usual behind them. A map the layout disagrees with is dropped (IDocLayoutStepResult.layoutMap).
+     */
+    layoutMap?: IDocumentLayoutMap;
+    layoutMapPageIndex?: number;
 }
 
 export class DocLayoutExecutorService extends Disposable {
@@ -403,6 +423,10 @@ export class DocLayoutExecutorService extends Disposable {
     private _sessionEpoch = 0;
     private readonly _sessions = new Map<string, IDocLayoutManagedSession>();
     private readonly _hydrationSamples = new Map<string, number[]>();
+    /** Whether an executor was registered: its documents stay laid out incrementally if it fails (hasIncrementalLayout). */
+    private _incrementalLayout = false;
+    /** The layout maps given for the next initial layout of a document (setLayoutMap), by unit. */
+    private readonly _layoutMaps = new Map<string, IDocumentLayoutMap>();
     private readonly _customRangePresentationProviders = new Set<DocLayoutCustomRangePresentationProvider>();
     private readonly _executorStatus$ = new BehaviorSubject<IDocLayoutExecutorStatus>({
         state: DocLayoutExecutorState.UNREGISTERED,
@@ -461,6 +485,7 @@ export class DocLayoutExecutorService extends Disposable {
         }
 
         this._executor = executor;
+        this._incrementalLayout = true;
         this._recoveryFailure = null;
         this._executorStatus$.next({
             state: DocLayoutExecutorState.INITIALIZING,
@@ -501,6 +526,8 @@ export class DocLayoutExecutorService extends Disposable {
         }
 
         return toDisposable(() => {
+            // unregistered, not failed: the documents go back to the layout of the page without an executor
+            this._incrementalLayout = false;
             if (this._executor === executor) {
                 this._executor = null;
                 this._executorReady = null;
@@ -518,6 +545,14 @@ export class DocLayoutExecutorService extends Disposable {
 
     getExecutor(): Nullable<IDocLayoutExecutor> {
         return this._executor;
+    }
+
+    /**
+     * Whether documents are laid out incrementally: an executor is registered, or was and failed. Then the page lays
+     * them out in slices itself (DocLayoutCoordinatorService), never whole in one task.
+     */
+    hasIncrementalLayout(): boolean {
+        return this._executor != null || this._incrementalLayout;
     }
 
     getExecutorStatus(): IDocLayoutExecutorStatus {
@@ -652,6 +687,46 @@ export class DocLayoutExecutorService extends Disposable {
     getLayoutPage(request: IDocLayoutPageRequest): Promise<IDocLayoutPageResult> {
         const executor = this._requireExecutor();
         return executor.getLayoutPage(request);
+    }
+
+    /**
+     * Gives the next initial layout of a document the map of its pages (IDocumentLayoutMap), which the host holds valid
+     * for this content and this engine: with an executor, the document opens with every page at its size at once and
+     * the pages in view laid out from the map. Null forgets it.
+     */
+    setLayoutMap(unitId: string, map: IDocumentLayoutMap | null): void {
+        if (map == null) {
+            this._layoutMaps.delete(unitId);
+        } else {
+            this._layoutMaps.set(unitId, map);
+        }
+    }
+
+    /** The map given for the initial layout of a document, once: the layout that takes it consumes it. */
+    takeLayoutMap(unitId: string): IDocumentLayoutMap | null {
+        const map = this._layoutMaps.get(unitId) ?? null;
+        this._layoutMaps.delete(unitId);
+        return map;
+    }
+
+    /**
+     * The map of the pages of the executor's complete layout of the document as it is now, or null: while an edit has
+     * not reached the executor, while its layout runs, or with an executor that has none.
+     */
+    async getLayoutMap(identity: IDocLayoutMountIdentity): Promise<IDocumentLayoutMap | null> {
+        const executor = this._executor;
+        const session = this._sessions.get(identity.unitId);
+        if (
+            executor?.getLayoutMap == null ||
+            session == null ||
+            session.disposed ||
+            session.needsResnapshot ||
+            session.pendingMutations.length > 0 ||
+            session.workerRevision !== session.modelRevision
+        ) {
+            return null;
+        }
+        return executor.getLayoutMap({ ...identity, modelRevision: session.modelRevision });
     }
 
     cancelLayout(request: IDocLayoutCancelRequest): Promise<void> {

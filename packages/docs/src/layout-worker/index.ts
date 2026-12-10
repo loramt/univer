@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import type { IDocumentLayoutMap } from '@univerjs/engine-render';
 import type { IMessageProtocol } from '@univerjs/rpc';
 import { DependentOn, Disposable, IConfigService, Inject, Injector, merge, Plugin, Tools } from '@univerjs/core';
 import { FontCache } from '@univerjs/engine-render';
@@ -25,6 +26,7 @@ import type {
     IDocLayoutDisposeMountRequest,
     IDocLayoutDisposeSessionRequest,
     IDocLayoutExecutor,
+    IDocLayoutMapRequest,
     IDocLayoutPageRequest,
     IDocLayoutPageResult,
     IDocLayoutPerformanceMetrics,
@@ -164,6 +166,11 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
     async getLayoutPage(request: IDocLayoutPageRequest): Promise<IDocLayoutPageResult> {
         await this._initialization;
         return this._withTimeout(this._getRuntime().getLayoutPage(request), 'get layout page');
+    }
+
+    async getLayoutMap(request: IDocLayoutMapRequest): Promise<IDocumentLayoutMap | null> {
+        await this._initialization;
+        return this._withTimeout(this._getRuntime().getLayoutMap(request), 'get layout map');
     }
 
     async cancelLayout(request: IDocLayoutCancelRequest): Promise<void> {

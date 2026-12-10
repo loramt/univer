@@ -451,6 +451,17 @@ describe('DocLayoutExecutorService', () => {
             diagnostic: 'font metrics mismatch',
             recoveryUnitId: null,
         });
+        // The documents stay laid out in slices on the page: an edit never lays the whole document out in one task.
+        expect(service.hasIncrementalLayout()).toBe(true);
+    });
+
+    it('goes back to the layout without an executor only when the executor is unregistered', () => {
+        const service = univer.__getInjector().get(DocLayoutExecutorService);
+        expect(service.hasIncrementalLayout()).toBe(false);
+        const registration = service.register(createExecutor());
+        expect(service.hasIncrementalLayout()).toBe(true);
+        registration.dispose();
+        expect(service.hasIncrementalLayout()).toBe(false);
     });
 
     it('collects bounded transfer and hydration diagnostics without changing executor results', async () => {

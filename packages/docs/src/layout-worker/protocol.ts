@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 
-import type { DocLayoutExecutorType, IDocLayoutExecutor } from '../services/doc-layout-executor.service';
+import type { IDocumentLayoutMap } from '@univerjs/engine-render';
+import type { DocLayoutExecutorType, IDocLayoutExecutor, IDocLayoutMapRequest } from '../services/doc-layout-executor.service';
 import type { IDocsLayoutFontFace } from './config/config';
 
 export const DOCS_LAYOUT_WORKER_CHANNEL = 'univer.docs-layout-worker';
@@ -45,7 +46,8 @@ export interface IDocsLayoutWorkerCapabilities {
     fontProbe: IDocsLayoutWorkerFontProbe;
 }
 
-export interface IDocsLayoutWorkerRuntime extends IDocLayoutExecutor {
+export interface IDocsLayoutWorkerRuntime extends Omit<IDocLayoutExecutor, 'getLayoutMap'> {
+    getLayoutMap(request: IDocLayoutMapRequest): Promise<IDocumentLayoutMap | null>;
     /** Loads the configured faces and installs the host fonts, before the capabilities are measured with them. */
     initialize(fontFaces?: IDocsLayoutFontFace[], hostFontState?: unknown): Promise<void>;
     getCapabilities(): Promise<IDocsLayoutWorkerCapabilities>;

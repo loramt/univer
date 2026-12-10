@@ -15,7 +15,7 @@
  */
 
 import type { ICustomRangeForInterceptor } from '@univerjs/core';
-import type { IDocsCustomBlockRenderViewport } from '@univerjs/engine-render';
+import type { IDocsCustomBlockRenderViewport, IDocumentLayoutMap, IDocumentLayoutPageRange } from '@univerjs/engine-render';
 import type { IMessageProtocol } from '@univerjs/rpc';
 import { DocumentDataModel, LocaleService, requestImmediateMacroTask, Tools } from '@univerjs/core';
 import {
@@ -31,6 +31,7 @@ import type {
     IDocLayoutCustomRangePresentationEntry,
     IDocLayoutDisposeMountRequest,
     IDocLayoutDisposeSessionRequest,
+    IDocLayoutMapRequest,
     IDocLayoutMountIdentity,
     IDocLayoutPageRequest,
     IDocLayoutPageResult,
@@ -76,6 +77,15 @@ interface IDocsLayoutWorkerMount {
     cancelledGeneration: number | null;
     /** The host fonts the mount was laid out with: a mount of earlier fonts starts again from a new layout. */
     hostFontEpoch: number;
+    /**
+     * The map of the pages the mount opened with (IDocLayoutStartOptions.layoutMap), the session that lays pages out
+     * from it while the layout of the document has not reached them, and whether the layout runs behind the pages of
+     * the map (its publications then never take the pages after them off the presentation).
+     */
+    layoutMap: IDocumentLayoutMap | null;
+    mapSession: DocumentLayoutSession | null;
+    behindMap: boolean;
+    fullPageRanges: IDocumentLayoutPageRange[] | null;
 }
 
 function createDocsLayoutWorkerMessageProtocol(
@@ -268,6 +278,10 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
                 activeGeneration: null,
                 cancelledGeneration: null,
                 hostFontEpoch: this._hostFontEpoch,
+                layoutMap: null,
+                mapSession: null,
+                behindMap: false,
+                fullPageRanges: null,
             };
             session.layoutSessions.set(request.mountId, mount);
         } else {
@@ -278,7 +292,15 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
             mount.metricsRevision = request.metricsRevision;
             mount.viewportEpoch = request.viewportEpoch;
         }
-        mount.layoutSession.setFullPageRanges(request.fullPageRanges ?? null);
+        mount.fullPageRanges = request.fullPageRanges ?? null;
+        mount.layoutSession.setFullPageRanges(mount.fullPageRanges);
+        // An initial layout opens with the map it brings, or with none.
+        let mapStart: { publication: IDocLayoutStepResult['publication']; mismatch: string | null } | null = null;
+        if (request.reason === 'initial') {
+            this._dropLayoutMap(mount);
+            mount.layoutMap = request.layoutMap ?? null;
+            mapStart = mount.layoutMap == null ? null : this._layoutPageFromMap(session, mount, request.layoutMapPageIndex ?? 0);
+        }
         const generation = mount.layoutSession.start({
             waitForHyphenationPatterns: true,
             reason: request.reason,
@@ -290,10 +312,87 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
         });
         mount.activeGeneration = generation;
         mount.cancelledGeneration = null;
+        mount.behindMap = mapStart?.publication != null;
+        if (mapStart?.publication != null && mount.layoutMap != null) {
+            // Every page of the map at its size, those in view laid out from it: the layout of the document goes on
+            // behind them from its first page with the next requests.
+            const progress = mount.layoutSession.getProgress()!;
+            const pageCount = mount.layoutMap.pageCount;
+            return {
+                status: DocLayoutSessionStatus.ACCEPTED,
+                step: {
+                    progress: {
+                        ...progress,
+                        didPublish: true,
+                        didPublishAnchor: false,
+                        anchorReady: true,
+                        interactionWindowComplete: true,
+                        complete: false,
+                        cancelled: false,
+                        publishedPageCount: pageCount,
+                        pageCount,
+                        estimatedPageCount: pageCount,
+                    },
+                    publication: mapStart.publication,
+                    unitId: session.dataModel.getUnitId(),
+                    mountId: mount.mountId,
+                    mountEpoch: mount.mountEpoch,
+                    viewportEpoch: mount.viewportEpoch,
+                    modelRevision: session.modelRevision,
+                    metricsRevision: mount.metricsRevision,
+                    layoutMap: { used: true, mismatch: null },
+                },
+            };
+        }
+        const step = await this._runLayoutStep(session, mount, generation, request.budgetMs);
         return {
             status: DocLayoutSessionStatus.ACCEPTED,
-            step: await this._runLayoutStep(session, mount, generation, request.budgetMs),
+            step: mapStart == null ? step : { ...step, layoutMap: { used: false, mismatch: mapStart.mismatch } },
         };
+    }
+
+    /**
+     * Lays the page `pageIndex` out from the map of the mount (DocumentLayoutSession.startFromLayoutMap), in a session
+     * of its own: the publication of every page of the map, or the reason the layout disagrees with the map, which is
+     * then dropped.
+     */
+    private _layoutPageFromMap(
+        session: IDocsLayoutWorkerSession,
+        mount: IDocsLayoutWorkerMount,
+        pageIndex: number
+    ): { publication: IDocLayoutStepResult['publication']; mismatch: string | null } {
+        const map = mount.layoutMap;
+        if (map == null) {
+            return { publication: null, mismatch: 'no map' };
+        }
+        mount.mapSession ??= new DocumentLayoutSession(session.dataModel, session.localeService);
+        const mapSession = mount.mapSession;
+        mapSession.setFullPageRanges(mount.fullPageRanges);
+        const generation = mapSession.startFromLayoutMap(map, pageIndex);
+        if (generation == null) {
+            this._dropLayoutMap(mount);
+            return { publication: null, mismatch: 'the map has no clean start before the page' };
+        }
+        let mismatch: string | null = null;
+        for (let slice = 0; slice < 10_000; slice++) {
+            const result = this._runWithCustomBlockViewports(session, mount, () => mapSession.stepFromLayoutMap(generation, 50));
+            if (result.progress.done) {
+                mismatch = result.progress.mismatch;
+                break;
+            }
+        }
+        if (mismatch != null) {
+            this._dropLayoutMap(mount);
+            return { publication: null, mismatch };
+        }
+        return { publication: this._runWithCustomBlockViewports(session, mount, () => mapSession.collectMapPublication()), mismatch: null };
+    }
+
+    private _dropLayoutMap(mount: IDocsLayoutWorkerMount): void {
+        mount.layoutMap = null;
+        mount.behindMap = false;
+        mount.mapSession?.dispose();
+        mount.mapSession = null;
     }
 
     private _applyMutations(
@@ -318,6 +417,8 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
                 mount.activeGeneration = null;
                 mount.cancelledGeneration = null;
                 mount.layoutSession.resetDataModel(session.dataModel);
+                // the map was of the content before the edit
+                this._dropLayoutMap(mount);
             }
         }
         return true;
@@ -409,12 +510,42 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
     async getLayoutPage(request: IDocLayoutPageRequest): Promise<IDocLayoutPageResult> {
         const session = this._getSession(request.unitId);
         const mount = this._getLayoutMount(session, request);
+        // A page the layout has not reached yet comes from the map of the mount, laid out without the pages before it.
+        const progress = mount.layoutSession.getProgress();
+        const reached = progress == null || progress.complete || request.pageIndex < progress.publishedPageCount;
+        let page = reached ? mount.layoutSession.getPage(request.pageIndex) : null;
+        if (page == null && mount.layoutMap != null && !reached) {
+            const mapPage = mount.mapSession?.getPage(request.pageIndex) ?? null;
+            if (mapPage != null) {
+                page = mapPage;
+            } else if (this._layoutPageFromMap(session, mount, request.pageIndex).mismatch == null) {
+                page = mount.mapSession?.getPage(request.pageIndex) ?? null;
+            }
+        }
         return {
             ...request,
             modelRevision: session.modelRevision,
             metricsRevision: mount.metricsRevision,
-            page: mount.layoutSession.getPage(request.pageIndex),
+            page,
         };
+    }
+
+    async getLayoutMap(request: IDocLayoutMapRequest): Promise<IDocumentLayoutMap | null> {
+        const session = this._sessions.get(request.unitId);
+        const mount = session?.layoutSessions.get(request.mountId);
+        if (
+            session == null ||
+            mount == null ||
+            session.modelRevision !== request.modelRevision ||
+            mount.mountEpoch !== request.mountEpoch
+        ) {
+            return null;
+        }
+        const progress = mount.layoutSession.getProgress();
+        if (progress != null && !progress.complete) {
+            return null;
+        }
+        return mount.layoutSession.getLayoutMap();
     }
 
     async cancelLayout(request: IDocLayoutCancelRequest): Promise<void> {

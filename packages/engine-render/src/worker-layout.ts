@@ -170,7 +170,8 @@ export class DocumentLayoutSession extends Disposable {
     }
 
     private _serializePage(pageIndex: number, page: IDocumentSkeletonPage): IDocumentSkeletonPagePatch {
-        return this._isFullPage(pageIndex)
+        // a page not laid out (a placeholder of a layout map) goes as a placeholder the presentation asks for
+        return this._isFullPage(pageIndex) && !page.isLayoutPlaceholder
             ? serializeDocumentSkeletonPage(page, true)
             : serializeDocumentSkeletonPagePlaceholder(page);
     }
@@ -210,6 +211,27 @@ export class DocumentLayoutSession extends Disposable {
         this._publishedFooterPages.clear();
         this._lastPublishedPageCount = 0;
         return this._skeleton.startLayoutFromMap(map, pageIndex);
+    }
+
+    /**
+     * Every page of a layout started from a map as it stands, with its stories: those laid out, the others placeholders
+     * of the map (whole only within setFullPageRanges). Null before the first slice of stepFromLayoutMap.
+     */
+    collectMapPublication(): IDocumentLayoutGeometryPublication | null {
+        const skeletonData = this._skeleton.getSkeletonData();
+        if (skeletonData == null || skeletonData.pages.length === 0) {
+            return null;
+        }
+        this._resetPublishedResources = true;
+        return {
+            kind: 'page',
+            left: skeletonData.left,
+            top: skeletonData.top,
+            st: skeletonData.st,
+            ...(skeletonData.ed == null ? {} : { ed: skeletonData.ed }),
+            pages: skeletonData.pages.map((page, pageIndex) => ({ pageIndex, page: this._serializePage(pageIndex, page) })),
+            resources: this._collectResourcePublication(skeletonData, false),
+        };
     }
 
     /** One slice of a layout started from a map; on a mismatch the caller drops the map and lays out normally. */
