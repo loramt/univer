@@ -1644,6 +1644,10 @@ export class DocumentSkeleton extends Skeleton {
         this._externalProtectedPages = null;
         this._externalProtectedContinuousLayout = null;
         let ctx = this._prepareLayoutContext();
+        // A whole layout is the layout of a document laid out for the first time: the fields of a layout before it
+        // (its page count, the pages of its bookmarks) would show the body other glyphs than a first layout shows.
+        ctx.fieldPageCount = undefined;
+        ctx.fieldReferencePages = undefined;
         recordStoryPageCreations(ctx);
         let skeleton = this._createSkeleton(ctx, bounds);
         while (true) {

@@ -37,7 +37,7 @@ function pageText(page: IDocumentSkeletonPage): string[] {
  * value `cached`, then the headings, each after `filler` lines of 16 on pages of 200 (160 of body): the value the field
  * shows on each line of the first page, and the pages of the headings.
  */
-function layout(entries: number, filler: number, cached = '99', instruction = (n: number) => `PAGEREF _Toc${n} \\h`) {
+function layout(entries: number, filler: number, cached = '99', instruction = (n: number) => `PAGEREF _Toc${n} \\h`, again = false) {
     Reflect.set(FontCache, '_context', null);
     FontCache.invalidateMetrics(() => true);
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -77,10 +77,17 @@ function layout(entries: number, filler: number, cached = '99', instruction = (n
     const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
     try {
         skeleton.calculate();
+        if (again) {
+            // recalculate(): calculate() on the skeleton of a layout done already
+            skeleton.makeDirty(true);
+            skeleton.calculate();
+        }
         const pages = skeleton.getSkeletonData()!.pages;
+        const glyphs = pages.map((page) => page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines.flatMap((line) =>
+            line.divides.flatMap((divide) => divide.glyphGroup.map((glyph) => [glyph.content, glyph.width]))))));
         const toc = pageText(pages[0]).filter((line) => line.startsWith('Capitolo')).map((line) => line.replace(/^Capitolo \d+\t/, '').replace(/[\u001E\u001F\r]/g, ''));
         const headings = Array.from({ length: entries }, (_, k) => pages.findIndex((page) => pageText(page).some((line) => line.startsWith(`Titolo ${k + 1}`))) + 1);
-        return { toc, headings };
+        return { toc, headings, glyphs };
     } finally {
         bed.viewModel.dispose();
         bed.dataModel.dispose();
@@ -122,6 +129,15 @@ describe('PAGEREF fields of the body', () => {
         expect(passes).toHaveBeenCalledTimes(2);
         expect(inPlace.toc).toEqual(inPlace.headings.map(String));
         expect(again.toc).toEqual(again.headings.map(String));
+    });
+
+    // A second calculate() on the same skeleton laid the fields out with the pages of the first one: the glyphs of the
+    // table of contents were not those of a first layout (the Mosaico, pages 35 and 36: "36" for "3" and "6").
+    it('lays the document out as a first layout when calculate() runs again on the same skeleton', () => {
+        const once = layout(2, 100, '99');
+        const twice = layout(2, 100, '99', undefined, true);
+        expect(twice.glyphs).toEqual(once.glyphs);
+        expect(twice.toc).toEqual(once.headings.map(String));
     });
 
     it('keeps the saved value for a switch it does not know and for a bookmark that is not there', () => {
