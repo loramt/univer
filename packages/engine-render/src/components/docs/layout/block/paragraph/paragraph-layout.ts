@@ -43,7 +43,14 @@ export function dealWidthParagraph(
     let tablePageBreakBefore = false;
 
     // Need to create table before shaping....
-    if (children.length === 1 && children[0].nodeType === DataStreamTreeNodeType.TABLE) {
+    const resumed = ctx.resumeTableSlices != null && children.length === 1 && children[0].nodeType === DataStreamTreeNodeType.TABLE &&
+        ctx.resumeTableSlices.tableStart === children[0].startIndex
+        ? ctx.resumeTableSlices
+        : null;
+    if (resumed != null) {
+        // A layout that starts between two rows of the table (startLayoutFromMap): its slices from that row are laid out.
+        tableSkeleton = resumed.slices[0];
+    } else if (children.length === 1 && children[0].nodeType === DataStreamTreeNodeType.TABLE) {
         const firstCellParagraph = children[0].children[0]?.children[0]?.children[0]?.children[0];
         tablePageBreakBefore = firstCellParagraph != null &&
             viewModel.getParagraph(firstCellParagraph.endIndex)?.paragraphStyle?.pageBreakBefore === BooleanNumber.TRUE;

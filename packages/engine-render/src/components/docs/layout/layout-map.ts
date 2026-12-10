@@ -41,7 +41,15 @@ export const DOCUMENT_LAYOUT_MAP_VERSION = 1;
 /** Page size and margins: [pageWidth, pageHeight, marginTop, marginBottom, marginLeft, marginRight]. */
 export type DocumentLayoutMapGeometry = [number, number, number, number, number, number];
 
+/** A start between two rows of a table of the body that goes on from the page before (startLayoutFromMap). */
+export interface IDocumentLayoutMapRowStart extends Omit<ITableRowStart, 'opening' | 'keptWithParagraph'> {
+    /** The page the table starts on. */
+    tablePage: number;
+}
+
 export interface IDocumentLayoutMapStart {
+    /** Present for a start between two rows of a table: the table is the block, and goes on from this row. */
+    tableRow?: IDocumentLayoutMapRowStart;
     /** The section of the body and the index of the block in it (DataStreamTreeNode children). */
     section: number;
     block: number;
@@ -100,9 +108,41 @@ export interface IBodyBlockState {
 }
 
 /** The states recorded by the layout of a body, by the offset of the block they precede. */
+/**
+ * The state of the slices of a table of the body when a row is first measured (block/table.ts), the last pass of the
+ * table writing it down: what a layout from that row needs to lay out the following rows as the table did.
+ */
+export interface ITableRowStart {
+    row: number;
+    /** The room the table's slices were laid out for on its first page. */
+    room: number;
+    rowTop: number;
+    tableWidth: number;
+    remainHeight: number;
+    slicePageHeight?: number;
+    slicePageOffset?: number;
+    sliceRoom?: number;
+    rowOpensNextPage?: number;
+    repeatRowsHeight: number;
+    fromCurrentPage?: boolean;
+    /** The slice the row is measured in: its index, first row, number of rows and height. */
+    sliceIndex: number;
+    sliceFirstRow: number | null;
+    sliceRows: number;
+    sliceHeight: number;
+    /** Whether the table was measured whole before its slices (its rows can be taken whole), and had a page break. */
+    precomputed: boolean;
+    precomputedPageBreak: boolean;
+    /** The rows that open a page of their own and the rows kept with the paragraph after the table, in that pass. */
+    opening: number;
+    keptWithParagraph: boolean;
+}
+
 export interface IBodyBlockStates {
     viewModel: unknown;
     blocks: Map<number, IBodyBlockState>;
+    /** For each table of the body (by its start), the state when each of its rows is first measured. */
+    tableRows: Map<number, Map<number, ITableRowStart>>;
     /** The pages of the PAGEREF bookmarks the pass laid the body out with (it may change them in place after). */
     references?: Map<string, IPageReference>;
 }
@@ -111,7 +151,7 @@ const bodyBlockStates = new WeakMap<IDocumentSkeletonCached, IBodyBlockStates>()
 
 /** Starts recording the state before each top-level block of the body that `ctx` lays out. */
 export function recordBodyBlockStates(ctx: ILayoutContext): void {
-    const states: IBodyBlockStates = { viewModel: ctx.viewModel, blocks: new Map() };
+    const states: IBodyBlockStates = { viewModel: ctx.viewModel, blocks: new Map(), tableRows: new Map() };
     bodyBlockStates.set(ctx.skeleton, states);
     ctx.bodyBlockStates = states;
 }
@@ -197,4 +237,18 @@ export function matchesMapPage(page: IDocumentSkeletonPage, entry: IDocumentLayo
         page.ed === entry.ed &&
         page.pageNumber === entry.number &&
         JSON.stringify(getPageGeometry(page)) === JSON.stringify(geometry);
+}
+
+/** Records the state of a table of the body when one of its rows is first measured (layout-map.ts, ITableRowStart). */
+export function recordTableRowStart(ctx: ILayoutContext, tableStart: number, start: ITableRowStart): void {
+    const states = ctx.bodyBlockStates;
+    if (states == null || states.viewModel !== ctx.viewModel) {
+        return;
+    }
+    let rows = states.tableRows.get(tableStart);
+    if (rows == null) {
+        rows = new Map();
+        states.tableRows.set(tableStart, rows);
+    }
+    rows.set(start.row, start);
 }
