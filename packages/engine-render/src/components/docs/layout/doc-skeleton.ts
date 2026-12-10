@@ -5095,8 +5095,14 @@ export class DocumentSkeleton extends Skeleton {
             return true;
         }
 
-        if (state.interactionPageComplete) {
+        if (state.interactionPageComplete || state.anchorPublished) {
             return true;
+        }
+
+        // A pass laid out again for its fields publishes nothing before its end (_stepIncrementalLayout): looking
+        // for the page of the anchor in it, at every slice, finalized copies of all its pages again and again.
+        if (state.ctx.fieldCountCandidates != null) {
+            return false;
         }
 
         if (state.mode === 'continuous') {
@@ -6086,7 +6092,13 @@ export class DocumentSkeleton extends Skeleton {
         state.fieldRestartShownPageCount = Math.max(state.fieldRestartShownPageCount, state.lastPublishedPageCount);
         state.paginationRevision++;
         state.ctx = ctx;
+        state.fieldContext = undefined;
         state.cleanStart = undefined;
+        // as a first layout: no anchor to publish before the others, nothing of the layout before to meet
+        state.priorityAnchor = null;
+        state.priorityPageIndex = -1;
+        state.priorityPageEnd = null;
+        state.invalidation = null;
         state.sectionIndex = 0;
         state.paragraphIndex = 0;
         state.sectionInitialized = false;

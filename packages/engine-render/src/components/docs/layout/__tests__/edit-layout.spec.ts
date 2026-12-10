@@ -126,6 +126,12 @@ function insert(snapshot: IDocumentData, offset: number, text: string) {
     });
     shift(body.paragraphs);
     shift(body.sectionBreaks);
+    for (const range of body.customRanges ?? []) {
+        if (range.startIndex >= offset) {
+            range.startIndex += text.length;
+            range.endIndex += text.length;
+        }
+    }
     for (const table of body.tables ?? []) {
         if (table.startIndex >= offset) {
             table.startIndex += text.length;
@@ -394,6 +400,83 @@ describe('the layout of an edit', () => {
         expect([line.divides[1].st, line.divides[1].ed]).toEqual([st + 3, ed + 3]);
         skeleton.dispose();
     });
+
+    for (const [at, lines] of [['R1.0', 30], ['R3.0', 30], ['R3.0', 300]] as const) {
+        it(`costs no more than a layout of the edited document from its start when the edit moves pages of bookmarks (${lines} lines at ${at})`, () => {
+        // A table of contents whose PAGEREF fields show the pages of headings: lines added before the headings move
+        // them, and the end of the layout lays the document out again for the new pages, as calculate() does. That
+        // pass publishes nothing before its end; looking at every slice for the page of the anchor in it copied all
+        // its pages again and again.
+            const entries = 4;
+            let dataStream = '';
+            const customRanges: NonNullable<IDocumentData['body']>['customRanges'] = [];
+            for (let n = 1; n <= entries; n++) {
+                dataStream += `Capitolo ${n} `;
+                const start = dataStream.length;
+                dataStream += `${T.CUSTOM_RANGE_START}9${T.CUSTOM_RANGE_END}`;
+                customRanges.push({ rangeId: `field-${n}`, rangeType: CustomRangeType.FIELD, startIndex: start, endIndex: dataStream.length - 1, properties: { fieldType: 'PAGEREF', instruction: `PAGEREF _Toc${n} \\h` } });
+                dataStream += P;
+            }
+            for (let n = 1; n <= entries; n++) {
+                dataStream += Array.from({ length: 300 }, (_, k) => `R${n}.${k}${P}`).join('');
+                customRanges.push({ rangeId: `bookmark-${n}`, rangeType: CustomRangeType.BOOKMARK, startIndex: dataStream.length, endIndex: dataStream.length, properties: { name: `_Toc${n}` } });
+                dataStream += `Titolo ${n}${P}`;
+            }
+            dataStream += T.SECTION_BREAK;
+            const base = document(1, () => 1);
+            const snapshot: IDocumentData = {
+                ...base,
+                body: {
+                    dataStream,
+                    paragraphs: Array.from(dataStream).flatMap((token, startIndex) => token === P
+                        ? [{ startIndex, paragraphId: `p-${startIndex}`, paragraphStyle: base.body!.paragraphs![0].paragraphStyle }]
+                        : []),
+                    sectionBreaks: [{ startIndex: dataStream.length - 1, sectionId: 's' }],
+                    customRanges,
+                },
+                tableSource: {},
+            };
+            const layoutSteps = (skeleton: DocumentSkeleton, generation: number) => {
+                const started = performance.now();
+                let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+                for (let slice = 0; slice < 100_000 && !progress.complete; slice++) {
+                    progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+                }
+                expect(progress.complete).toBe(true);
+                return performance.now() - started;
+            };
+            const skeleton = skeletonOf(snapshot);
+            skeleton.calculate();
+            const offset = dataStream.indexOf(at);
+            const added = Array.from({ length: lines }, (_, line) => `added ${line}${P}`).join('');
+            const { next, invalidation } = insert(snapshot, offset, added);
+            next.body!.paragraphs!.push(...Array.from(added).flatMap((token, index) => token === P
+                ? [{ startIndex: offset + index, paragraphId: `a-${index}`, paragraphStyle: next.body!.paragraphs![0].paragraphStyle }]
+                : []));
+            next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+            skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+            const finishes = vi.spyOn(DocumentSkeleton.prototype as unknown as { _finishIncrementalLayout: () => void }, '_finishIncrementalLayout');
+            const advances = vi.spyOn(DocumentSkeleton.prototype as unknown as { _advanceIncrementalLayout: () => void }, '_advanceIncrementalLayout');
+            const editMs = layoutSteps(skeleton, skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: invalidation.newEnd, invalidation }));
+            const editPasses = finishes.mock.calls.length;
+            const editBlocks = advances.mock.calls.length;
+            finishes.mockClear();
+            advances.mockClear();
+            const scratch = skeletonOf(next);
+            const scratchMs = layoutSteps(scratch, scratch.startIncrementalLayout({ reason: 'initial' }));
+        // the passes and the blocks of a layout from the start of the edited document, and no more
+            expect(editPasses).toBeLessThanOrEqual(finishes.mock.calls.length);
+            expect(editBlocks).toBeLessThanOrEqual(advances.mock.calls.length);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getSkeletonData()!.pages.length).toBeGreaterThan(40);
+            expect(editMs).toBeLessThan(scratchMs * 1.5 + 200);
+            for (const target of [skeleton, scratch, fresh]) {
+                target.dispose();
+            }
+        });
+    }
 
     it('ends as calculate() after edits one after the other, each started before the last one ended', () => {
         const snapshot = document(60, () => 1);
