@@ -2720,6 +2720,7 @@ export class DocumentSkeleton extends Skeleton {
             const protectedPages = new Map<number, {
                 page: IDocumentSkeletonPage;
                 checkpoint: string;
+                content: string;
             }>();
             for (
                 let pageIndex = protectedPageRange.startPageIndex;
