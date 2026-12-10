@@ -28,6 +28,7 @@ import type {
 import type {
     IDocsCustomBlockRenderViewport,
     IDocumentLayoutPagePublication,
+    IDocumentLayoutPageRange,
     IDocumentLayoutSessionStartOptions,
     IDocumentLayoutStepResult,
     IFontLineMetrics,
@@ -142,6 +143,8 @@ export interface IDocLayoutStartRequest extends IDocLayoutMountIdentity {
     customRangePresentations?: IDocLayoutCustomRangePresentationEntry[];
     customRangePresentationPatch?: IDocLayoutCustomRangePresentationPatch;
     budgetMs: number;
+    /** The pages to send whole (IDocLayoutStartOptions.fullPageRanges); all of them when absent. */
+    fullPageRanges?: IDocumentLayoutPageRange[];
 }
 
 export interface IDocLayoutRecordPatch<T> {
@@ -188,6 +191,8 @@ export type IDocLayoutStartResult =
 export interface IDocLayoutStepRequest extends IDocLayoutMountIdentity {
     generation: number;
     budgetMs: number;
+    /** The pages to send whole from this request on (IDocLayoutStartOptions.fullPageRanges); unchanged when absent. */
+    fullPageRanges?: IDocumentLayoutPageRange[];
 }
 
 export interface IDocLayoutPageRequest extends IDocLayoutMountIdentity {
@@ -383,6 +388,11 @@ export interface IDocLayoutStartOptions {
     invalidation?: IDocumentLayoutSessionStartOptions['invalidation'];
     modernPageWidth?: number;
     modernHorizontalMargin?: number;
+    /**
+     * The pages the presentation shows or is about to show: the executor sends them whole, the others as placeholders
+     * (their size, where they start and end), which the presentation asks for with getLayoutPage. All whole when absent.
+     */
+    fullPageRanges?: IDocumentLayoutPageRange[];
 }
 
 export class DocLayoutExecutorService extends Disposable {

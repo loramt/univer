@@ -417,6 +417,30 @@ function hydrateColumnGroup(
     return group;
 }
 
+/**
+ * A page as a materialization placeholder needs it: its geometry, where it starts and ends, its stories, without its
+ * flow. An executor sends it for a page the presentation does not show, which asks for the whole page when it does.
+ */
+export function serializeDocumentSkeletonPagePlaceholder(source: IDocumentSkeletonPage): IDocumentSkeletonPagePatch {
+    const {
+        sections: _sections,
+        notes: _notes,
+        noteDecorations: _noteDecorations,
+        skeDrawings: _skeDrawings,
+        skeTables: _skeTables,
+        skeColumnGroups: _skeColumnGroups,
+        ...geometry
+    } = withoutParent(source);
+    return {
+        ...geometry,
+        isMaterializationPlaceholder: true,
+        sections: [],
+        skeDrawings: [],
+        skeTables: [],
+        skeColumnGroups: [],
+    };
+}
+
 export function hydrateDocumentSkeletonPage(
     source: IDocumentSkeletonPagePatch,
     parent?: IDocumentSkeletonCached | IDocumentSkeletonRow | IDocumentSkeletonColumnGroupColumn,

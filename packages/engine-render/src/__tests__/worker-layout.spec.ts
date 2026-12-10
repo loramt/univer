@@ -1362,6 +1362,69 @@ describe('worker document layout session', () => {
         localeService.dispose();
     });
 
+    it('sends whole only the pages the presentation shows, the others as placeholders it asks for', () => {
+        mockWorkerCanvas();
+        const dataModel = createDocumentModelWithStyle(`${'Placeholder page content '.repeat(600)}\r`, {});
+        dataModel.updateDocumentStyle({ documentFlavor: DocumentFlavor.TRADITIONAL });
+        dataModel.updateDocumentDataPageSize(240, 180);
+        const localeService = new LocaleService();
+        const session = new DocumentLayoutSession(dataModel, localeService);
+        const targetModel = new DocumentDataModel(structuredClone(dataModel.getSnapshot()));
+        const targetSkeleton = DocumentSkeleton.create(new DocumentViewModel(targetModel), new LocaleService());
+        const reference = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(dataModel.getSnapshot()))), new LocaleService());
+        reference.calculate();
+        const pageCount = reference.getSkeletonData()!.pages.length;
+        expect(pageCount).toBeGreaterThan(12);
+
+        targetSkeleton.beginExternalLayout({ reason: 'initial' });
+        session.setFullPageRanges([{ startPageIndex: 0, endPageIndex: 1 }]);
+        const generation = session.start({ reason: 'initial' });
+        let result = session.step(generation, 1_000);
+        const whole = new Set<number>();
+        const placeholders = new Set<number>();
+        for (let step = 0; step < 2_000; step++) {
+            if (result.publication?.kind === 'page') {
+                const full = result.publication.pages.filter((page) => !page.page.isMaterializationPlaceholder);
+                expect(full.length).toBeLessThanOrEqual(4);
+                for (const page of result.publication.pages) {
+                    (page.page.isMaterializationPlaceholder ? placeholders : whole).add(page.pageIndex);
+                    if (page.page.isMaterializationPlaceholder) {
+                        expect(page.page.sections).toHaveLength(0);
+                    }
+                }
+                targetSkeleton.applyLayoutPublication(result.publication, result.progress);
+            }
+            if (result.progress.complete) {
+                break;
+            }
+            result = session.step(generation, 1_000);
+        }
+
+        expect(result.progress.complete).toBe(true);
+        expect([...whole].every((pageIndex) => pageIndex <= 1)).toBe(true);
+        expect(placeholders.size).toBe(pageCount - 2);
+        const pages = targetSkeleton.getSkeletonData()!.pages;
+        expect(pages).toHaveLength(pageCount);
+        expect(pages.slice(2).every((page) => page.isMaterializationPlaceholder)).toBe(true);
+        // a placeholder has the size, the start and the end of its page
+        expect(pages[7].pageHeight).toBe(reference.getSkeletonData()!.pages[7].pageHeight);
+        expect([pages[7].st, pages[7].ed]).toEqual([reference.getSkeletonData()!.pages[7].st, reference.getSkeletonData()!.pages[7].ed]);
+        // the page asks for it when it shows it, and gets it whole
+        const asked = session.getPage(7)!;
+        expect(asked.page.isMaterializationPlaceholder).not.toBe(true);
+        targetSkeleton.applyLayoutPagePublication(asked, { startPageIndex: 7, endPageIndex: 7 });
+        expect(normalizeSkeleton(targetSkeleton.getSkeletonData()!.pages[7].sections)).toEqual(
+            normalizeSkeleton(reference.getSkeletonData()!.pages[7].sections)
+        );
+
+        session.dispose();
+        targetSkeleton.dispose();
+        reference.dispose();
+        dataModel.dispose();
+        targetModel.dispose();
+        localeService.dispose();
+    });
+
     it('replaces at completion a protected page whose text changed in the same geometry', () => {
         mockWorkerCanvas();
         const dataModel = createDocumentModelWithStyle(`${'Protected page content '.repeat(120)}\r`, {});

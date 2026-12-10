@@ -24,6 +24,7 @@ import type {
 import type {
     DocumentLayoutReason,
     DocumentSkeleton,
+    IDocumentLayoutPageRange,
     IDocumentLayoutProgress,
     IDocumentLayoutProtectedRange,
 } from '@univerjs/engine-render';
@@ -32,7 +33,7 @@ import { DocLayoutSessionStatus } from '@univerjs/docs';
 
 const FOREGROUND_BUDGET_MS = 8;
 const WORKER_FOREGROUND_BUDGET_MS = 32;
-const WORKER_BACKGROUND_BUDGET_MS = 128;
+const WORKER_BACKGROUND_BUDGET_MS = 64;
 const BACKGROUND_BUDGET_MS = 12;
 const BACKGROUND_YIELD_MS = 4;
 const BACKGROUND_RESUME_DELAY_MS = 4;
@@ -137,6 +138,10 @@ interface IScheduledWorkerLayout extends IScheduledLayoutBase {
     executorService: DocLayoutSchedulingExecutor;
     preserveCompletedLayout: boolean;
     options: IDocLayoutStartOptions;
+    /** The pages the presentation shows or is about to show, sent whole by the Worker (IDocLayoutStartOptions). */
+    fullPageRanges: (() => IDocumentLayoutPageRange[] | undefined) | null;
+    /** Set when the user interacts: the next request waits for the resume delay instead of following at once. */
+    backgroundDeferred: boolean;
     generation: number | null;
     modelRevision: number | null;
     metricsRevision: number | null;
@@ -289,7 +294,8 @@ export class DocLayoutCoordinatorService extends Disposable {
         protectedRange: IDocumentLayoutProtectedRange | undefined,
         callbacks: IDocLayoutCoordinatorCallbacks,
         onError: (error: unknown) => void,
-        preserveCompletedLayout = false
+        preserveCompletedLayout = false,
+        fullPageRanges: (() => IDocumentLayoutPageRange[] | undefined) | null = null
     ): void {
         this.cancel();
         const previousMount = this._workerMount;
@@ -336,6 +342,8 @@ export class DocLayoutCoordinatorService extends Disposable {
             executorService,
             preserveCompletedLayout,
             options,
+            fullPageRanges,
+            backgroundDeferred: false,
             generation: null,
             modelRevision: null,
             metricsRevision: null,
@@ -383,6 +391,7 @@ export class DocLayoutCoordinatorService extends Disposable {
 
         scheduledLayout.nextBackgroundDelayMs = scheduledLayout.backgroundResumeDelayMs;
         if (scheduledLayout.executor === 'worker') {
+            scheduledLayout.backgroundDeferred = true;
             // Worker computation does not block the Main thread. More importantly,
             // its transport cursor advances before the visual-frame publication is
             // committed. Cancelling that pending publication here would drop a page
@@ -511,7 +520,12 @@ export class DocLayoutCoordinatorService extends Disposable {
         // requestIdleCallback directly can consume every idle period while a long
         // document is opening, leaving input and browser tasks with no useful gap.
         const delay = this._scheduledLayout.nextBackgroundDelayMs;
-        this._scheduledLayout.nextBackgroundDelayMs = BACKGROUND_YIELD_MS;
+        // The Worker lays out away from the page: between two of its requests the page only commits the publication
+        // in a visual frame, which already yields to input. A delay of its own left the Worker idle.
+        this._scheduledLayout.nextBackgroundDelayMs = this._scheduledLayout.executor === 'worker' ? 0 : BACKGROUND_YIELD_MS;
+        if (this._scheduledLayout.executor === 'worker') {
+            this._scheduledLayout.backgroundDeferred = false;
+        }
         this._fallbackTimerId = setTimeout(() => {
             this._fallbackTimerId = null;
             const scheduledLayout = this._scheduledLayout;
@@ -756,22 +770,36 @@ export class DocLayoutCoordinatorService extends Disposable {
             return;
         }
 
-        const result = await scheduledLayout.executorService.stepLayout({
-            ...this._getWorkerIdentity(scheduledLayout),
-            generation: this._getWorkerGeneration(scheduledLayout),
-            budgetMs,
-        });
-        this._assertWorkerResultIdentity(scheduledLayout, result);
-        this._assertWorkerResultRevisions(scheduledLayout, result, 'step');
-        if (this._scheduledLayout !== scheduledLayout || result.progress.cancelled) {
-            return;
-        }
+        let pending = this._requestWorkerStep(scheduledLayout, budgetMs);
+        while (true) {
+            const result = await pending;
+            this._assertWorkerResultIdentity(scheduledLayout, result);
+            this._assertWorkerResultRevisions(scheduledLayout, result, 'step');
+            if (this._scheduledLayout !== scheduledLayout || result.progress.cancelled) {
+                return;
+            }
 
-        if (!await this._publishWorkerResult(scheduledLayout, result)) {
-            return;
-        }
-        if (result.progress.complete) {
-            return;
+            // Once the anchor is on the page, the Worker lays out the next slice while the page commits this one in
+            // a visual frame: it never waits for the page. Input, or an interaction that deferred the background
+            // work, stops the pipeline at this publication.
+            const next = !result.progress.complete &&
+                result.progress.anchorReady &&
+                !scheduledLayout.backgroundDeferred &&
+                !hasPendingUserInput()
+                ? this._requestWorkerStep(scheduledLayout, WORKER_BACKGROUND_BUDGET_MS)
+                : null;
+            // a request the page no longer waits for fails with the layout it belonged to
+            next?.catch(() => undefined);
+            if (!await this._publishWorkerResult(scheduledLayout, result)) {
+                return;
+            }
+            if (result.progress.complete) {
+                return;
+            }
+            if (next == null || this._scheduledLayout !== scheduledLayout) {
+                break;
+            }
+            pending = next;
         }
 
         if (scheduledLayout.anchorReady) {
@@ -781,13 +809,27 @@ export class DocLayoutCoordinatorService extends Disposable {
         }
     }
 
+    private _requestWorkerStep(scheduledLayout: IScheduledWorkerLayout, budgetMs: number): Promise<IDocLayoutStepResult> {
+        return scheduledLayout.executorService.stepLayout({
+            ...this._getWorkerIdentity(scheduledLayout),
+            ...this._getFullPageRanges(scheduledLayout),
+            generation: this._getWorkerGeneration(scheduledLayout),
+            budgetMs,
+        });
+    }
+
+    private _getFullPageRanges(scheduledLayout: IScheduledWorkerLayout): { fullPageRanges?: IDocumentLayoutPageRange[] } {
+        const ranges = scheduledLayout.fullPageRanges?.();
+        return ranges == null ? {} : { fullPageRanges: ranges };
+    }
+
     private async _startWorkerLayout(
         scheduledLayout: IScheduledWorkerLayout,
         budgetMs: number
     ): Promise<boolean> {
         const startResult = await scheduledLayout.executorService.startLayout(
             this._getWorkerIdentity(scheduledLayout),
-            scheduledLayout.options,
+            { ...scheduledLayout.options, ...this._getFullPageRanges(scheduledLayout) },
             budgetMs
         );
         if (this._scheduledLayout !== scheduledLayout) {
@@ -844,6 +886,7 @@ export class DocLayoutCoordinatorService extends Disposable {
 
         const backlogResult = await scheduledLayout.executorService.publishBacklog({
             ...this._getWorkerIdentity(scheduledLayout),
+            ...this._getFullPageRanges(scheduledLayout),
             generation: this._getWorkerGeneration(scheduledLayout),
         });
         this._assertWorkerResultIdentity(scheduledLayout, backlogResult);

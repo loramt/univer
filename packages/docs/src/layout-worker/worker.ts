@@ -49,7 +49,6 @@ import { DOCS_LAYOUT_WORKER_CHANNEL, DOCS_LAYOUT_WORKER_PROTOCOL_VERSION } from 
 
 const FONT_PROBE_CONTENT = 'Univer 文档 Worker 0123456789';
 const FONT_PROBE_STYLE = '16px Arial';
-const WORKER_LAYOUT_INTERRUPT_INTERVAL = 8;
 
 function yieldForWorkerMessage(): Promise<void> {
     return new Promise((resolve) => {
@@ -279,6 +278,7 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
             mount.metricsRevision = request.metricsRevision;
             mount.viewportEpoch = request.viewportEpoch;
         }
+        mount.layoutSession.setFullPageRanges(request.fullPageRanges ?? null);
         const generation = mount.layoutSession.start({
             waitForHyphenationPatterns: true,
             reason: request.reason,
@@ -383,12 +383,18 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
     async stepLayout(request: IDocLayoutStepRequest): Promise<IDocLayoutStepResult> {
         const session = this._getSession(request.unitId);
         const mount = this._getLayoutMount(session, request);
+        if (request.fullPageRanges !== undefined) {
+            mount.layoutSession.setFullPageRanges(request.fullPageRanges);
+        }
         return await this._runLayoutStep(session, mount, request.generation, request.budgetMs);
     }
 
     async publishBacklog(request: Omit<IDocLayoutStepRequest, 'budgetMs'>): Promise<IDocLayoutStepResult> {
         const session = this._getSession(request.unitId);
         const mount = this._getLayoutMount(session, request);
+        if (request.fullPageRanges !== undefined) {
+            mount.layoutSession.setFullPageRanges(request.fullPageRanges);
+        }
         return this._runWithCustomBlockViewports(session, mount, () => ({
             ...mount.layoutSession.publishBacklog(request.generation),
             unitId: request.unitId,
@@ -500,7 +506,9 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
         budgetMs: number
     ): Promise<IDocLayoutStepResult> {
         const result = this._runWithCustomBlockViewports(session, mount, () => ({
-            ...mount.layoutSession.step(generation, budgetMs, WORKER_LAYOUT_INTERRUPT_INTERVAL),
+            // The budget of the request bounds the step: a fixed count of blocks made every request a few milliseconds
+            // of layout, and the Worker waited for the page between thousands of them.
+            ...mount.layoutSession.step(generation, budgetMs),
             unitId: session.dataModel.getUnitId(),
             mountId: mount.mountId,
             mountEpoch: mount.mountEpoch,

@@ -18,11 +18,11 @@
 
 import type { IDocLayoutMountIdentity, IDocLayoutStartResult } from '@univerjs/docs';
 import type { IDocumentLayoutProgress } from '@univerjs/engine-render';
-import type { DocumentLayoutSchedulingSkeleton } from '../doc-layout-coordinator.service';
 import { createDocumentModelWithStyle, DocumentFlavor, LocaleService, Univer } from '@univerjs/core';
 import { DocLayoutSessionStatus } from '@univerjs/docs';
 import { DocumentSkeleton, DocumentViewModel } from '@univerjs/engine-render';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DocumentLayoutSchedulingSkeleton } from '../doc-layout-coordinator.service';
 import { DocLayoutCoordinatorService } from '../doc-layout-coordinator.service';
 
 function createProgress(overrides: Partial<IDocumentLayoutProgress>): IDocumentLayoutProgress {
@@ -96,6 +96,62 @@ describe('DocLayoutCoordinatorService', () => {
             skeleton.dispose();
             univer.dispose();
         }
+    });
+
+    it('lets the Worker lay out the next slice while the page commits one, and names the pages it shows', async () => {
+        // the visual frames of the page, run by the test
+        const frames: Array<() => void> = [];
+        const coordinator = new DocLayoutCoordinatorService((callback) => {
+            frames.push(callback);
+            return () => undefined;
+        });
+        let identity: IDocLayoutMountIdentity;
+        let steps = 0;
+        const step = (overrides: Partial<IDocumentLayoutProgress>) => ({
+            ...identity,
+            modelRevision: 1,
+            metricsRevision: 1,
+            publication: null,
+            progress: createProgress({ anchorReady: true, didPublish: true, ...overrides }),
+        });
+        const executor = {
+            startLayout: vi.fn(async (request: IDocLayoutMountIdentity): Promise<IDocLayoutStartResult> => {
+                identity = request;
+                return { status: DocLayoutSessionStatus.ACCEPTED, step: step({}) };
+            }),
+            publishBacklog: vi.fn(async () => step({ didPublish: false })),
+            stepLayout: vi.fn(async () => step({ complete: ++steps === 3 })),
+            getLayoutPage: vi.fn(),
+            cancelLayout: vi.fn(async () => {}),
+            disposeLayoutMount: vi.fn(async () => {}),
+        };
+        const skeleton = { beginExternalLayout: vi.fn(), cancelExternalLayout: vi.fn() };
+        const onComplete = vi.fn();
+        const onError = vi.fn();
+        const shown = [{ startPageIndex: 0, endPageIndex: 4 }];
+        coordinator.scheduleWorker('unit', skeleton, executor, { reason: 'initial' }, undefined, { onProgress: vi.fn(), onComplete }, onError, false, () => shown);
+        const flush = async () => {
+            await vi.advanceTimersByTimeAsync(10);
+            while (frames.length > 0) {
+                frames.shift()!();
+                await vi.advanceTimersByTimeAsync(0);
+            }
+        };
+        await vi.advanceTimersByTimeAsync(0);
+        expect(executor.startLayout).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ fullPageRanges: shown }), expect.any(Number));
+        await flush();
+        // the first background slice: its result waits for a frame, and the next request is already with the Worker
+        await vi.advanceTimersByTimeAsync(10);
+        expect(frames).toHaveLength(1);
+        expect(executor.stepLayout).toHaveBeenCalledTimes(2);
+        expect(executor.stepLayout).toHaveBeenLastCalledWith(expect.objectContaining({ fullPageRanges: shown }));
+        while (!onComplete.mock.calls.length && (frames.length > 0 || coordinator.hasScheduledLayout())) {
+            await flush();
+        }
+        expect(onComplete).toHaveBeenCalledTimes(1);
+        expect(executor.stepLayout).toHaveBeenCalledTimes(3);
+        expect(onError).not.toHaveBeenCalled();
+        coordinator.dispose();
     });
 
     it('keeps completed Main geometry while Worker synchronizes its revision', async () => {

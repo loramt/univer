@@ -29,6 +29,7 @@ import type {
 import type {
     DocumentLayoutReason,
     IDocumentLayoutInvalidation,
+    IDocumentLayoutPageRange,
     IDocumentLayoutProgress,
 } from './components/docs/layout/document-layout-types';
 import { DocumentSkeleton } from './components/docs/layout/doc-skeleton';
@@ -36,10 +37,13 @@ import {
     hydrateDocumentSkeletonPage,
     serializeDocumentSkeletonContinuousBlock,
     serializeDocumentSkeletonPage,
+    serializeDocumentSkeletonPagePlaceholder,
 } from './components/docs/layout/document-layout-page-patch';
 import { DocumentViewModel } from './components/docs/view-model/document-view-model';
 
 const MAX_PAGES_PER_PUBLICATION = 4;
+/** The placeholders a publication sends at most besides its whole pages: a few bytes each. */
+const MAX_PLACEHOLDER_PAGES_PER_PUBLICATION = 256;
 
 export interface IDocumentLayoutSessionStartOptions {
     reason?: DocumentLayoutReason;
@@ -82,6 +86,11 @@ export class DocumentLayoutSession extends Disposable {
     private _pendingPaginatedCompletion: IDocumentLayoutProgress | null = null;
     /** Pages already sent that the layout changed afterwards: they are sent again with the next publication. */
     private readonly _revisedPageIndexes = new Set<number>();
+    /**
+     * The pages the presentation shows or is about to show (setFullPageRanges): sent whole, the others as placeholders,
+     * which it asks for with getPage. Null sends every page whole.
+     */
+    private _fullPageRanges: IDocumentLayoutPageRange[] | null = null;
 
     constructor(dataModel: DocumentDataModel, localeService: LocaleService) {
         super();
@@ -136,6 +145,44 @@ export class DocumentLayoutSession extends Disposable {
             return this._publishPaginatedCompletionBacklog();
         }
         return this._collectPublications(this._skeleton.publishIncrementalLayoutBacklog(generation));
+    }
+
+    /**
+     * The pages to send whole from now on: those the presentation shows or is about to show. The others go as
+     * placeholders (their size, where they start and end), four whole pages and up to 256 placeholders a publication.
+     */
+    setFullPageRanges(ranges: readonly IDocumentLayoutPageRange[] | null): void {
+        this._fullPageRanges = ranges == null ? null : ranges.map(({ startPageIndex, endPageIndex }) => ({ startPageIndex, endPageIndex }));
+    }
+
+    private _isFullPage(pageIndex: number): boolean {
+        return this._fullPageRanges == null ||
+            this._fullPageRanges.some((range) => pageIndex >= range.startPageIndex && pageIndex <= range.endPageIndex);
+    }
+
+    private _serializePage(pageIndex: number, page: IDocumentSkeletonPage): IDocumentSkeletonPagePatch {
+        return this._isFullPage(pageIndex)
+            ? serializeDocumentSkeletonPage(page, true)
+            : serializeDocumentSkeletonPagePlaceholder(page);
+    }
+
+    /** Where a publication from `from` ends, before `limit`: after at most four whole pages and 256 placeholders. */
+    private _publicationEnd(from: number, limit: number): number {
+        if (this._fullPageRanges == null) {
+            return Math.min(limit, from + MAX_PAGES_PER_PUBLICATION);
+        }
+        let whole = 0;
+        let end = from;
+        while (end < limit && end - from < MAX_PAGES_PER_PUBLICATION + MAX_PLACEHOLDER_PAGES_PER_PUBLICATION) {
+            if (this._isFullPage(end)) {
+                if (whole === MAX_PAGES_PER_PUBLICATION) {
+                    break;
+                }
+                whole++;
+            }
+            end++;
+        }
+        return end;
     }
 
     getPage(pageIndex: number): IDocumentLayoutPagePublication | null {
@@ -231,7 +278,7 @@ export class DocumentLayoutSession extends Disposable {
         // stable pages so a long document does not require one visual frame per
         // page. Keep the priority-anchor publication separate and bound hydration.
         while (progress.mode === 'paginated' && !progress.complete && !progress.didPublishAnchor &&
-            progress.publishedPageCount < Math.min(this._lastPublishedPageCount + MAX_PAGES_PER_PUBLICATION, progress.pageCount - 1)) {
+            progress.publishedPageCount < this._publicationEnd(this._lastPublishedPageCount, progress.pageCount - 1)) {
             const next = this._skeleton.publishIncrementalLayoutBacklog(progress.generation);
             if (!next.didPublish || next.cancelled) {
                 break;
@@ -262,7 +309,9 @@ export class DocumentLayoutSession extends Disposable {
         }
         const publishedPageCount = Math.min(
             completion.publishedPageCount,
-            this._lastPublishedPageCount + (completion.didPublishAnchor && !this._didPublishEditAnchor ? 1 : MAX_PAGES_PER_PUBLICATION)
+            completion.didPublishAnchor && !this._didPublishEditAnchor
+                ? this._lastPublishedPageCount + 1
+                : this._publicationEnd(this._lastPublishedPageCount, completion.publishedPageCount)
         );
         const complete = publishedPageCount === completion.publishedPageCount;
         const progress: IDocumentLayoutProgress = {
@@ -321,7 +370,7 @@ export class DocumentLayoutSession extends Disposable {
         // they go a few at a time, as a backlog does, not all in one message.
         const endPageIndex = progress.complete || publishEditAnchor
             ? progress.publishedPageCount
-            : Math.min(progress.publishedPageCount, this._lastPublishedPageCount + MAX_PAGES_PER_PUBLICATION);
+            : this._publicationEnd(this._lastPublishedPageCount, progress.publishedPageCount);
         if (endPageIndex !== progress.publishedPageCount) {
             progress = { ...progress, publishedPageCount: endPageIndex };
         }
@@ -332,7 +381,7 @@ export class DocumentLayoutSession extends Disposable {
             .slice(startPageIndex, endPageIndex)
             .map((page, offset): IDocumentLayoutPagePublication => ({
                 pageIndex: startPageIndex + offset,
-                page: serializeDocumentSkeletonPage(page, true),
+                page: this._serializePage(startPageIndex + offset, page),
             }));
         // The pages sent before that the layout changed since, a few with each publication and the rest with the last.
         const revised = [...this._revisedPageIndexes]
@@ -343,7 +392,7 @@ export class DocumentLayoutSession extends Disposable {
             this._revisedPageIndexes.delete(pageIndex);
             const page = skeletonData.pages[pageIndex];
             if (page != null) {
-                pages.push({ pageIndex, page: serializeDocumentSkeletonPage(page, true) });
+                pages.push({ pageIndex, page: this._serializePage(pageIndex, page) });
             }
         }
         this._lastPublishedPageCount = Math.max(this._lastPublishedPageCount, endPageIndex);

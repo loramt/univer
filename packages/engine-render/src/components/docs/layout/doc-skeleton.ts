@@ -3069,7 +3069,18 @@ export class DocumentSkeleton extends Skeleton {
                 // window stays behind the presentation barrier, while canonical pages
                 // beyond that window remain independent and can publish progressively.
                 // Completion replaces only the protected divergent pages atomically.
-                if (protectedPage != null && protectedPages != null) {
+                if (pagePublication.page.isMaterializationPlaceholder === true) {
+                    // A page the executor sent without its flow, as the presentation does not show it: a protected
+                    // page keeps what Main laid out, another becomes a placeholder, laid out when it is asked for.
+                    if (protectedPage == null) {
+                        skeletonData.pages[pagePublication.pageIndex] = hydrateDocumentSkeletonPageMaterializationPlaceholder(
+                            pagePublication.page,
+                            skeletonData
+                        );
+                    } else {
+                        skeletonData.pages[pagePublication.pageIndex] = protectedPage.page;
+                    }
+                } else if (protectedPage != null && protectedPages != null) {
                     skeletonData.pages[pagePublication.pageIndex] = protectedPage.page;
                     if (
                         protectedPage.checkpoint !==

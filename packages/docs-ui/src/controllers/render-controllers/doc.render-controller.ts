@@ -1098,7 +1098,15 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             const materializedPageRange = progress.mode === 'paginated'
                 ? this._resolveMaterializedPageRange(skeleton, progress.publishedPageCount)
                 : undefined;
-            return skeleton.applyLayoutPublication(publication, progress, materializedPageRange);
+            const result = skeleton.applyLayoutPublication(publication, progress, materializedPageRange);
+            // A page of the window that arrived as a placeholder (the window moved after the request) is asked for.
+            if (
+                materializedPageRange != null &&
+                skeleton.getSkeletonData()?.pages.slice(materializedPageRange.startPageIndex, materializedPageRange.endPageIndex + 1).some((page) => page.isMaterializationPlaceholder)
+            ) {
+                this._queueMaterializedPageRange(materializedPageRange);
+            }
+            return result;
         } finally {
             this._docLayoutExecutorService.recordHydrationDuration(
                 unitId,
@@ -1180,8 +1188,28 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                 error,
                 preserveCompletedLayout
             ),
-            preserveCompletedLayout
+            preserveCompletedLayout,
+            () => this._resolveWorkerFullPageRanges(skeleton, protectedRange)
         );
+    }
+
+    /**
+     * The pages the Worker sends whole: those the page shows or is about to show (the materialised window) and those
+     * Main protects; the others arrive as placeholders and are asked for when they come into view. Undefined, every
+     * page whole, where pages are not materialised (Modern documents).
+     */
+    private _resolveWorkerFullPageRanges(
+        skeleton: DocumentSkeleton,
+        protectedRange: IDocumentLayoutProtectedRange | undefined
+    ): IDocumentLayoutPageRange[] | undefined {
+        const pages = skeleton.getSkeletonData()?.pages;
+        const window = this._resolveMaterializedPageRange(skeleton, pages?.length);
+        if (window == null) {
+            return undefined;
+        }
+        return protectedRange?.mode === 'paginated'
+            ? [window, { startPageIndex: protectedRange.startPageIndex, endPageIndex: protectedRange.endPageIndex }]
+            : [window];
     }
 
     private _handleWorkerLayoutFailure(
