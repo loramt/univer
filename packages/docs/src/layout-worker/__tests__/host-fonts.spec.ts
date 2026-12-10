@@ -183,18 +183,38 @@ describe('host fonts of the document layout Worker client', () => {
         });
         // the client is starting its first Worker
         await Promise.resolve();
-        expect(service._withHostFonts({}).hostFontState).toBe('fonts-1@1');
+        const first = service._withHostFonts({}).hostFontState as string;
+        const epoch = Number(first.split('@')[1]);
+        expect(first).toBe(`fonts-1@${epoch}`);
         expect(service._withHostFonts({}).hostFontState).toBeUndefined();
         revision = 2;
-        expect(service._withHostFonts({}).hostFontState).toBe('fonts-2@1');
+        expect(service._withHostFonts({}).hostFontState).toBe(`fonts-2@${epoch}`);
         expect(service._withHostFonts({}).hostFontState).toBeUndefined();
 
         // A new Worker (recover) receives the current state again, under a new epoch.
         service._replaceRuntime().catch(() => undefined);
         await Promise.resolve();
-        expect(service._withHostFonts({}).hostFontState).toBe('fonts-2@2');
-        expect(captures).toEqual([1, 1, 2]);
+        expect(service._withHostFonts({}).hostFontState).toBe(`fonts-2@${epoch + 1}`);
+        expect(captures).toEqual([epoch, epoch, epoch + 1]);
         service.dispose();
+    });
+
+    it('names every Worker of the page by its own epoch, also those of an editor mounted after another one', async () => {
+        const epochs: number[] = [];
+        const source = { revision: () => 1, capture: (epoch: number) => {
+            epochs.push(epoch);
+            return epoch;
+        } };
+        // an editor, closed; then another one in the same page
+        const firstEditor = client(source);
+        await Promise.resolve();
+        firstEditor._withHostFonts({});
+        firstEditor.dispose();
+        const secondEditor = client(source);
+        await Promise.resolve();
+        expect(secondEditor._withHostFonts({}).hostFontState).toBeDefined();
+        expect(new Set(epochs).size).toBe(2);
+        secondEditor.dispose();
     });
 
     it('sends nothing without a host font source', () => {

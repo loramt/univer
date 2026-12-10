@@ -51,6 +51,12 @@ import { DocsLayoutWorkerPerformanceTracker } from './performance-tracker';
 import { DOCS_LAYOUT_WORKER_CHANNEL, DOCS_LAYOUT_WORKER_PROTOCOL_VERSION } from './protocol';
 
 const FONT_METRICS_TOLERANCE = 1;
+/**
+ * Counts the Workers started in this realm, by every client: the epoch a host font source receives (capture) names one
+ * Worker, also across the editors a page mounts one after the other, whose clients would otherwise count from 1 again
+ * and be told that a new Worker had received what an earlier one had.
+ */
+let workerEpochs = 0;
 
 export class DocsLayoutWorkerCapabilityError extends Error {
     constructor(message: string) {
@@ -241,7 +247,7 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
     private async _replaceRuntime(): Promise<void> {
         this._initialized = false;
         this._disposeRuntime();
-        this._runtimeEpoch++;
+        this._runtimeEpoch = ++workerEpochs;
         this._sentHostFontRevision = null;
         await this._withTimeout(this._fontLoader.load(this._fontFaces), 'load rendering fonts');
         this.ensureNotDisposed();
