@@ -2214,6 +2214,8 @@ describe('doc render controller', () => {
     });
 
     it('marks layout-metadata-only mutations as safe for structural tail reuse', () => {
+        // a complete baseline of laid-out pages: one with placeholders (the pages a Worker did not materialise) would
+        // be laid out on the page, and goes to the Worker
         const { commandCallbacks, controller, skeletonManager } = createControllerFixture({
             pages: [
                 {
@@ -2225,7 +2227,6 @@ describe('doc render controller', () => {
                     skeTables: new Map(),
                 },
                 {
-                    isMaterializationPlaceholder: true,
                     marginTop: 0,
                     pageWidth: 640,
                     pageHeight: 900,

@@ -431,6 +431,33 @@ const DRAWING_METADATA_FIELDS = new Set(['title', 'description']);
  * never participates in layout, regardless of wrapping mode. Every uncertain case
  * remains conservative and reflows.
  */
+/**
+ * Whether a mutation changes only the custom decorations of a story (the highlights of comments): they are painted
+ * when a page is drawn (custom-decoration-paint.ts), not laid out, and the pages need only to be drawn again.
+ */
+export function isDecorationOnlyMutation(actions: JSONXActions): boolean {
+    if (actions == null || !Array.isArray(actions) || actions.length === 0) {
+        return false;
+    }
+    let sawComponent = false;
+    let decorationsOnly = true;
+    try {
+        const cursor = JSON1.type.readCursor(actions);
+        cursor.traverse(null, () => {
+            sawComponent = true;
+            const path = cursor.getPath();
+            // the body, or a header, footer or note's body
+            const at = path.indexOf('body');
+            if (at < 0 || path[at + 1] !== 'customDecorations') {
+                decorationsOnly = false;
+            }
+        });
+    } catch {
+        return false;
+    }
+    return sawComponent && decorationsOnly;
+}
+
 export function doesDocMutationRequireLayout(
     actions: JSONXActions,
     drawings: Record<string, IDocDrawingBase> | undefined
@@ -1869,6 +1896,12 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             }
 
             const snapshot = this._context.unit.getSnapshot();
+            if (isDecorationOnlyMutation(params.actions)) {
+                // painted, not laid out: the pages are drawn again, none is laid out (with a Worker, the placeholder
+                // pages would otherwise be laid out on the page)
+                this._markDocumentRenderDirty();
+                return;
+            }
             if (!doesDocMutationRequireLayout(params.actions, snapshot.drawings)) {
                 return;
             }
@@ -1928,7 +1961,9 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                     skeleton?.hasCompleteLayout() &&
                     skeleton.getLayoutProgress() == null &&
                     pages != null && pages.length > 0 &&
-                    pages.every((page) => !page.isLayoutPlaceholder) &&
+                    // a baseline of placeholder pages (the Worker materialises only the pages in view) would be laid
+                    // out on the page, page after page
+                    pages.every((page) => !page.isLayoutPlaceholder && !page.isMaterializationPlaceholder) &&
                     affectedPagesAreMaterialized
                 ) {
                     // Initial pagination may have completed entirely on Main, before
