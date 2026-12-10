@@ -511,6 +511,43 @@ describe('DocDrawingUpdateRenderController', () => {
         expect(getShape('body-drawing').setOpacity).toHaveBeenLastCalledWith(0.5);
     });
 
+    it.each([DrawingTypeEnum.DRAWING_IMAGE, DrawingTypeEnum.DRAWING_OLE])('keeps a picture that does not allow transforms selectable after the focus of the document changes (%s)', (drawingType) => {
+        // the pictures of a Word document come with allowTransform false: drawn, they take clicks; an edit then changes
+        // the focus of the document, and a click on the picture after it must still select it
+        const { editAreaChange$, getShape, scene, setEditArea } = createController({
+            drawings: {
+                'body-drawing': {
+                    drawingId: 'body-drawing',
+                    drawingType,
+                    allowTransform: false,
+                    isMultiTransform: BooleanNumber.FALSE,
+                },
+            },
+        });
+        expect(scene.attachTransformerTo).toHaveBeenCalledWith(getShape('body-drawing'));
+        scene.attachTransformerTo.mockClear();
+        setEditArea(DocumentEditArea.HEADER);
+        editAreaChange$.next();
+        setEditArea(DocumentEditArea.BODY);
+        editAreaChange$.next();
+        expect(scene.attachTransformerTo).toHaveBeenLastCalledWith(getShape('body-drawing'));
+    });
+
+    it('keeps a projected drawing that cannot be selected without clicks', () => {
+        const { getShape, scene } = createController({
+            drawings: {
+                'body-drawing': {
+                    drawingId: 'body-drawing',
+                    drawingType: DrawingTypeEnum.DRAWING_IMAGE,
+                    allowTransform: false,
+                    selectable: false,
+                    isMultiTransform: BooleanNumber.FALSE,
+                },
+            },
+        });
+        expect(scene.attachTransformerTo).not.toHaveBeenCalledWith(getShape('body-drawing'));
+    });
+
     it.each([DrawingTypeEnum.DRAWING_IMAGE, DrawingTypeEnum.DRAWING_OLE])('keeps read-only drawings unmodifiable while preserving OLE browsing (%s)', async (drawingType) => {
         const { getShape, permissionService, scene, transformer } = createController({
             drawings: {

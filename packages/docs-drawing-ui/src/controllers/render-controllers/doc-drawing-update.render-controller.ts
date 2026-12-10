@@ -539,7 +539,7 @@ export class DocDrawingUpdateRenderController extends Disposable implements IRen
                         (isEditBody && drawing.isMultiTransform !== BooleanNumber.TRUE)
                         || (!isEditBody && drawing.isMultiTransform === BooleanNumber.TRUE)
                     ) {
-                        this._attachTransformerIfEditable(shape, editable, drawing.allowTransform);
+                        this._attachTransformerIfEditable(shape, editable, drawing);
 
                         try {
                             (shape as Image).setOpacity(1);
@@ -577,8 +577,18 @@ export class DocDrawingUpdateRenderController extends Disposable implements IRen
         }
     }
 
-    private _attachTransformerIfEditable(shape: BaseObject, editable: boolean, allowTransform?: boolean): void {
-        if (editable && allowTransform !== false) {
+    /**
+     * A picture or an attachment takes clicks whenever the document can be edited, whatever its `allowTransform`, as
+     * DrawingRenderService attached it when it drew it: otherwise a picture selected before an edit was no longer
+     * selected by a click after it (the edit changes the focus of the document, and this pass detached it). A drawing
+     * of another kind follows `allowTransform`; one that cannot be selected (a projection) never takes clicks.
+     */
+    private _attachTransformerIfEditable(shape: BaseObject, editable: boolean, drawing: IDocDrawing): void {
+        if (!editable || (drawing as { selectable?: boolean }).selectable === false) {
+            return;
+        }
+        const picture = drawing.drawingType === DrawingTypeEnum.DRAWING_IMAGE || drawing.drawingType === DrawingTypeEnum.DRAWING_OLE;
+        if (picture || drawing.allowTransform !== false) {
             this._context.scene.attachTransformerTo(shape);
         }
     }
