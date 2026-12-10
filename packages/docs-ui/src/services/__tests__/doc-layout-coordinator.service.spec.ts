@@ -154,6 +154,39 @@ describe('DocLayoutCoordinatorService', () => {
         coordinator.dispose();
     });
 
+    it('gives the map of the Worker only when its layout is complete', async () => {
+        const coordinator = new DocLayoutCoordinatorService((callback) => {
+            callback();
+            return () => undefined;
+        });
+        let identity: IDocLayoutMountIdentity;
+        const map = { version: 1, pageCount: 1 };
+        const executor = {
+            startLayout: vi.fn(async (request: IDocLayoutMountIdentity): Promise<IDocLayoutStartResult> => {
+                identity = request;
+                return {
+                    status: DocLayoutSessionStatus.ACCEPTED,
+                    step: { ...identity, modelRevision: 1, metricsRevision: 1, publication: null, progress: createProgress({ anchorReady: true, didPublish: true }) },
+                };
+            }),
+            publishBacklog: vi.fn(async () => ({ ...identity, modelRevision: 1, metricsRevision: 1, publication: null, progress: createProgress({ anchorReady: true, didPublish: false }) })),
+            stepLayout: vi.fn(async () => ({ ...identity, modelRevision: 1, metricsRevision: 1, publication: null, progress: createProgress({ anchorReady: true, didPublish: true, complete: true }) })),
+            getLayoutPage: vi.fn(),
+            getLayoutMap: vi.fn(async () => map),
+            cancelLayout: vi.fn(async () => {}),
+            disposeLayoutMount: vi.fn(async () => {}),
+        };
+        const skeleton = { beginExternalLayout: vi.fn(), cancelExternalLayout: vi.fn() };
+        expect(await coordinator.getWorkerLayoutMap()).toBeNull();
+        coordinator.scheduleWorker('unit', skeleton, executor as never, { reason: 'initial' }, undefined, { onProgress: vi.fn() }, vi.fn());
+        expect(await coordinator.getWorkerLayoutMap()).toBeNull();
+        await vi.runAllTimersAsync();
+        expect(coordinator.hasScheduledLayout()).toBe(false);
+        expect(await coordinator.getWorkerLayoutMap()).toBe(map);
+        expect(executor.getLayoutMap).toHaveBeenCalledWith(expect.objectContaining({ unitId: 'unit' }));
+        coordinator.dispose();
+    });
+
     it('keeps completed Main geometry while Worker synchronizes its revision', async () => {
         const univer = new Univer();
         const injector = univer.__getInjector();

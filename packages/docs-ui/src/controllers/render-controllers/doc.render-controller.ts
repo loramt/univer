@@ -685,6 +685,24 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         super.dispose();
     }
 
+    /**
+     * The map of the pages of the complete layout of the document as it is now (IDocumentLayoutMap), to keep with it:
+     * the Worker's, or the page's without a Worker; null while a layout runs or an edit has not been laid out.
+     */
+    async getLayoutMap(): Promise<IDocumentLayoutMap | null> {
+        if (this._layoutCoordinator.hasScheduledLayout()) {
+            return null;
+        }
+        if (this._layoutCoordinator.hasWorkerMount()) {
+            return this._layoutCoordinator.getWorkerLayoutMap();
+        }
+        const skeleton = this._docSkeletonManagerService.getSkeleton();
+        const progress = skeleton?.getLayoutProgress();
+        return skeleton != null && skeleton.hasCompleteLayout() && (progress == null || progress.complete)
+            ? skeleton.getLayoutMap()
+            : null;
+    }
+
     refreshCustomBlockPresentation(unitId: string): boolean {
         const skeleton = this._renderManagerService.getRenderUnitById(unitId)?.with(DocSkeletonManagerService)?.getSkeleton();
         if (skeleton == null) {

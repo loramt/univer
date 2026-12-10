@@ -24,6 +24,7 @@ import type {
 import type {
     DocumentLayoutReason,
     DocumentSkeleton,
+    IDocumentLayoutMap,
     IDocumentLayoutPageRange,
     IDocumentLayoutProgress,
     IDocumentLayoutProtectedRange,
@@ -124,7 +125,7 @@ type DocumentLayoutSchedulingOptions = NonNullable<Parameters<DocumentSkeleton['
 type DocLayoutSchedulingExecutor = Pick<
     DocLayoutExecutorService,
     'startLayout' | 'stepLayout' | 'publishBacklog' | 'getLayoutPage' | 'cancelLayout' | 'disposeLayoutMount'
->;
+> & Partial<Pick<DocLayoutExecutorService, 'getLayoutMap'>>;
 
 type ExternalLayoutPresentation = Pick<DocumentSkeleton, 'beginExternalLayout' | 'cancelExternalLayout'>;
 
@@ -411,6 +412,27 @@ export class DocLayoutCoordinatorService extends Disposable {
         if (!paused) {
             this._pendingWorkerPresentation?.resume();
         }
+    }
+
+    /**
+     * The map of the pages of the Worker's complete layout of the document as it is now (DocLayoutExecutorService.
+     * getLayoutMap), or null: without a Worker mount, while a layout is scheduled, or with an executor that has none.
+     */
+    async getWorkerLayoutMap(): Promise<IDocumentLayoutMap | null> {
+        const workerMount = this._workerMount;
+        if (workerMount == null || this._scheduledLayout != null || workerMount.executorService.getLayoutMap == null) {
+            return null;
+        }
+        return workerMount.executorService.getLayoutMap({
+            unitId: workerMount.unitId,
+            mountId: this._mountId,
+            mountEpoch: workerMount.mountEpoch,
+            viewportEpoch: workerMount.viewportEpoch,
+        });
+    }
+
+    hasWorkerMount(): boolean {
+        return this._workerMount != null;
     }
 
     hasScheduledLayout(): boolean {
