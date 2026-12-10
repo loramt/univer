@@ -4866,7 +4866,8 @@ export class DocumentSkeleton extends Skeleton {
                     ctx,
                     pending.tableNode,
                     pending.availableHeight,
-                    pending.result
+                    pending.result,
+                    pending.keptWithParagraph
                 );
             }
             if (state.pendingParagraphCheckpoint != null) {

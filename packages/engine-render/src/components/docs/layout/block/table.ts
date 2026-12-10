@@ -65,7 +65,7 @@ import { endsPastRoom } from './paragraph/line-room';
 const precomputedTableSkeletons = new WeakMap<ILayoutContext, WeakMap<DataStreamTreeNode, IDocumentSkeletonTable>>();
 const precomputedSlicedTableSkeletons = new WeakMap<
     ILayoutContext,
-    WeakMap<DataStreamTreeNode, { availableHeight: number; result: ISlicedTableSkeletonParams }>
+    WeakMap<DataStreamTreeNode, { availableHeight: number; keptWithParagraph: number | 'table' | undefined; result: ISlicedTableSkeletonParams }>
 >();
 
 export interface ITableSkeletonBuildState {
@@ -548,6 +548,14 @@ export interface ISlicedTableSkeletonBuildState {
     noteMeasures?: number;
     /** How many times the table was laid out again for its rows kept with the next one (getKeepNextOpening). */
     keepNextPasses?: number;
+    /** The last rows kept with the paragraph after the table, as createTableSkeletons reads them (getRowsKeptWithParagraph). */
+    keptWithParagraph: number | 'table' | undefined;
+    /** The room the slices are laid out for: `availableHeight`, or 0 when the table starts on the next page. */
+    room: number;
+    /** The rows that open a page of their own (getKeepNextOpening). */
+    opening: ReadonlySet<number>;
+    /** The slices are laid out from the next page because the first slice held only the heading rows. */
+    headingPass?: boolean;
     pendingCellBuild: Nullable<ICellSkeletonBuildState>;
     complete: boolean;
     result: Nullable<ISlicedTableSkeletonParams>;
@@ -617,15 +625,15 @@ export function startTableSkeletonsBuild(
     sectionBreakConfig: ISectionBreakConfig,
     availableHeight: number
 ): Nullable<ISlicedTableSkeletonBuildState> {
-    const { startIndex, endIndex, children: rowNodes } = tableNode;
+    const { startIndex } = tableNode;
     const tableSource = viewModel.getTableByStartIndex(startIndex)?.tableSource;
     if (tableSource == null) {
         return null;
     }
     const table = resolveTableForLayout(ctx, curPage, viewModel, tableNode, sectionBreakConfig, tableSource);
-
-    const skeTables = [getNullTableSkeleton(startIndex, endIndex, table)];
-    return {
+    // As createTableSkeletons: the last rows kept with the paragraph after the table go to its page.
+    const keptWithParagraph = ctx.tableRowsOpeningPage?.get(startIndex);
+    const state: ISlicedTableSkeletonBuildState = {
         ctx,
         curPage,
         viewModel,
@@ -633,22 +641,43 @@ export function startTableSkeletonsBuild(
         sectionBreakConfig,
         availableHeight,
         table,
-        skeTables,
-        createCache: {
-            rowTop: 0,
-            tableWidth: Math.max(0, (precomputedTableSkeletons.get(ctx)?.get(tableNode)?.width ?? 0) - getTableHorizontalBorderInset(table)),
-            remainHeight: availableHeight,
-            repeatRows: getLeadingRepeatHeaderRows(table, rowNodes, curPage, sectionBreakConfig),
-            repeatRowsHeight: 0,
-            notes: ctx.footnoteLayout?.createTablePagination(curPage, sectionBreakConfig, availableHeight),
-        },
+        skeTables: [],
+        createCache: { rowTop: 0, tableWidth: 0, remainHeight: 0, repeatRows: [], repeatRowsHeight: 0 },
         rowIndex: 0,
         columnIndex: 0,
         preparedCellPages: new Map(),
+        keptWithParagraph,
+        room: keptWithParagraph === 'table' ? 0 : availableHeight,
+        opening: new Set(typeof keptWithParagraph === 'number' ? [keptWithParagraph] : []),
         pendingCellBuild: null,
         complete: false,
         result: null,
     };
+    _startTableSlices(state, state.room, state.opening);
+    return state;
+}
+
+/** Lays the slices of the table out again from its first row, for `room` left on the page (the `slice` of createTableSkeletons). */
+function _startTableSlices(state: ISlicedTableSkeletonBuildState, room: number, opening: ReadonlySet<number>): void {
+    const { ctx, curPage, tableNode, sectionBreakConfig, table } = state;
+    state.room = room;
+    state.opening = opening;
+    state.skeTables = [getNullTableSkeleton(tableNode.startIndex, tableNode.endIndex, table)];
+    state.createCache = {
+        rowTop: 0,
+        tableWidth: Math.max(0, (precomputedTableSkeletons.get(ctx)?.get(tableNode)?.width ?? 0) - getTableHorizontalBorderInset(table)),
+        remainHeight: room,
+        rowsOpeningPage: opening,
+        repeatRows: getLeadingRepeatHeaderRows(table, tableNode.children, curPage, sectionBreakConfig),
+        repeatRowsHeight: 0,
+        notes: ctx.footnoteLayout?.createTablePagination(curPage, sectionBreakConfig, room),
+    };
+    state.rowIndex = 0;
+    state.columnIndex = 0;
+    state.preparedCellPages = new Map();
+    state.cellPageHeights = undefined;
+    state.noteMeasures = 0;
+    state.pendingCellBuild = null;
 }
 
 export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): boolean {
@@ -758,55 +787,51 @@ export function cachePrecomputedSlicedTableSkeletons(
     ctx: ILayoutContext,
     tableNode: DataStreamTreeNode,
     availableHeight: number,
-    result: ISlicedTableSkeletonParams
+    result: ISlicedTableSkeletonParams,
+    keptWithParagraph?: number | 'table'
 ): void {
     let cache = precomputedSlicedTableSkeletons.get(ctx);
     if (cache == null) {
         cache = new WeakMap();
         precomputedSlicedTableSkeletons.set(ctx, cache);
     }
-    cache.set(tableNode, { availableHeight, result });
+    cache.set(tableNode, { availableHeight, keptWithParagraph, result });
 }
 
 function _finishTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): void {
-    updateTableSkeletonsPosition(state.createCache, state.curPage, state.skeTables, state.table, state.sectionBreakConfig);
-    state.skeTables.forEach((table, index) => applyTableOuterBorderSpacing(table, state.sectionBreakConfig, index > 0, index < state.skeTables.length - 1));
-    if (keepsRowsWithNext(state.table, state.curPage, state.sectionBreakConfig)) {
-        // The rows kept with the next one that a page would end without it go to the next page: the table is laid out
-        // again from its first row (getKeepNextOpening), as createTableSkeletons does.
+    const { curPage, availableHeight, sectionBreakConfig, table, tableNode, viewModel } = state;
+    updateTableSkeletonsPosition(state.createCache, curPage, state.skeTables, table, sectionBreakConfig);
+    state.skeTables.forEach((slice, index) => applyTableOuterBorderSpacing(slice, sectionBreakConfig, index > 0, index < state.skeTables.length - 1));
+    // The steps of createTableSkeletons, one layout of the slices at a time.
+    if (state.headingPass) {
+        state.result = { skeTables: state.skeTables, fromCurrentPage: false };
+        state.complete = true;
+        return;
+    }
+    if (keepsRowsWithNext(table, curPage, sectionBreakConfig)) {
+        // The rows kept with the next one that a page would end without it go to the next page, laid out again until
+        // none does (getKeepNextOpening).
         const passes = state.keepNextPasses ?? 0;
-        const found = getKeepNextOpening(state.tableNode.children, state.viewModel, state.skeTables, firstSliceOpensPage(state.skeTables, state.createCache, state.curPage, state.availableHeight));
+        const found = getKeepNextOpening(tableNode.children, viewModel, state.skeTables, state.room === 0 || firstSliceOpensPage(state.skeTables, state.createCache, curPage, availableHeight));
         if (found !== undefined && passes >= MAX_KEEP_NEXT_PASSES) {
             warnLayout(`a table was laid out ${MAX_KEEP_NEXT_PASSES} times for its rows kept with the next one: it keeps the last layout`);
         } else if (found !== undefined) {
-            const nextPage = found === 'table' || state.createCache.fromCurrentPage === false;
-            const opening = new Set(state.createCache.rowsOpeningPage ?? []);
-            if (found !== 'table') {
-                opening.add(found);
+            state.keepNextPasses = passes + 1;
+            if (found === 'table') {
+                _startTableSlices(state, 0, state.opening);
+            } else {
+                _startTableSlices(state, state.room, new Set([...state.opening, found]));
             }
-            const restart = startTableSkeletonsBuild(state.ctx, state.curPage, state.viewModel, state.tableNode, state.sectionBreakConfig, nextPage ? 0 : state.availableHeight);
-            if (restart != null) {
-                restart.createCache.rowsOpeningPage = opening;
-                if (nextPage) {
-                    restart.createCache.fromCurrentPage = false;
-                }
-                Object.assign(state, { ...restart, availableHeight: state.availableHeight, keepNextPasses: passes + 1 });
-                return;
-            }
+            return;
         }
     }
     // The first slice starts on this page when it fits in what is left of it, compared as a row is (endsPastRoom).
-    const fromCurrentPage = state.createCache.fromCurrentPage !== false && !endsPastRoom(state.skeTables[0].height, state.availableHeight);
-    if (fromCurrentPage && leavesHeadingRowsAlone(state.table, state.skeTables, state.curPage, state.availableHeight, state.sectionBreakConfig)) {
-        // The table starts on the next page with its heading rows: it is laid out again from its first row, as when no
-        // row of it fits on this page, and keeps the height it was asked for (the key of its precomputed slices).
-        const restart = startTableSkeletonsBuild(state.ctx, state.curPage, state.viewModel, state.tableNode, state.sectionBreakConfig, 0);
-        if (restart != null) {
-            restart.createCache.fromCurrentPage = false;
-            restart.createCache.rowsOpeningPage = state.createCache.rowsOpeningPage;
-            Object.assign(state, { ...restart, availableHeight: state.availableHeight, keepNextPasses: state.keepNextPasses });
-            return;
-        }
+    const fromCurrentPage = state.room !== 0 && state.createCache.fromCurrentPage !== false && !endsPastRoom(state.skeTables[0].height, availableHeight);
+    if (fromCurrentPage && leavesHeadingRowsAlone(table, state.skeTables, curPage, availableHeight, sectionBreakConfig)) {
+        // The table starts on the next page with its heading rows: its slices are laid out again from there.
+        state.headingPass = true;
+        _startTableSlices(state, 0, state.opening);
+        return;
     }
     state.result = {
         skeTables: state.skeTables,
@@ -831,7 +856,8 @@ export function createTableSkeletons(
     const precomputedSliced = precomputedSlicedTableSkeletons.get(ctx)?.get(tableNode);
     if (
         precomputedSliced != null &&
-        keptWithParagraph == null &&
+        // Laid out by the incremental layout for the same room and the same rows kept with the paragraph after it.
+        precomputedSliced.keptWithParagraph === keptWithParagraph &&
         Math.abs(precomputedSliced.availableHeight - availableHeight) < 0.01
     ) {
         precomputedSlicedTableSkeletons.get(ctx)?.delete(tableNode);
