@@ -48,7 +48,9 @@ export class Line extends docExtension {
         more?: IDrawInfo
     ) {
         const line = glyph.parent?.parent;
-        const { ts: textStyle, bBox, content } = glyph;
+        const { bBox, content } = glyph;
+        // the glyph's own style, or the one it is painted with under a custom decoration (custom-decoration-paint.ts)
+        const textStyle = this.extensionOffset.textStyle ?? glyph.ts;
 
         if (line == null || textStyle == null || content === '\r') {
             return;

@@ -14,8 +14,11 @@
  * limitations under the License.
  */
 
-import type { IDocumentSkeletonGlyph } from '../../../basics/i-document-skeleton-cached';
+import type { Nullable } from '@univerjs/core';
 import { getColorStyle } from '@univerjs/core';
+import type { IDocumentSkeletonGlyph } from '../../../basics/i-document-skeleton-cached';
+import type { ICustomDecorationGlyphStyles } from '../custom-decoration-paint';
+import { getPaintedTextStyle } from '../custom-decoration-paint';
 
 export interface IBackgroundGlyphRun {
     glyph: IDocumentSkeletonGlyph;
@@ -23,7 +26,14 @@ export interface IBackgroundGlyphRun {
     width: number;
 }
 
-export function collectBackgroundGlyphRuns(glyphGroup: IDocumentSkeletonGlyph[]): IBackgroundGlyphRun[] {
+/**
+ * The backgrounds of a glyph group, one run for consecutive glyphs of one colour. `decorations` are the styles of the
+ * glyphs under a custom decoration (custom-decoration-paint.ts): their background is the decoration's, as painted now.
+ */
+export function collectBackgroundGlyphRuns(
+    glyphGroup: IDocumentSkeletonGlyph[],
+    decorations?: Nullable<ICustomDecorationGlyphStyles>
+): IBackgroundGlyphRun[] {
     const runs: IBackgroundGlyphRun[] = [];
 
     let activeGlyph: IDocumentSkeletonGlyph | null = null;
@@ -57,7 +67,8 @@ export function collectBackgroundGlyphRuns(glyphGroup: IDocumentSkeletonGlyph[])
             continue;
         }
 
-        const backgroundColor = glyph.ts?.bg ? getColorStyle(glyph.ts.bg) : '';
+        const ts = getPaintedTextStyle(glyph, decorations);
+        const backgroundColor = ts?.bg ? getColorStyle(ts.bg) : '';
         if (!backgroundColor) {
             flush();
             continue;
@@ -73,7 +84,7 @@ export function collectBackgroundGlyphRuns(glyphGroup: IDocumentSkeletonGlyph[])
         }
 
         flush();
-        activeGlyph = glyph;
+        activeGlyph = ts === glyph.ts ? glyph : { ...glyph, ts };
         activeColor = backgroundColor;
         activeLeft = glyphLeft;
         activeRight = glyphRight;
