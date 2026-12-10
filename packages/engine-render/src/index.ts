@@ -83,7 +83,7 @@ export {
 } from './components/docs/layout/doc-no-wrap-measure';
 export * from './components/docs/layout/doc-simple-skeleton';
 export { DocumentSkeleton } from './components/docs/layout/doc-skeleton';
-export type { IFindNodeRestrictions } from './components/docs/layout/doc-skeleton';
+export type { IDocumentLayoutMapProgress, IFindNodeRestrictions } from './components/docs/layout/doc-skeleton';
 export type { IDocumentLayoutPagePublication } from './components/docs/layout/document-layout-publication';
 export type {
     DocumentLayoutMode,
@@ -96,6 +96,8 @@ export type {
     IDocumentLayoutProtectedPageRange,
     IDocumentLayoutProtectedRange,
 } from './components/docs/layout/document-layout-types';
+export { DOCUMENT_LAYOUT_MAP_VERSION } from './components/docs/layout/layout-map';
+export type { DocumentLayoutMapGeometry, DocumentLayoutMapLists, IDocumentLayoutMap, IDocumentLayoutMapPage, IDocumentLayoutMapStart } from './components/docs/layout/layout-map';
 export { formatNoteNumber, resolveNoteReferences } from './components/docs/layout/note-numbering';
 export { FontCache, getNormalLineHeightAt1000pt, invalidateDocumentFontMetrics } from './components/docs/layout/shaping-engine/font-cache';
 export type { FontLineMetricsResolver, IFontLineMetrics } from './components/docs/layout/shaping-engine/font-cache';

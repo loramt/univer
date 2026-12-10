@@ -45,6 +45,7 @@ import type {
     IDocumentSkeletonRow,
     IDocumentSkeletonSection,
     IDocumentSkeletonTable,
+    IParagraphList,
     ISkeletonResourceReference,
 } from '../../../basics/i-document-skeleton-cached';
 import type {
@@ -77,6 +78,7 @@ import type {
     IDocumentLayoutProtectedRange,
 } from './document-layout-types';
 import type { IPageReference } from './header-footer-field';
+import type { DocumentLayoutMapGeometry, DocumentLayoutMapLists, IDocumentLayoutMap, IDocumentLayoutMapPage } from './layout-map';
 import type { IDocumentPaginationMetrics, IHeaderFooterFieldPageNumber, ILayoutContext } from './tools';
 import {
     BreakType,
@@ -93,6 +95,7 @@ import { Liquid } from '../liquid';
 import { getDocsTableRenderViewport, hasDocsTableHorizontalViewport } from '../table-render-viewport';
 import { createDocTextBoxData, getDocTextBox, getDocTextBoxContentSize } from '../text-box-content';
 import { DocumentEditArea, DocumentViewModel } from '../view-model/document-view-model';
+import { copyMovedLinesMark, hasMovedLines } from './block/paragraph/linebreaking';
 import { getHyphenationLanguage } from './block/paragraph/shaping';
 import { dealWithSection, rollbackSectionPages } from './block/section';
 import {
@@ -117,6 +120,7 @@ import { getHeaderFooterReferenceOffsetMap } from './header-footer-reference-pro
 import { Hyphen } from './hyphenation/hyphen';
 import { Lang } from './hyphenation/lang';
 import { LanguageDetector } from './hyphenation/language-detector';
+import { createMapPlaceholderPage, DOCUMENT_LAYOUT_MAP_VERSION, getBlockFlowStart, getBodyBlockStates, getPageGeometry, matchesMapPage, recordBodyBlockStates, serializeListState } from './layout-map';
 import { warnLayout } from './layout-warnings';
 import { createSkeletonPage, getNextSkeletonPageNumber } from './model/page';
 import { createSkeletonSection } from './model/section';
@@ -126,6 +130,7 @@ import { projectDocumentReferenceLayout } from './reference-layout-projection';
 import { FontCache } from './shaping-engine/font-cache';
 import { layoutStoriesForFieldRetry, StoryRelayout } from './story-relayout';
 import {
+    getLastLine,
     getLastNotFullColumnInfo,
     getLastPage,
     getNullSkeleton,
@@ -359,6 +364,42 @@ export interface IDocumentCustomBlockPresentationRefreshResult {
     requiresLayout: boolean;
 }
 
+interface IMapLayoutState {
+    map: IDocumentLayoutMap;
+    /** The page the layout started at, and the page it must reach. */
+    startPageIndex: number;
+    targetPageIndex: number;
+    /** The block of the start, for a layout that would go back before it. */
+    section: number;
+    block: number;
+    mismatch: string | null;
+    publishedPlaceholders: boolean;
+}
+
+/** What a layout started from a map did (stepLayoutFromMap). */
+export interface IDocumentLayoutMapProgress {
+    generation: number;
+    /** The pages up to the target are laid out, or the layout stopped on a mismatch. */
+    done: boolean;
+    /** Why the layout does not agree with the map: the caller drops the map and lays the document out normally. */
+    mismatch: string | null;
+    /** The pages laid out, from firstPageIndex to lastPageIndex; every other page is a placeholder of the map. */
+    firstPageIndex: number;
+    lastPageIndex: number;
+    pageCount: number;
+    didPublish: boolean;
+    elapsedTime: number;
+}
+
+/** The fields the stories and the body of a complete layout showed (IDocumentLayoutMap.fields). */
+interface ICompletedFieldState {
+    pageCount?: number;
+    storyPageNumbers?: Map<string, IHeaderFooterFieldPageNumber[]>;
+    references?: Map<string, IPageReference>;
+    cycle: boolean;
+    resolver: boolean;
+}
+
 interface IIncrementalLayoutState {
     generation: number;
     reason: DocumentLayoutReason;
@@ -414,6 +455,10 @@ interface IIncrementalLayoutState {
     revisedPageIndexes?: number[];
     /** What each page showed when a shared publication first published it (getPageContentSignature). */
     publishedSignatures?: Map<number, { page: IDocumentSkeletonPage; signature: string }>;
+    /** The context whose fields the stories of the final layout show, when it is not `ctx` (a body kept for them). */
+    fieldContext?: ILayoutContext;
+    /** A layout started from a layout map (startLayoutFromMap). */
+    fromMap?: IMapLayoutState;
     pendingHyphenation: Promise<void> | null;
     hyphenationError: Error | null;
     waitForHyphenationPatterns: boolean;
@@ -525,6 +570,16 @@ function cloneLineFlowForPublish(
         return divide;
     });
     return line;
+}
+
+function getCompletedFieldState(ctx: ILayoutContext): ICompletedFieldState {
+    return {
+        pageCount: ctx.fieldPageCount,
+        storyPageNumbers: ctx.headerFooterFieldPageNumbers,
+        references: ctx.fieldReferencePages,
+        cycle: ctx.fieldCountCycle === true,
+        resolver: ctx.headerFooterReferenceResolver != null,
+    };
 }
 
 /**
@@ -1453,6 +1508,8 @@ export class DocumentSkeleton extends Skeleton {
     private _completedPageCount: number | undefined;
     /** The pages of the bookmarks of the PAGEREF fields in the last complete layout, where the next one starts from. */
     private _completedReferencePages: Map<string, IPageReference> | undefined;
+
+    private _completedFieldState: ICompletedFieldState | undefined;
     private _lastCompleteSkeletonData: Nullable<IDocumentSkeletonCached> = null;
     private _completedHeadingCollapseSignature = '[]';
     private _publishedHeadingCollapseSignature = '[]';
@@ -1586,6 +1643,7 @@ export class DocumentSkeleton extends Skeleton {
         this._publishedHeadingCollapseSignature = this._completedHeadingCollapseSignature;
         this._completedPageCount = this._skeletonData?.pages.length;
         this._completedReferencePages = ctx.fieldReferencePages;
+        this._completedFieldState = getCompletedFieldState(ctx);
         this._pendingInvalidationAnchor = null;
         this._paginationMetrics = ctx.paginationMetrics ?? null;
         this._calculatedDataModel = dataModel;
@@ -2575,6 +2633,7 @@ export class DocumentSkeleton extends Skeleton {
                 this._completedHeadingCollapseSignature = this._getHeadingCollapseSignature();
                 this._completedPageCount = state.ctx.skeleton?.pages.length;
                 this._completedReferencePages = state.ctx.fieldReferencePages;
+                this._completedFieldState = state.fromMap ? undefined : getCompletedFieldState(state.fieldContext ?? state.ctx);
                 this._pendingInvalidationAnchor = null;
             }
             this._skeletonData = isFinalPublication
@@ -5262,9 +5321,11 @@ export class DocumentSkeleton extends Skeleton {
             throw new Error('Cannot checkpoint a page outside the active document skeleton.');
         }
 
+        const copy = clonePageFlowForPublish(currentPage);
+        copyMovedLinesMark(currentPage, copy);
         return {
             pageIndex,
-            page: clonePageFlowForPublish(currentPage),
+            page: copy,
             source: currentPage,
             storyPageCreationCount: ctx.storyPageCreations?.length,
             skeHeaders: new Map(
@@ -5391,7 +5452,7 @@ export class DocumentSkeleton extends Skeleton {
             curSkeletonPage != null &&
             hasCompatiblePageGeometry(curSkeletonPage, sectionBreakConfig)
         ) {
-            updateBlockIndex(allSkeletonPages, -1, ctx.docsConfig.documentCompatibilityPolicy);
+            this._updateLaidOutBlockIndex(state, allSkeletonPages);
             reuseNextColumn = this._addNewSectionByNextColumn(
                 curSkeletonPage,
                 columnProperties!,
@@ -5410,7 +5471,7 @@ export class DocumentSkeleton extends Skeleton {
             curSkeletonPage != null &&
             hasCompatiblePhysicalPage(curSkeletonPage, sectionBreakConfig);
         if (hasCompatibleContinuousPage) {
-            updateBlockIndex(allSkeletonPages, -1, ctx.docsConfig.documentCompatibilityPolicy);
+            this._updateLaidOutBlockIndex(state, allSkeletonPages);
         }
 
         if (
@@ -5557,11 +5618,22 @@ export class DocumentSkeleton extends Skeleton {
         if (state.priorityPageIndex >= stablePrefixCount) {
             state.anchorPublished = false;
         }
+        if (state.fromMap != null) {
+            // The placeholders before the start of a layout from a map are not laid out: they stay as they are.
+            const start = state.fromMap.startPageIndex;
+            state.stablePageCount = Math.max(state.stablePageCount, start);
+            state.finalizedPageCount = Math.max(state.finalizedPageCount, start);
+            state.lastPublishedPageCount = Math.max(state.lastPublishedPageCount, start);
+        }
     }
 
     private _finishIncrementalLayout(state: IIncrementalLayoutState): void {
         const { ctx } = state;
         const { skeleton } = ctx;
+        if (state.fromMap != null) {
+            this._finishMapLayout(state);
+            return;
+        }
         if (state.mode === 'continuous') {
             const fragmentGeometry = skeleton.pages.map(clonePageFlowForPublish);
             updateBlockIndex(fragmentGeometry, -1, ctx.docsConfig.documentCompatibilityPolicy);
@@ -5617,6 +5689,7 @@ export class DocumentSkeleton extends Skeleton {
                 break;
             }
             fields = retry;
+            state.fieldContext = retry;
             retry = this._prepareFieldCountRetry(fields, pagesFinalized);
         }
         if (fields !== ctx) {
@@ -5662,6 +5735,377 @@ export class DocumentSkeleton extends Skeleton {
         }
         ctx.skeleton = this._projectReferenceLayout(skeleton);
         setPageParent(ctx.skeleton.pages, ctx.skeleton);
+        state.complete = true;
+        state.stableLaidOutThrough = state.laidOutThrough;
+    }
+
+    /**
+     * The layout map of the last complete layout (layout-map.ts): plain JSON, with the pages, their geometry, the
+     * clean starts and what the pages depend on across the document. Null for a document laid out without pages.
+     */
+    getLayoutMap(): IDocumentLayoutMap | null {
+        const data = this._lastCompleteSkeletonData;
+        const fields = this._completedFieldState;
+        const viewModel = this.getViewModel();
+        const model = viewModel.getDataModel();
+        if (data == null || fields == null || model.documentStyle.documentFlavor !== DocumentFlavor.TRADITIONAL || data.pages.length === 0) {
+            return null;
+        }
+        const snapshot = viewModel.getSnapshot();
+        const states = getBodyBlockStates(data);
+        const { headerTreeMap, footerTreeMap } = viewModel.getHeaderFooterTreeMap();
+        const storiesHaveLists = [...headerTreeMap.values(), ...footerTreeMap.values()]
+            .some((story) => story.getBody()?.paragraphs?.some((paragraph) => paragraph.bullet != null));
+        const hasEndnotes = Object.values(snapshot.notes ?? {}).some((note) => note?.type === 'endnote');
+        const allowStarts = states != null && !fields.cycle && !fields.resolver && !storiesHaveLists && !hasEndnotes &&
+            !hasDocumentReferenceLayout(model) && data.pages.every((page) => !page.isLayoutPlaceholder);
+        const blocks = this._getTopLevelBlocks(viewModel.getChildren());
+        const blockByFlowStart = new Map(blocks.map((entry, index) => [getBlockFlowStart(entry.block), { ...entry, index }]));
+        const geometries: DocumentLayoutMapGeometry[] = [];
+        const geometryIndexes = new Map<string, number>();
+        const lists: DocumentLayoutMapLists[] = [];
+        const listIndexes = new Map<string, number>();
+        // The section that first laid out each header and footer: a story shared by width is laid out once, with the
+        // section of the first page that shows it, and a layout from a later section would lay it out with its own.
+        const storySections = new Map<string, string | undefined>();
+        const storiesLaidBy = (page: IDocumentSkeletonPage) => [
+            JSON.stringify(['header', page.headerId, page.headerLayoutKey ?? page.pageWidth]),
+            JSON.stringify(['footer', page.footerId, page.footerLayoutKey ?? page.pageWidth]),
+        ];
+        const pages = data.pages.map((page, index): IDocumentLayoutMapPage => {
+            const storiesKeepSection = storiesLaidBy(page).every((key) => !storySections.has(key) || storySections.get(key) === page.sectionId);
+            for (const key of storiesLaidBy(page)) {
+                if (!storySections.has(key)) {
+                    storySections.set(key, page.sectionId);
+                }
+            }
+            const geometry = getPageGeometry(page);
+            const geometryKey = JSON.stringify(geometry);
+            let geometryIndex = geometryIndexes.get(geometryKey);
+            if (geometryIndex == null) {
+                geometryIndex = geometries.push(geometry) - 1;
+                geometryIndexes.set(geometryKey, geometryIndex);
+            }
+            const entry: IDocumentLayoutMapPage = { st: page.st, ed: page.ed, number: page.pageNumber, geometry: geometryIndex };
+            if (page.pageNumberFormat != null) {
+                entry.format = String(page.pageNumberFormat);
+            }
+            if (page.sectionId != null) {
+                entry.sectionId = page.sectionId;
+            }
+            // The first page starts with the first block of the document, whatever it holds.
+            const block = index === 0 ? (blocks[0] && { ...blocks[0], index: 0 }) : blockByFlowStart.get(page.st);
+            const state = block == null ? undefined : states?.blocks.get(block.block.startIndex);
+            const previous = data.pages[index - 1];
+            // The first page starts the document: only the state of its first block is needed.
+            const clean = allowStarts && block != null && state != null && (index === 0 || (
+                previous.ed < page.st &&
+                storiesKeepSection &&
+                // A section's first paragraph collapses its space before with the space after of the section before.
+                !(block.paragraphIndex === 0 && block.sectionIndex > 0 && (getLastLine(previous)?.spaceBelowApply ?? 0) > 0) &&
+                !hasMovedLines(page) &&
+                !hasMovedLines(previous) &&
+                page.sections.length === 1 &&
+                !(page.notes ?? []).some((note) => note.continued) &&
+                !(page.noteDecorations ?? []).some((decoration) => decoration.kind !== 'separator') &&
+                page.sections[0].columns[0]?.lines[0]?.paragraphBorders == null));
+            if (clean) {
+                const serialized = serializeListState(state.lists);
+                const listKey = JSON.stringify(serialized);
+                let listIndex = listIndexes.get(listKey);
+                if (listIndex == null) {
+                    listIndex = lists.push(serialized) - 1;
+                    listIndexes.set(listKey, listIndex);
+                }
+                entry.start = {
+                    section: block.sectionIndex,
+                    block: block.paragraphIndex,
+                    pageNumberStart: page.pageNumberStart ?? 1,
+                    breakType: page.breakType,
+                    lists: listIndex,
+                };
+                if (page.isExplicitPageBreak != null) {
+                    entry.start.explicitPageBreak = page.isExplicitPageBreak;
+                }
+                if (page.isNaturalPageOverflow != null) {
+                    entry.start.naturalPageOverflow = page.isNaturalPageOverflow;
+                }
+            }
+            return entry;
+        });
+        return {
+            version: DOCUMENT_LAYOUT_MAP_VERSION,
+            pageCount: pages.length,
+            geometries,
+            pages,
+            fields: {
+                ...(fields.pageCount == null ? {} : { pageCount: fields.pageCount }),
+                storyPageNumbers: [...(fields.storyPageNumbers ?? [])].map(([key, numbers]) => [key, numbers.map((number) => ({ ...number }))]),
+                ...(fields.references == null ? {} : { references: [...fields.references].map(([key, reference]) => [key, { ...reference }] as [string, IPageReference]) }),
+                ...(states == null || states.references === fields.references
+                    ? {}
+                    : { bodyReferences: states.references == null ? null : [...states.references].map(([key, reference]) => [key, { ...reference }] as [string, IPageReference]) }),
+            },
+            lists,
+        };
+    }
+
+    /**
+     * Starts laying the document out from its layout map: from the clean start nearest before `pageIndex`, up to that
+     * page, in slices of stepLayoutFromMap. The other pages are placeholders of the size the map gives. Returns the
+     * generation, or null when the map cannot be used (another format, or no clean start before the page).
+     */
+    startLayoutFromMap(map: IDocumentLayoutMap, pageIndex: number): number | null {
+        if (map?.version !== DOCUMENT_LAYOUT_MAP_VERSION || map.pages.length !== map.pageCount || map.pageCount === 0) {
+            return null;
+        }
+        const target = Math.max(0, Math.min(map.pageCount - 1, Math.floor(pageIndex)));
+        let startPageIndex = target;
+        while (startPageIndex >= 0 && map.pages[startPageIndex].start == null) {
+            startPageIndex--;
+        }
+        if (startPageIndex < 0) {
+            return null;
+        }
+        const entry = map.pages[startPageIndex];
+        const start = entry.start!;
+        const sections = this.getViewModel().getChildren();
+        const sectionNode = sections[start.section];
+        const blockNode = sectionNode?.children[start.block];
+        if (blockNode == null || (startPageIndex > 0 && getBlockFlowStart(blockNode) !== entry.st)) {
+            return null;
+        }
+
+        this.cancelIncrementalLayout();
+        this._externalLayoutProgress = null;
+        this._externalProtectedPages = null;
+        this._externalProtectedContinuousLayout = null;
+        const ctx = this._prepareLayoutContext();
+        // The fields as the complete layout showed them.
+        ctx.fieldPageCount = map.fields.pageCount;
+        ctx.headerFooterFieldPageNumbers = new Map(map.fields.storyPageNumbers.map(([key, numbers]) => [key, numbers.map((number) => ({ ...number }))]));
+        const references = map.fields.references == null ? undefined : new Map(map.fields.references.map(([key, reference]) => [key, { ...reference }]));
+        // The body is laid out with the pages it was laid out with, and its fields then show the final ones in place.
+        ctx.fieldReferencePages = map.fields.bodyReferences === undefined
+            ? references
+            : map.fields.bodyReferences == null ? undefined : new Map(map.fields.bodyReferences.map(([key, reference]) => [key, { ...reference }]));
+        // The counters of the lists before the block.
+        const paragraphs = new Map((ctx.viewModel.getBody()?.paragraphs ?? []).map((paragraph) => [paragraph.startIndex, paragraph]));
+        for (const [listId, levels] of map.lists[start.lists] ?? []) {
+            ctx.skeletonResourceReference.skeListLevel?.set(listId, levels.map((level) => level == null
+                ? []
+                : [{ paragraph: (paragraphs.get(level[0]) ?? { startIndex: level[0] }) as IParagraphList['paragraph'], bullet: JSON.parse(JSON.stringify(level[1])) }]));
+        }
+        for (let index = 0; index < startPageIndex; index++) {
+            const placeholder = createMapPlaceholderPage(map.pages[index], map.geometries[map.pages[index].geometry]);
+            placeholder.parent = ctx.skeleton;
+            ctx.skeleton.pages.push(placeholder);
+        }
+        const sectionBreakConfig = prepareSectionBreakConfig(ctx, start.section);
+        sectionBreakConfig.pageNumberStart = start.pageNumberStart;
+        ctx.sectionBreakConfigCache.set(sectionNode.endIndex, sectionBreakConfig);
+        const page = createSkeletonPage(ctx, sectionBreakConfig, ctx.skeletonResourceReference, entry.number, start.breakType);
+        copyPageBoundaryMetadata(page, {
+            breakType: start.breakType,
+            isExplicitPageBreak: start.explicitPageBreak,
+            isNaturalPageOverflow: start.naturalPageOverflow,
+        } as IDocumentSkeletonPage);
+        page.parent = ctx.skeleton;
+        ctx.skeleton.pages.push(page);
+
+        const generation = ++this._layoutGeneration;
+        const topLevelBlocks = this._getTopLevelBlocks(sections);
+        const processedBlockCount = topLevelBlocks.findIndex((block) => block.block === blockNode);
+        this._activeLayout = {
+            generation,
+            reason: 'initial',
+            mode: 'paginated',
+            publicationBaseSkeleton: null,
+            ctx,
+            sectionIndex: start.section,
+            paragraphIndex: start.block,
+            sectionInitialized: true,
+            sectionBreakConfig,
+            layoutAnchor: null,
+            priorityAnchor: null,
+            minimumPublicationHeight: 0,
+            priorityPageIndex: -1,
+            priorityPageEnd: null,
+            interactionPageTail: null,
+            interactionPageComplete: false,
+            interactionWindowComplete: false,
+            interactionWindowResume: null,
+            invalidation: null,
+            laidOutThrough: entry.st - 1,
+            stableLaidOutThrough: -1,
+            complete: false,
+            cancelled: false,
+            processedBlockCount,
+            totalBlockCount: topLevelBlocks.length,
+            startedAt: getLayoutNow(),
+            maxBlockDuration: 0,
+            pendingTableBuild: null,
+            pendingSlicedTableBuild: null,
+            pendingParagraphCheckpoint: null,
+            stablePageCount: startPageIndex,
+            finalizedPageCount: startPageIndex,
+            anchorPublished: true,
+            lastPublishedPageCount: startPageIndex,
+            lastPublishedBlockCount: processedBlockCount,
+            publicationRevision: 0,
+            reuseUnaffectedTail: false,
+            paginationRevision: 0,
+            fieldRestartShownPageCount: 0,
+            allowMetadataOnlyStructuralTailReuse: false,
+            reusedTail: false,
+            tailConvergencePageCount: ctx.skeleton.pages.length,
+            dirtyRetries: new Map(),
+            preparedHyphenationNodes: new WeakSet(),
+            publishedPageCopies: new WeakMap(),
+            pendingHyphenation: null,
+            hyphenationError: null,
+            waitForHyphenationPatterns: false,
+            fromMap: {
+                map,
+                startPageIndex,
+                targetPageIndex: target,
+                section: start.section,
+                block: start.block,
+                mismatch: null,
+                publishedPlaceholders: false,
+            },
+        };
+        return generation;
+    }
+
+    /**
+     * Lays out, for at most `budgetMs`, the pages a layout started from a map must reach, and publishes them with
+     * placeholders of the map for every other page: the first slice publishes every page of the map. Each page laid
+     * out is checked against the map; a mismatch ends the layout, and the caller drops the map.
+     */
+    stepLayoutFromMap(generation: number, budgetMs = 8): IDocumentLayoutMapProgress {
+        const state = this._activeLayout;
+        const mapState = state?.fromMap;
+        if (state == null || mapState == null || state.generation !== generation || state.cancelled) {
+            return { generation, done: true, mismatch: 'cancelled', firstPageIndex: -1, lastPageIndex: -1, pageCount: 0, didPublish: false, elapsedTime: 0 };
+        }
+        const { map } = mapState;
+        const { ctx } = state;
+        const sliceStartedAt = getLayoutNow();
+        // The page after the target has begun: the target is complete.
+        const reached = () => state.complete || ctx.skeleton.pages.length > mapState.targetPageIndex + 1;
+        let didPublish = false;
+        if (!mapState.publishedPlaceholders) {
+            mapState.publishedPlaceholders = true;
+            this._publishMapLayout(state, mapState.startPageIndex);
+            didPublish = true;
+        }
+        while (!reached() && mapState.mismatch == null) {
+            const blockStartedAt = getLayoutNow();
+            this._advanceIncrementalLayout(state);
+            state.maxBlockDuration = Math.max(state.maxBlockDuration, getLayoutNow() - blockStartedAt);
+            if (
+                state.sectionIndex < mapState.section ||
+                (state.sectionIndex === mapState.section && state.paragraphIndex < mapState.block && !state.complete) ||
+                ctx.skeleton.pages.length <= mapState.startPageIndex
+            ) {
+                mapState.mismatch = 'the layout went back before the start of the map';
+            }
+            if (state.pendingHyphenation != null || getLayoutNow() - sliceStartedAt >= budgetMs) {
+                break;
+            }
+        }
+        let lastPageIndex = mapState.startPageIndex - 1;
+        if (mapState.mismatch == null && reached()) {
+            const end = state.complete ? ctx.skeleton.pages.length : mapState.targetPageIndex + 1;
+            this._finalizePaginatedPagesForPublication(state, end);
+            if (map.fields.bodyReferences !== undefined && map.fields.references != null) {
+                const laid = ctx.skeleton.pages.slice(mapState.startPageIndex, end);
+                const references = new Map(map.fields.references.map(([key, reference]) => [key, { ...reference }]));
+                const within: [number, number] = [map.pages[mapState.startPageIndex].st, map.pages[Math.min(end, map.pageCount) - 1].ed];
+                if (!this._applyPageReferencesInPlace(ctx, references, laid, within)) {
+                    mapState.mismatch = `the fields of pages ${mapState.startPageIndex + 1}-${end} (${laid[0].st}-${laid[laid.length - 1].ed}) do not take the pages of the map in place (${laid.map((page) => `${page.st}-${page.ed}`).join(' ')})`;
+                }
+            }
+            for (let index = mapState.startPageIndex; index < end && mapState.mismatch == null; index++) {
+                const entry = map.pages[index];
+                const page = ctx.skeleton.pages[index];
+                if (entry == null || !matchesMapPage(page, entry, map.geometries[entry.geometry])) {
+                    mapState.mismatch = `page ${index + 1} is ${JSON.stringify([page?.st, page?.ed, page?.pageNumber, page && getPageGeometry(page)])}, the map says ${JSON.stringify([entry?.st, entry?.ed, entry?.number, entry && map.geometries[entry.geometry]])}`;
+                }
+            }
+            if (mapState.mismatch == null && state.complete && ctx.skeleton.pages.length !== map.pageCount) {
+                mapState.mismatch = `the document has ${ctx.skeleton.pages.length} pages, the map ${map.pageCount}`;
+            }
+            if (mapState.mismatch == null) {
+                lastPageIndex = end - 1;
+                this._publishMapLayout(state, end);
+                didPublish = true;
+            }
+        }
+        const done = mapState.mismatch != null || reached();
+        const progress: IDocumentLayoutMapProgress = {
+            generation,
+            done,
+            mismatch: mapState.mismatch,
+            firstPageIndex: mapState.startPageIndex,
+            lastPageIndex,
+            pageCount: map.pageCount,
+            didPublish,
+            elapsedTime: getLayoutNow() - state.startedAt,
+        };
+        if (done) {
+            this._activeLayout = null;
+        }
+        return progress;
+    }
+
+    /**
+     * The offsets of the body on the pages laid out so far, as calculate() gives them. A layout started from a map
+     * holds placeholders before its start: the offsets go on from the end of the last one.
+     */
+    private _updateLaidOutBlockIndex(state: IIncrementalLayoutState, pages: IDocumentSkeletonPage[]): void {
+        const policy = state.ctx.docsConfig.documentCompatibilityPolicy;
+        if (state.fromMap == null) {
+            updateBlockIndex(pages, -1, policy);
+            return;
+        }
+        const start = state.fromMap.startPageIndex;
+        updateBlockIndex(pages.slice(start), pages[start - 1]?.ed ?? -1, policy);
+    }
+
+    /** Publishes the pages laid out from a map before `end`, and the placeholders of the map for every other page. */
+    private _publishMapLayout(state: IIncrementalLayoutState, end: number): void {
+        const { map, startPageIndex } = state.fromMap!;
+        const source = state.ctx.skeleton;
+        const placeholders = (from: number) => map.pages.slice(from).map((entry) => createMapPlaceholderPage(entry, map.geometries[entry.geometry]));
+        const pages = end <= startPageIndex
+            ? [...source.pages.slice(0, startPageIndex), ...placeholders(startPageIndex)]
+            : [...source.pages.slice(0, end), ...placeholders(end)];
+        const published: IDocumentSkeletonCached = { ...source, pages };
+        setPageParent(pages.slice(startPageIndex), published);
+        this._skeletonData = published;
+        this._dirty$.next(true);
+    }
+
+    /** The end of a layout started from a map, at the end of the document: what calculate() does after its pages. */
+    private _finishMapLayout(state: IIncrementalLayoutState): void {
+        const { ctx } = state;
+        const { skeleton } = ctx;
+        const { startPageIndex } = state.fromMap!;
+        removeDupPages(ctx);
+        if (ctx.footnoteLayout) {
+            const sections = ctx.viewModel.getChildren();
+            const config = ctx.sectionBreakConfigCache.get(sections[sections.length - 1]?.endIndex ?? -1)
+                ?? prepareSectionBreakConfig(ctx, sections.length - 1);
+            ctx.footnoteLayout.finish(skeleton.pages, config);
+            updateBlockIndex(skeleton.pages.slice(startPageIndex), skeleton.pages[startPageIndex - 1]?.ed ?? -1, ctx.docsConfig.documentCompatibilityPolicy);
+        }
+        for (const pages of [...skeleton.skeHeaders.values(), ...skeleton.skeFooters.values()]) {
+            for (const page of pages.values()) {
+                updateInlineDrawingCoordsAndBorder(ctx, [page]);
+            }
+        }
         state.complete = true;
         state.stableLaidOutThrough = state.laidOutThrough;
     }
@@ -5735,9 +6179,18 @@ export class DocumentSkeleton extends Skeleton {
      * second layout of its 374 pages doubled the time). False when a field changes length or width, or a page has no
      * text for it: the document is laid out again.
      */
-    private _applyPageReferencesInPlace(ctx: ILayoutContext, references: Map<string, IPageReference>): boolean {
+    private _applyPageReferencesInPlace(
+        ctx: ILayoutContext,
+        references: Map<string, IPageReference>,
+        pages: IDocumentSkeletonPage[] = ctx.skeleton.pages,
+        within?: [number, number]
+    ): boolean {
         const ranges = (ctx.viewModel.getBody()?.customRanges ?? []).filter((range) => {
             if (range.rangeType !== CustomRangeType.FIELD) {
+                return false;
+            }
+            // A layout of some pages only (startLayoutFromMap) shows the fields of those pages.
+            if (within != null && (range.startIndex < within[0] || range.startIndex > within[1])) {
                 return false;
             }
             const key = getBodyPageFieldKey(range);
@@ -5780,7 +6233,7 @@ export class DocumentSkeleton extends Skeleton {
                 }
             }
         };
-        ctx.skeleton.pages.forEach(visit);
+        pages.forEach(visit);
         const updates: Array<{ group: IDocumentSkeletonGlyph[]; position: number; content: string }> = [];
         for (const range of ranges) {
             const instruction = String(range.properties?.instruction ?? '');
@@ -6007,6 +6460,10 @@ export class DocumentSkeleton extends Skeleton {
         if (ctx.noteReferences?.size && documentStyle.documentFlavor === DocumentFlavor.TRADITIONAL) {
             ctx.footnoteLayout = new DocumentFootnoteLayout(ctx);
             ctx.endnoteLayout = new DocumentEndnoteLayout(ctx);
+        }
+        if (documentStyle.documentFlavor === DocumentFlavor.TRADITIONAL) {
+            // The layout map writes down the state before the blocks that begin a page (layout-map.ts).
+            recordBodyBlockStates(ctx);
         }
         return ctx;
     }

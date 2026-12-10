@@ -17,6 +17,7 @@
 import type { DocumentDataModel, LocaleService, Nullable } from '@univerjs/core';
 import { Disposable } from '@univerjs/core';
 import type { IDocumentSkeletonCached, IDocumentSkeletonPage } from './basics/i-document-skeleton-cached';
+import type { IDocumentLayoutMapProgress } from './components/docs/layout/doc-skeleton';
 import type {
     IDocumentSkeletonContinuousSnapshot,
     IDocumentSkeletonPagePatch,
@@ -31,6 +32,7 @@ import type {
     IDocumentLayoutInvalidation,
     IDocumentLayoutProgress,
 } from './components/docs/layout/document-layout-types';
+import type { IDocumentLayoutMap } from './components/docs/layout/layout-map';
 import { DocumentSkeleton } from './components/docs/layout/doc-skeleton';
 import {
     hydrateDocumentSkeletonPage,
@@ -53,6 +55,13 @@ export interface IDocumentLayoutSessionStartOptions {
 
 export interface IDocumentLayoutStepResult {
     progress: IDocumentLayoutProgress;
+    publication: IDocumentLayoutGeometryPublication | null;
+}
+
+/** A slice of a layout started from a layout map (DocumentLayoutSession.stepFromLayoutMap). */
+export interface IDocumentLayoutMapStepResult {
+    progress: IDocumentLayoutMapProgress;
+    /** Pages by index: every page of the map at the first slice (placeholders), the laid-out pages at the last. */
     publication: IDocumentLayoutGeometryPublication | null;
 }
 
@@ -136,6 +145,49 @@ export class DocumentLayoutSession extends Disposable {
             return this._publishPaginatedCompletionBacklog();
         }
         return this._collectPublications(this._skeleton.publishIncrementalLayoutBacklog(generation));
+    }
+
+    /** The layout map of the last complete layout, plain JSON (layout-map.ts); null without one. */
+    getLayoutMap(): IDocumentLayoutMap | null {
+        return this._skeleton.getLayoutMap();
+    }
+
+    /**
+     * Starts laying the document out from a layout map, up to page `pageIndex` (DocumentSkeleton.startLayoutFromMap).
+     * Returns the generation, or null when the map cannot be used.
+     */
+    startFromLayoutMap(map: IDocumentLayoutMap, pageIndex: number): number | null {
+        this._pendingPaginatedCompletion = null;
+        this._resetPublishedResources = true;
+        this._publishedHeaderPages.clear();
+        this._publishedFooterPages.clear();
+        this._lastPublishedPageCount = 0;
+        return this._skeleton.startLayoutFromMap(map, pageIndex);
+    }
+
+    /** One slice of a layout started from a map; on a mismatch the caller drops the map and lays out normally. */
+    stepFromLayoutMap(generation: number, budgetMs = 8): IDocumentLayoutMapStepResult {
+        const progress = this._skeleton.stepLayoutFromMap(generation, budgetMs);
+        const skeletonData = this._skeleton.getSkeletonData();
+        if (!progress.didPublish || skeletonData == null) {
+            return { progress, publication: null };
+        }
+        // The first publication sends every page of the map; the last, the pages laid out.
+        const indexes = progress.lastPageIndex < progress.firstPageIndex
+            ? skeletonData.pages.map((_, index) => index)
+            : Array.from({ length: progress.lastPageIndex - progress.firstPageIndex + 1 }, (_, offset) => progress.firstPageIndex + offset);
+        return {
+            progress,
+            publication: {
+                kind: 'page',
+                left: skeletonData.left,
+                top: skeletonData.top,
+                st: skeletonData.st,
+                ...(skeletonData.ed == null ? {} : { ed: skeletonData.ed }),
+                pages: indexes.map((pageIndex) => ({ pageIndex, page: serializeDocumentSkeletonPage(skeletonData.pages[pageIndex], true) })),
+                resources: this._collectResourcePublication(skeletonData, false),
+            },
+        };
     }
 
     getPage(pageIndex: number): IDocumentLayoutPagePublication | null {

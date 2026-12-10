@@ -22,6 +22,7 @@ import type { DataStreamTreeNode } from '../../view-model/data-stream-tree-node'
 import type { DocumentViewModel } from '../../view-model/document-view-model';
 import type { ILayoutContext } from '../tools';
 import { DocumentSkeletonPageType } from '../../../../basics/i-document-skeleton-cached';
+import { recordBodyBlockState } from '../layout-map';
 import { createSkeletonPage, getNextSkeletonPageNumber } from '../model/page';
 import { dealWithBlockError } from './block-error';
 import { appendColumnGroupBlockLine, createColumnGroupSkeleton } from './column';
@@ -89,6 +90,9 @@ function _dealWithSectionBlocks(
         const paragraphNode = sectionNode.children[i];
         if (viewModel.getCollapsedHeadingAtOffset(paragraphNode.startIndex)) {
             continue;
+        }
+        if (ctx.bodyBlockStates != null && curPage.type === DocumentSkeletonPageType.BODY && curPage.segmentId === '') {
+            recordBodyBlockState(ctx, paragraphNode);
         }
         let skeletonPages: IDocumentSkeletonPage[] = [];
         let currentPageCache = curPage;
