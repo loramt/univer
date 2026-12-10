@@ -19,7 +19,7 @@ import { Registry } from '@univerjs/core';
 import type { BaseObject } from '../base-object';
 import type { IBoundRectNoAngle, Vector2 } from '../basics/vector2';
 import type { UniverRenderingContext } from '../context';
-import type { IDocumentLayoutRenderConfig } from './docs/document-layout-presentation';
+import type { IDocumentLayoutRenderConfig, IDocumentLayoutTextStyle } from './docs/document-layout-presentation';
 import { getScale } from '../basics/tools';
 
 export interface IExtensionConfig {
@@ -31,6 +31,11 @@ export interface IExtensionConfig {
     renderConfig?: IDocumentLayoutRenderConfig;
     /** docs: the x of the left edge of the page being drawn, in the coordinates of spanPointWithFont. */
     pageLeft?: number;
+    /**
+     * docs: the style the glyph is painted with when it is not its own: the glyph's style with that of the custom
+     * decoration over it, resolved when the page is drawn (custom-decoration-paint.ts). Absent, the glyph's own.
+     */
+    textStyle?: IDocumentLayoutTextStyle;
 }
 
 export interface IDrawInfo {

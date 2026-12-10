@@ -105,7 +105,6 @@ import {
 } from '../table-render-viewport';
 import { updateInlineDrawingPosition } from './block/paragraph/layout-ruler';
 import { getGlyphGroupFontBoundingBox } from './model/glyph';
-import { getCustomDecorationStyle } from './style/custom-decoration';
 import { getCustomRangeStyle } from './style/custom-range';
 
 export function getLastPage(pages: IDocumentSkeletonPage[]) {
@@ -1961,16 +1960,15 @@ export function getFontCreateConfig(
         ? DEFAULT_TEXT_RUN
         : originTextRun ?? DEFAULT_TEXT_RUN;
     const characterStyleId = isRenderStyle === BooleanNumber.FALSE ? undefined : originTextRun?.sId;
-    const customDecoration = viewModel.getCustomDecoration(index + startIndex);
-    const showCustomDecoration = customDecoration && (customDecoration.show !== false);
-    const customDecorationStyle = showCustomDecoration ? getCustomDecorationStyle(customDecoration) : null;
+    // Custom decorations (the passages of comments) are paint, never layout: their style is resolved when the page is
+    // drawn (custom-decoration-paint.ts), so that a change of their look lays nothing out and moves no glyph.
     const customRange = includeCustomRangeStyle ? viewModel.getCustomRange(index + startIndex) : null;
     const showCustomRange = customRange && (customRange.show !== false);
     const customRangeStyle = showCustomRange ? getCustomRangeStyle(customRange) : null;
     const isNoteReference = customRange?.rangeType === CustomRangeType.FOOTNOTE || customRange?.rangeType === CustomRangeType.ENDNOTE;
     const characterStyle = characterStyleId == null ? undefined : snapshot?.styles?.[characterStyleId];
     const ignoreCharacterStyle = isTocHyperlinkCharacterStyle(index + startIndex, viewModel, characterStyle);
-    const canCache = originTextRun != null && !showCustomRange && !showCustomDecoration &&
+    const canCache = originTextRun != null && !showCustomRange &&
         !ignoreCharacterStyle && index + startIndex !== paragraph.startIndex;
     const { st, ed } = textRun;
     let textStyle: IDocumentLayoutTextStyle = textRun.ts ?? {};
@@ -2004,7 +2002,6 @@ export function getFontCreateConfig(
         ...characterTextStyle,
         ...textStyle,
         ...(index + startIndex === paragraph.startIndex ? paragraphStyle.paragraphMarkTextStyle : undefined),
-        ...customDecorationStyle,
         ...(isNoteReference ? undefined : customRangeStyle),
         ...bulletTextStyle,
     };

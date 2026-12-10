@@ -58,6 +58,7 @@ import type { IBoundRectNoAngle } from '../../basics/vector2';
 import type { UniverRenderingContext } from '../../context';
 import type { Scene } from '../../scene';
 import type { ComponentExtension, IDrawInfo, IExtensionConfig } from '../extension';
+import type { ICustomDecorationGlyphStyles } from './custom-decoration-paint';
 import type { IDocumentRenderBounds, IDocumentsConfig, IPageMarginLayout } from './doc-component';
 import type { IDocumentLayoutRenderConfig } from './document-layout-presentation';
 import type { DocumentSkeleton } from './layout/doc-skeleton';
@@ -72,6 +73,7 @@ import { degToRad, fixLineWidthByScale } from '../../basics/tools';
 import { Vector2 } from '../../basics/vector2';
 import { DrawingGroupObject } from '../../drawing-group';
 import { DocumentsSpanAndLineExtensionRegistry } from '../extension';
+import { CustomDecorationPaint } from './custom-decoration-paint';
 import { DocComponent } from './doc-component';
 import { DOCS_EXTENSION_TYPE } from './doc-extension';
 import { Background } from './extensions/background';
@@ -395,6 +397,12 @@ export class Documents extends DocComponent {
 
     private _drawLiquid: Nullable<Liquid> = new Liquid();
 
+    /**
+     * The custom decorations of the story being drawn (the body, or the header, footer or note of `_drawHeaderFooter`),
+     * painted as they look at this moment: the layout knows nothing of them (custom-decoration-paint.ts).
+     */
+    private _decorationPaint: CustomDecorationPaint | null = null;
+
     /** The x of the left edge of the page being drawn (tab leaders are aligned to it, as in Word). */
 
     private _pageLeft: number | undefined;
@@ -553,6 +561,8 @@ export class Documents extends DocComponent {
 
         this._glyphPaints = [];
         this._drawLiquid.reset();
+        const bodyViewModel = this.getSkeleton()?.getViewModel?.();
+        this._decorationPaint = CustomDecorationPaint.of(bodyViewModel);
 
         const { pages, skeHeaders, skeFooters } = skeletonData;
         const isContinuousLayout = this.getSkeleton()?.getViewModel?.().getDataModel().documentStyle.documentFlavor === DocumentFlavor.MODERN;
@@ -1074,6 +1084,8 @@ export class Documents extends DocComponent {
 
                             this._drawLiquid.translateSave();
                             this._drawLiquid.translateDivide(divide, isVertical && wrapStrategy === WrapStrategy.WRAP, verticalAlign, rotatedHeightStore);
+                            // the styles of the custom decorations over its glyphs, as they look now (custom-decoration-paint.ts)
+                            const decorations = this._decorationPaint?.styles(glyphGroup, divide.st) ?? null;
 
                             this._drawGlyphGroupBackgrounds(
                                 ctx,
@@ -1084,7 +1096,8 @@ export class Documents extends DocComponent {
                                 centerAngle,
                                 vertexAngle,
                                 backgroundExtension,
-                                preTextBackgroundExtensions
+                                preTextBackgroundExtensions,
+                                decorations
                             );
 
                             let textGlyphs = glyphGroup;
@@ -1109,7 +1122,8 @@ export class Documents extends DocComponent {
                                 vertexAngle,
                                 renderConfig,
                                 glyphExtensionsExcludeBackground,
-                                { viewBound: bounds?.viewBound } as IDrawInfo
+                                { viewBound: bounds?.viewBound } as IDrawInfo,
+                                decorations
                             );
 
                             this._drawLiquid.translateRestore();
@@ -1234,7 +1248,8 @@ export class Documents extends DocComponent {
         vertexAngle: number,
         renderConfig: IDocumentLayoutRenderConfig,
         extensions: ComponentExtension<IDocumentSkeletonGlyph | IDocumentSkeletonLine, DOCS_EXTENSION_TYPE, IBoundRectNoAngle[]>[],
-        drawInfo?: IDrawInfo
+        drawInfo?: IDrawInfo,
+        decorations?: Nullable<ICustomDecorationGlyphStyles>
     ): void {
         if (this._drawLiquid == null) {
             return;
@@ -1282,6 +1297,10 @@ export class Documents extends DocComponent {
                 alignOffset,
                 renderConfig,
             };
+            const decoration = decorations?.get(glyph);
+            if (decoration) {
+                extensionOffset.textStyle = { ...glyph.ts, ...decoration };
+            }
 
             this._paintGlyph(ctx, parentScale, glyph, extensionOffset, extensions, drawInfo);
         }
@@ -1775,7 +1794,8 @@ export class Documents extends DocComponent {
         centerAngle: number,
         vertexAngle: number,
         backgroundExtension: Nullable<ComponentExtension<IDocumentSkeletonGlyph | IDocumentSkeletonLine, DOCS_EXTENSION_TYPE, IBoundRectNoAngle[]>>,
-        preTextBackgroundExtensions: ComponentExtension<IDocumentSkeletonGlyph | IDocumentSkeletonLine, DOCS_EXTENSION_TYPE, IBoundRectNoAngle[]>[]
+        preTextBackgroundExtensions: ComponentExtension<IDocumentSkeletonGlyph | IDocumentSkeletonLine, DOCS_EXTENSION_TYPE, IBoundRectNoAngle[]>[],
+        decorations?: Nullable<ICustomDecorationGlyphStyles>
     ) {
         if (this._drawLiquid == null) {
             return;
@@ -1799,11 +1819,13 @@ export class Documents extends DocComponent {
                 alignOffset
             );
 
+            const decoration = decorations?.get(glyph);
             this._paintGlyph(ctx, parentScale, glyph, {
                 originTranslate,
                 spanStartPoint,
                 centerPoint,
                 alignOffset,
+                ...decoration ? { textStyle: { ...glyph.ts, ...decoration } } : null,
             }, preTextBackgroundExtensions);
         }
 
@@ -1811,7 +1833,7 @@ export class Documents extends DocComponent {
             return;
         }
 
-        const backgroundRuns = collectBackgroundGlyphRuns(glyphGroup);
+        const backgroundRuns = collectBackgroundGlyphRuns(glyphGroup, decorations);
 
         for (const backgroundRun of backgroundRuns) {
             const { glyph, left: spanLeft, width: spanWidth } = backgroundRun;
@@ -2009,6 +2031,8 @@ export class Documents extends DocComponent {
 
                             this._drawLiquid.translateSave();
                             this._drawLiquid.translateDivide(divide);
+                            // the styles of the custom decorations over its glyphs, as they look now (custom-decoration-paint.ts)
+                            const decorations = this._decorationPaint?.styles(glyphGroup, divide.st) ?? null;
 
                             this._drawGlyphGroupBackgrounds(
                                 ctx,
@@ -2019,7 +2043,8 @@ export class Documents extends DocComponent {
                                 centerAngle,
                                 vertexAngle,
                                 backgroundExtension,
-                                preTextBackgroundExtensions
+                                preTextBackgroundExtensions,
+                                decorations
                             );
 
                             this._drawGlyphGroup(
@@ -2031,7 +2056,9 @@ export class Documents extends DocComponent {
                                 centerAngle,
                                 vertexAngle,
                                 renderConfig,
-                                glyphExtensionsExcludeBackground
+                                glyphExtensionsExcludeBackground,
+                                undefined,
+                                decorations
                             );
 
                             this._drawLiquid.translateRestore();
@@ -2699,6 +2726,10 @@ export class Documents extends DocComponent {
             : undefined;
         const customRanges = page.fieldsResolved ? [] : customRangesOverride ?? viewModel?.getBody()?.customRanges ?? [];
         const fieldContext = { customRanges, pageNumber: parentPage.pageNumber, pageCount, pageNumberFormat: parentPage.pageNumberFormat, viewModel };
+        // The glyphs of a header, a footer or a note count their offsets in their own story; a page without one (a
+        // separator of the notes) has no decorations.
+        const bodyDecorationPaint = this._decorationPaint;
+        this._decorationPaint = page.segmentId ? CustomDecorationPaint.of(viewModel) : null;
 
         ctx.save();
         ctx.globalAlpha *= opacity;
@@ -2781,6 +2812,8 @@ export class Documents extends DocComponent {
 
                             this._drawLiquid.translateSave();
                             this._drawLiquid.translateDivide(divide);
+                            // the styles of the custom decorations over its glyphs, as they look now (custom-decoration-paint.ts)
+                            const decorations = this._decorationPaint?.styles(glyphGroup, divide.st) ?? null;
 
                             this._drawGlyphGroupBackgrounds(
                                 ctx,
@@ -2791,7 +2824,8 @@ export class Documents extends DocComponent {
                                 centerAngle,
                                 vertexAngle,
                                 backgroundExtension,
-                                preTextBackgroundExtensions
+                                preTextBackgroundExtensions,
+                                decorations
                             );
 
                             // Draw text\border\lines etc.
@@ -2804,7 +2838,9 @@ export class Documents extends DocComponent {
                                 centerAngle,
                                 vertexAngle,
                                 renderConfig,
-                                glyphExtensionsExcludeBackground
+                                glyphExtensionsExcludeBackground,
+                                undefined,
+                                decorations
                             );
 
                             this._drawLiquid.translateRestore();
@@ -2822,6 +2858,7 @@ export class Documents extends DocComponent {
             this._drawLiquid.translateRestore();
         }
         ctx.restore();
+        this._decorationPaint = bodyDecorationPaint;
     }
 
     private _horizontalHandler(
