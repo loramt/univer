@@ -33,7 +33,7 @@ import type {
     IDocLayoutStepRequest,
     IDocLayoutStepResult,
 } from '../services/doc-layout-executor.service';
-import type { IDocsLayoutFontFace, IUniverDocsLayoutWorkerConfig } from './config/config';
+import type { IDocsLayoutFontFace, IDocsLayoutHostFontSource, IUniverDocsLayoutWorkerConfig } from './config/config';
 import type { IDocsLayoutWorkerCapabilities, IDocsLayoutWorkerRuntime } from './protocol';
 import pkg from '../../package.json';
 import { UniverDocsPlugin } from '../plugin';
@@ -85,11 +85,16 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
     private readonly _performanceTracker = new DocsLayoutWorkerPerformanceTracker();
     private readonly _fontFamilies = new Map<string, Set<string>>();
     private readonly _fontLoader = new DocsLayoutFontLoader();
+    /** Counts the Workers started: a host font source sends a new Worker everything again. */
+    private _runtimeEpoch = 0;
+    /** The revision of the host fonts the current Worker received, or null before it received any. */
+    private _sentHostFontRevision: number | null = null;
 
     constructor(
         private readonly _workerFactory: () => Worker,
         private readonly _requestTimeoutMs = DEFAULT_DOCS_LAYOUT_WORKER_REQUEST_TIMEOUT_MS,
-        private readonly _fontFaces: IDocsLayoutFontFace[] = []
+        private readonly _fontFaces: IDocsLayoutFontFace[] = [],
+        private readonly _hostFonts: IDocsLayoutHostFontSource | null = null
     ) {
         super();
         this.disposeWithMe(this._fontLoader);
@@ -120,12 +125,13 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
         this._fontFamilies.set(request.unitId, families);
         const measuredRequest = { ...request, normalFontLineHeights: measureDocumentFontFamilies(families), fontLineMetrics: FontCache.getFontLineMetricsCache() };
         if (this._initialized) {
-            return this._withTimeout(this._getRuntime().createSession(measuredRequest), 'create session');
+            return this._withTimeout(this._getRuntime().createSession(this._withHostFonts(measuredRequest)), 'create session');
         }
 
         const capturedRequest = Tools.deepClone(measuredRequest);
+        // The host fonts are those of the Worker that receives the request, captured once it is started.
         return this._initialization.then(() =>
-            this._withTimeout(this._getRuntime().createSession(capturedRequest), 'create session'));
+            this._withTimeout(this._getRuntime().createSession(this._withHostFonts(capturedRequest)), 'create session'));
     }
 
     async startLayout(request: IDocLayoutStartRequest): Promise<IDocLayoutStartResult> {
@@ -137,7 +143,7 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
         const measuredRequest = families == null
             ? request
             : { ...request, normalFontLineHeights: measureDocumentFontFamilies(families), fontLineMetrics: FontCache.getFontLineMetricsCache() };
-        return this._withTimeout(this._getRuntime().startLayout(measuredRequest), 'start layout');
+        return this._withTimeout(this._getRuntime().startLayout(this._withHostFonts(measuredRequest)), 'start layout');
     }
 
     async stepLayout(request: IDocLayoutStepRequest): Promise<IDocLayoutStepResult> {
@@ -202,9 +208,29 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
         super.dispose();
     }
 
+    /**
+     * The request with the state of the host fonts, when the Worker has not received their current revision: captured
+     * just before the request is sent, so that the Worker measures with the fonts the page has then.
+     */
+    private _withHostFonts<T extends object>(request: T): T & { hostFontState?: unknown } {
+        const hostFonts = this._hostFonts;
+        if (hostFonts == null) {
+            return request;
+        }
+        const revision = hostFonts.revision();
+        if (revision === this._sentHostFontRevision) {
+            return request;
+        }
+        const hostFontState = hostFonts.capture(this._runtimeEpoch);
+        this._sentHostFontRevision = revision;
+        return { ...request, hostFontState };
+    }
+
     private async _replaceRuntime(): Promise<void> {
         this._initialized = false;
         this._disposeRuntime();
+        this._runtimeEpoch++;
+        this._sentHostFontRevision = null;
         await this._withTimeout(this._fontLoader.load(this._fontFaces), 'load rendering fonts');
         this.ensureNotDisposed();
         const worker = this._workerFactory();
@@ -230,6 +256,7 @@ export class DocsLayoutWorkerClientService extends Disposable implements IDocLay
     private _disposeRuntime(): void {
         this._fontFamilies.clear();
         this._initialized = false;
+        this._sentHostFontRevision = null;
         this._channelService?.dispose();
         this._channelService = null;
         this._runtime = null;
@@ -322,7 +349,12 @@ export class UniverDocsLayoutWorkerPlugin extends Plugin {
             throw new RangeError('[UniverDocsLayoutWorkerPlugin]: requestTimeoutMs must be a positive finite number.');
         }
 
-        const client = new DocsLayoutWorkerClientService(this._config.workerFactory, requestTimeoutMs, this._config.fontFaces);
+        const client = new DocsLayoutWorkerClientService(
+            this._config.workerFactory,
+            requestTimeoutMs,
+            this._config.fontFaces,
+            this._config.hostFonts ?? null
+        );
         this._injector.add([DocsLayoutWorkerClientService, { useValue: client }]);
         this.disposeWithMe(client);
         this.disposeWithMe(this._layoutExecutorService.register(client));

@@ -18,7 +18,16 @@ import type { DocLayoutExecutorType, IDocLayoutExecutor } from '../services/doc-
 import type { IDocsLayoutFontFace } from './config/config';
 
 export const DOCS_LAYOUT_WORKER_CHANNEL = 'univer.docs-layout-worker';
-export const DOCS_LAYOUT_WORKER_PROTOCOL_VERSION = 5;
+export const DOCS_LAYOUT_WORKER_PROTOCOL_VERSION = 6;
+
+/** The Worker side of IDocsLayoutHostFontSource: installs a captured state in the Worker's FontCache and font set. */
+export interface IDocsLayoutWorkerHostFonts {
+    apply(state: unknown): void | Promise<void>;
+}
+
+export interface IDocsLayoutWorkerOptions {
+    hostFonts?: IDocsLayoutWorkerHostFonts;
+}
 
 export interface IDocsLayoutWorkerFontProbe {
     content: string;

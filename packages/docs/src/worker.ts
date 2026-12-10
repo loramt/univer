@@ -20,6 +20,9 @@ import pkg from '../package.json';
 import { defaultPluginWorkerConfig, DOCS_WORKER_PLUGIN_CONFIG_KEY } from './config/config';
 import { startDocsLayoutWorker } from './layout-worker/worker';
 
+export type { IDocsLayoutWorkerHostFonts, IDocsLayoutWorkerOptions } from './layout-worker/protocol';
+export { startDocsLayoutWorker } from './layout-worker/worker';
+
 export class UniverDocsWorkerPlugin extends Plugin {
     static override pluginName = 'UNIVER_DOCS_WORKER_PLUGIN';
     static override packageName = pkg.name;
@@ -36,6 +39,6 @@ export class UniverDocsWorkerPlugin extends Plugin {
     }
 
     override onStarting(): void {
-        this.disposeWithMe(startDocsLayoutWorker());
+        this.disposeWithMe(startDocsLayoutWorker({ hostFonts: this._config.hostFonts }));
     }
 }

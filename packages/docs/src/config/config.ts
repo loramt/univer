@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import type { IDocsLayoutWorkerHostFonts } from '../layout-worker/protocol';
+
 export const DOCS_PLUGIN_CONFIG_KEY = 'docs.config';
 
 export const configSymbol = Symbol(DOCS_PLUGIN_CONFIG_KEY);
@@ -26,6 +28,9 @@ export const defaultPluginConfig: IUniverDocsConfig = {};
 
 export const DOCS_WORKER_PLUGIN_CONFIG_KEY = 'docs.worker.config';
 
-export interface IUniverDocsWorkerConfig {}
+export interface IUniverDocsWorkerConfig {
+    /** The Worker side of the host fonts of UniverDocsLayoutWorkerPlugin (IDocsLayoutWorkerHostFonts). */
+    hostFonts?: IDocsLayoutWorkerHostFonts;
+}
 
 export const defaultPluginWorkerConfig: IUniverDocsWorkerConfig = {};

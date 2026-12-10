@@ -41,7 +41,7 @@ import type {
     IDocLayoutStepResult,
 } from '../services/doc-layout-executor.service';
 import type { IDocsLayoutFontFace } from './config/config';
-import type { IDocsLayoutWorkerCapabilities, IDocsLayoutWorkerRuntime } from './protocol';
+import type { IDocsLayoutWorkerCapabilities, IDocsLayoutWorkerOptions, IDocsLayoutWorkerRuntime } from './protocol';
 import { DocLayoutExecutorType, DocLayoutSessionStatus } from '../services/doc-layout-executor.service';
 import { DocsLayoutFontLoader } from './font-loader';
 import { DocsLayoutWorkerPerformanceTracker } from './performance-tracker';
@@ -75,6 +75,8 @@ interface IDocsLayoutWorkerMount {
     viewportEpoch: number;
     activeGeneration: number | null;
     cancelledGeneration: number | null;
+    /** The host fonts the mount was laid out with: a mount of earlier fonts starts again from a new layout. */
+    hostFontEpoch: number;
 }
 
 function createDocsLayoutWorkerMessageProtocol(
@@ -116,11 +118,40 @@ function applyRecordPatch<T>(
 export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
     private readonly _sessions = new Map<string, IDocsLayoutWorkerSession>();
     private readonly _fontLoader = new DocsLayoutFontLoader();
+    /** Counts the host font states applied (IDocsLayoutWorkerHostFonts). */
+    private _hostFontEpoch = 0;
+    /** The application of the last host font state: every request waits for it. */
+    private _hostFontsApplied: Promise<void> = Promise.resolve();
     readonly type = DocLayoutExecutorType.WORKER;
 
     constructor(
-        private readonly _performanceTracker = new DocsLayoutWorkerPerformanceTracker()
+        private readonly _performanceTracker = new DocsLayoutWorkerPerformanceTracker(),
+        private readonly _options: IDocsLayoutWorkerOptions = {}
     ) {}
+
+    /**
+     * Installs the state of the host fonts a request carries, before anything is measured with them, and forgets what
+     * was measured with the earlier ones. A state without a host applier is an error of the host: the Worker would
+     * measure with other fonts than the page.
+     */
+    private async _applyHostFonts(state: unknown): Promise<void> {
+        if (state === undefined) {
+            return this._hostFontsApplied;
+        }
+        const hostFonts = this._options.hostFonts;
+        if (hostFonts == null) {
+            throw new Error('Document layout Worker received host fonts but has no host font applier.');
+        }
+        const applied = this._hostFontsApplied.then(async () => {
+            await hostFonts.apply(state);
+            this._hostFontEpoch++;
+            FontCache.invalidateMetrics(() => true);
+            FontCache.invalidateFontFileMetrics();
+        });
+        // A failed state fails the request that carried it; the next state is still applied.
+        this._hostFontsApplied = applied.catch(() => undefined);
+        return applied;
+    }
 
     initialize(fontFaces: IDocsLayoutFontFace[] = []): Promise<void> {
         return this._fontLoader.load(fontFaces);
@@ -156,6 +187,7 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
         if (typeof OffscreenCanvas === 'undefined') {
             throw new Error('Document layout Worker requires OffscreenCanvas text measurement support.');
         }
+        await this._applyHostFonts(request.hostFontState);
 
         const currentSession = this._sessions.get(request.unitId);
         if (currentSession != null && request.sessionEpoch < currentSession.sessionEpoch) {
@@ -183,6 +215,7 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
     }
 
     async startLayout(request: IDocLayoutStartRequest): Promise<IDocLayoutStartResult> {
+        await this._applyHostFonts(request.hostFontState);
         const session = this._sessions.get(request.unitId);
         if (session == null) {
             return { status: DocLayoutSessionStatus.NOT_FOUND };
@@ -217,7 +250,7 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
         ) {
             return { status: DocLayoutSessionStatus.SUPERSEDED };
         }
-        if (mount != null && request.mountEpoch > mount.mountEpoch) {
+        if (mount != null && (request.mountEpoch > mount.mountEpoch || mount.hostFontEpoch !== this._hostFontEpoch)) {
             mount.layoutSession.dispose();
             session.layoutSessions.delete(request.mountId);
             mount = undefined;
@@ -234,6 +267,7 @@ export class DocsLayoutWorkerRuntime implements IDocsLayoutWorkerRuntime {
                 viewportEpoch: request.viewportEpoch,
                 activeGeneration: null,
                 cancelledGeneration: null,
+                hostFontEpoch: this._hostFontEpoch,
             };
             session.layoutSessions.set(request.mountId, mount);
         } else {
@@ -535,9 +569,9 @@ class DocsLayoutWorkerChannelService extends ChannelService {
     }
 }
 
-export function startDocsLayoutWorker(): ChannelService {
+export function startDocsLayoutWorker(options: IDocsLayoutWorkerOptions = {}): ChannelService {
     const performanceTracker = new DocsLayoutWorkerPerformanceTracker();
-    const runtime = new DocsLayoutWorkerRuntime(performanceTracker);
+    const runtime = new DocsLayoutWorkerRuntime(performanceTracker, options);
     const channelService = new DocsLayoutWorkerChannelService(createDocsLayoutWorkerMessageProtocol(performanceTracker), runtime);
     channelService.registerChannel(
         DOCS_LAYOUT_WORKER_CHANNEL,

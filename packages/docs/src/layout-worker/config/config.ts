@@ -27,10 +27,28 @@ export interface IDocsLayoutFontFace {
     descriptors?: FontFaceDescriptors;
 }
 
+/**
+ * The fonts of a host that measures text with its own data (FontCache resolvers, font faces it adds at run time), as
+ * the layout Worker must measure it too: the client sends what `capture` returns with a session and with every layout
+ * start after `revision` changed, and the Worker gives it to the `apply` of its IDocsLayoutWorkerHostFonts before it
+ * lays out. The state is the host's own: Univer only carries it.
+ */
+export interface IDocsLayoutHostFontSource {
+    /** A number that changes whenever what `capture` would return changes. */
+    revision(): number;
+    /**
+     * The structured-cloneable state of the fonts now, for one Worker: `runtimeEpoch` changes when a new Worker is
+     * started, so that a host sending only what a Worker has not received yet starts again for it.
+     */
+    capture(runtimeEpoch: number): unknown;
+}
+
 export interface IUniverDocsLayoutWorkerConfig {
     workerFactory?: () => Worker;
     /** Licensed web fonts to load in both the rendering context and the layout Worker before layout. */
     fontFaces?: IDocsLayoutFontFace[];
+    /** The fonts of the host, measured in the Worker as in the rendering context (IDocsLayoutHostFontSource). */
+    hostFonts?: IDocsLayoutHostFontSource;
     /** Maximum time allowed for one Worker RPC request before recovery starts. */
     requestTimeoutMs?: number;
 }

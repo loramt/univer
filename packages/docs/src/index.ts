@@ -68,8 +68,8 @@ export type {
     IEmbedDocsCustomBlockData,
 } from './embed-host-anchor';
 export { DocsLayoutWorkerCapabilityError, DocsLayoutWorkerClientService, UniverDocsLayoutWorkerPlugin } from './layout-worker';
-export type { IUniverDocsLayoutWorkerConfig } from './layout-worker/config/config';
-export type { IDocsLayoutWorkerCapabilities, IDocsLayoutWorkerFontProbe, IDocsLayoutWorkerRuntime } from './layout-worker/protocol';
+export type { IDocsLayoutHostFontSource, IUniverDocsLayoutWorkerConfig } from './layout-worker/config/config';
+export type { IDocsLayoutWorkerCapabilities, IDocsLayoutWorkerFontProbe, IDocsLayoutWorkerHostFonts, IDocsLayoutWorkerOptions, IDocsLayoutWorkerRuntime } from './layout-worker/protocol';
 export { UniverDocsPlugin } from './plugin';
 export { DocBlockMoveValidatorService } from './services/doc-block-move-validator.service';
 export type {
