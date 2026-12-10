@@ -241,8 +241,9 @@ export class DocumentLayoutSession extends Disposable {
         if (!progress.didPublish || skeletonData == null) {
             return { progress, publication: null };
         }
-        // The first publication sends every page of the map; the last, the pages laid out.
-        const indexes = progress.lastPageIndex < progress.firstPageIndex
+        // A publication without new pages laid out (the first one, or pages laid out before) sends every page of the
+        // map, laid out or a placeholder; the others, the pages just laid out.
+        const indexes = progress.firstPageIndex < 0
             ? skeletonData.pages.map((_, index) => index)
             : Array.from({ length: progress.lastPageIndex - progress.firstPageIndex + 1 }, (_, offset) => progress.firstPageIndex + offset);
         return {

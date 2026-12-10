@@ -1403,17 +1403,25 @@ function _prepareLineBreaking(
         useWordStyleLineHeight,
         paragraphNonInlineSkeDrawings,
         paragraphInlineSkeDrawings,
-        skeTablesInParagraph: tableSkeleton
-            ? [
-                {
-                    tableId: tableSkeleton.tableId,
-                    table: tableSkeleton,
-                    hasPositioned: false,
-                    isSlideTable: false,
-                    tableNode: children[0],
-                },
-            ]
-            : undefined,
+        skeTablesInParagraph: tableSkeleton && ctx.resumeTableSlices?.slices[0] === tableSkeleton
+            ? ctx.resumeTableSlices.slices.map((table) => ({
+                tableId: table.tableId,
+                table,
+                hasPositioned: false,
+                isSlideTable: true,
+                tableNode: children[0],
+            }))
+            : tableSkeleton
+                ? [
+                    {
+                        tableId: tableSkeleton.tableId,
+                        table: tableSkeleton,
+                        hasPositioned: false,
+                        isSlideTable: false,
+                        tableNode: children[0],
+                    },
+                ]
+                : undefined,
         skeHeaders,
         skeFooters,
         pDrawingAnchor: segmentDrawingAnchorCache,

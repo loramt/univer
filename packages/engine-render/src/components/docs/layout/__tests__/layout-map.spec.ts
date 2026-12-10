@@ -189,6 +189,25 @@ describe('layout map', () => {
         steps.dispose();
     });
 
+    it('gives the same map after the incremental layout without page fields in the stories', () => {
+        // The PAGEREF fields of the body take their pages in place in calculate(); the incremental layout measured them
+        // on pages without the offsets of the document, did not find them and laid the document out again.
+        const snapshot = document();
+        delete snapshot.headers;
+        delete snapshot.documentStyle.defaultHeaderId;
+        const whole = skeletonOf(snapshot);
+        whole.calculate();
+        const steps = skeletonOf(snapshot);
+        const generation = steps.startIncrementalLayout({ reason: 'initial' });
+        for (let slice = 0; slice < 10_000 && !steps.stepIncrementalLayout(generation, 0, 1).complete; slice++) {
+            // one block a slice
+        }
+        expect(whole.getLayoutMap()!.fields.references?.length).toBeGreaterThan(0);
+        expect(steps.getLayoutMap()).toEqual(whole.getLayoutMap());
+        whole.dispose();
+        steps.dispose();
+    });
+
     it('tells the caller when a page does not end where the map says', () => {
         const snapshot = document();
         const whole = skeletonOf(snapshot);
