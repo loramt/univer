@@ -672,6 +672,28 @@ describe('DocEventManagerService list marker helpers', () => {
         service.dispose();
     });
 
+    it('builds the paragraph bounds of a header or a footer once, however many pages name it', () => {
+        const { service, skeletonManager } = createDocEventManagerService();
+        const skeleton = skeletonManager.getSkeleton();
+        const data = skeleton.getSkeletonData();
+        const page = data.pages[0];
+        const pages = Array.from({ length: 50 }, () => ({ ...page, headerId: 'header-1', footerId: 'footer-1' }));
+        const headerPages = new Map(pages.map((_, index) => [index, { ...page, sections: [] }]));
+        skeleton.getSkeletonData = () => ({
+            ...data,
+            pages,
+            skeHeaders: new Map([['header-1', headerPages]]),
+            skeFooters: new Map([['footer-1', headerPages]]),
+        });
+        skeletonManager.getSkeleton = () => skeleton;
+        const build = vi.spyOn(service as never as { _buildParagraphBoundsBySegment: (segmentId?: string) => unknown }, '_buildParagraphBoundsBySegment');
+        skeletonManager.dirty$.next([undefined, new EventState()]);
+        void service.paragraphBounds;
+        expect(build.mock.calls.map(([segmentId]) => segmentId)).toEqual([undefined, 'header-1', 'footer-1']);
+
+        service.dispose();
+    });
+
     it('uses paragraph fallback bounds for list marker interactions', () => {
         const { service } = createDocEventManagerService();
 

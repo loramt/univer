@@ -990,15 +990,20 @@ export class DocEventManagerService extends Disposable implements IRenderModule 
             this._segmentParagraphBounds.set(segmentId, this._buildParagraphBoundsBySegment(segmentId) ?? new Map());
         };
 
+        // Once per header and footer: every page names them, and each holds the layouts of all its pages. Built for every
+        // page, a document of 374 pages with a page number in its header visited 140,000 header pages at each layout
+        // publication.
+        const segmentIds = new Set<string>();
         this._skeleton.getSkeletonData()?.pages.forEach((page) => {
             if (page.headerId) {
-                handleSegment(page.headerId);
+                segmentIds.add(page.headerId);
             }
 
             if (page.footerId) {
-                handleSegment(page.footerId);
+                segmentIds.add(page.footerId);
             }
         });
+        segmentIds.forEach(handleSegment);
     }
 
     private _buildTableBounds() {
