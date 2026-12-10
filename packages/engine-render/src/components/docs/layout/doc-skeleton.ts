@@ -120,7 +120,7 @@ import { getHeaderFooterReferenceOffsetMap } from './header-footer-reference-pro
 import { Hyphen } from './hyphenation/hyphen';
 import { Lang } from './hyphenation/lang';
 import { LanguageDetector } from './hyphenation/language-detector';
-import { createMapPlaceholderPage, DOCUMENT_LAYOUT_MAP_VERSION, getBlockFlowStart, getBodyBlockStates, getPageGeometry, matchesMapPage, recordBodyBlockStates, serializeListState } from './layout-map';
+import { createMapPlaceholderPage, DOCUMENT_LAYOUT_MAP_VERSION, getBlockFlowStart, getBodyBlockStates, getPageGeometry, matchesMapPage, recordBodyBlockState, recordBodyBlockStates, serializeListState } from './layout-map';
 import { warnLayout } from './layout-warnings';
 import { createSkeletonPage, getNextSkeletonPageNumber } from './model/page';
 import { createSkeletonSection } from './model/section';
@@ -494,6 +494,8 @@ interface IIncrementalParagraphCheckpoint {
     source: IDocumentSkeletonPage;
     /** How many pages that show a story the pass had recorded (story-relayout.ts). */
     storyPageCreationCount: number | undefined;
+    /** The counters of the lists when the paragraph deferred its table (getListLevelSignature). */
+    listsAtDefer?: string;
     skeHeaders: IDocumentSkeletonCached['skeHeaders'];
     skeFooters: IDocumentSkeletonCached['skeFooters'];
     skeListLevel: NonNullable<ISkeletonResourceReference['skeListLevel']>;
@@ -580,6 +582,11 @@ function getCompletedFieldState(ctx: ILayoutContext): ICompletedFieldState {
         cycle: ctx.fieldCountCycle === true,
         resolver: ctx.headerFooterReferenceResolver != null,
     };
+}
+
+/** The counters of the lists, as the paragraphs they count: one comparable value. */
+function getListLevelSignature(lists: Nullable<Map<string, IParagraphList[][]>>): string {
+    return JSON.stringify([...(lists ?? [])].map(([key, levels]) => [key, Array.from(levels, (level) => (level ?? []).map((item) => item.paragraph.startIndex))]));
 }
 
 /**
@@ -5106,7 +5113,20 @@ export class DocumentSkeleton extends Skeleton {
             }
             if (state.pendingParagraphCheckpoint != null) {
                 const tableAnchors = ctx.skeletonResourceReference.drawingAnchor?.get(pending.table.tableId);
-                this._restoreIncrementalParagraphCheckpoint(ctx, state.pendingParagraphCheckpoint);
+                const checkpoint = state.pendingParagraphCheckpoint;
+                // The lists of the cells laid out in slices count on, as in calculate(), where the slices are laid out
+                // inside the paragraph: kept when the paragraph had not counted anything before its table.
+                const lists = checkpoint.listsAtDefer === getListLevelSignature(checkpoint.skeListLevel)
+                    ? new Map([...ctx.skeletonResourceReference.skeListLevel ?? []].map(([key, levels]) => [key, Array.from(levels, (level) => [...(level ?? [])])]))
+                    : null;
+                this._restoreIncrementalParagraphCheckpoint(ctx, checkpoint);
+                if (lists != null) {
+                    const target = ctx.skeletonResourceReference.skeListLevel!;
+                    target.clear();
+                    for (const [key, levels] of lists) {
+                        target.set(key, levels);
+                    }
+                }
                 // Restore the enclosing paragraph, not the completed table's
                 // newly paginated anchors with its old unbounded measurements.
                 if (tableAnchors != null) {
@@ -5141,6 +5161,12 @@ export class DocumentSkeleton extends Skeleton {
             paragraphNode.children[0].nodeType === DataStreamTreeNodeType.TABLE
             ? paragraphNode.children[0]
             : null;
+        if (tableNode != null && state.pendingTableBuild == null && paragraphNode != null) {
+            // The state before the block, as calculate() writes it down: before the table is measured whole, which
+            // calculate() does inside the block (the lists of its cells count from there).
+            recordBodyBlockState(ctx, paragraphNode);
+            ctx.recordedBodyBlock = paragraphNode.startIndex;
+        }
         if (tableNode != null) {
             state.pendingTableBuild ??= startTableSkeletonBuild(
                 ctx,
@@ -5181,6 +5207,7 @@ export class DocumentSkeleton extends Skeleton {
 
                 state.pendingSlicedTableBuild = pending;
                 state.pendingParagraphCheckpoint = checkpoint;
+                checkpoint.listsAtDefer = getListLevelSignature(ctx.skeletonResourceReference.skeListLevel);
                 return true;
             };
         }
@@ -5669,7 +5696,7 @@ export class DocumentSkeleton extends Skeleton {
                 updateInlineDrawingCoordsAndBorder(ctx, [page]);
             }
         }
-        if (state.mode === 'paginated' && ctx.storyPageCreations != null) {
+        if (state.mode === 'paginated') {
             // As at the end of a pass of calculate(): every page has its offsets and inline drawings before the fields
             // are measured, and with the context that laid the body out.
             this._finalizePaginatedPagesForPublication(state, skeleton.pages.length);

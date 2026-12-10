@@ -91,7 +91,8 @@ function _dealWithSectionBlocks(
         if (viewModel.getCollapsedHeadingAtOffset(paragraphNode.startIndex)) {
             continue;
         }
-        if (ctx.bodyBlockStates != null && curPage.type === DocumentSkeletonPageType.BODY && curPage.segmentId === '') {
+        if (ctx.bodyBlockStates != null && curPage.type === DocumentSkeletonPageType.BODY && curPage.segmentId === '' &&
+            ctx.recordedBodyBlock !== paragraphNode.startIndex) {
             recordBodyBlockState(ctx, paragraphNode);
         }
         let skeletonPages: IDocumentSkeletonPage[] = [];

@@ -2253,6 +2253,8 @@ export interface ILayoutContext {
      * starts a page) is the first page of that next block.
      */
     sectionPages?: IDocumentSkeletonPage[];
+    /** A block of the body whose state the incremental layout wrote down before measuring its table whole. */
+    recordedBodyBlock?: number;
     /** The state before each top-level block of the body, for the layout map (layout-map.ts). */
     bodyBlockStates?: IBodyBlockStates;
     // The position coordinates of the layout,
