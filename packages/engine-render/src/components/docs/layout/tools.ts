@@ -2214,6 +2214,11 @@ export interface ILayoutContext {
         pageNumbers?: IHeaderFooterFieldPageNumber[];
     };
     headerFooterFieldPageNumbers?: Map<string, IHeaderFooterFieldPageNumber[]>;
+    /**
+     * The page count and the page numbers of the stories come from the layout before (the layout of an edit): they
+     * are not a count a pass of this layout tried, for the cycle of the field retries.
+     */
+    fieldPageCountCarried?: boolean;
     fieldPageCount?: number;
     /**
      * The pages of the bookmarks the PAGEREF fields of the body point to, as the last pass laid them out (name →

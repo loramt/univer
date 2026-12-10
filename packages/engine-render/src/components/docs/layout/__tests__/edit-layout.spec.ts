@@ -155,7 +155,7 @@ function withText(snapshot: IDocumentData, lines: number): IDocumentData {
 }
 
 /** The document with a header that shows the page number in a field (its saved value: 9). */
-function withPageHeader(snapshot: IDocumentData): IDocumentData {
+function withPageHeader(snapshot: IDocumentData, fieldType = 'PAGE'): IDocumentData {
     const dataStream = `page ${T.CUSTOM_RANGE_START}9${T.CUSTOM_RANGE_END}${P}${T.SECTION_BREAK}`;
     return {
         ...snapshot,
@@ -166,7 +166,7 @@ function withPageHeader(snapshot: IDocumentData): IDocumentData {
                     dataStream,
                     paragraphs: [{ startIndex: dataStream.indexOf(P), paragraphId: 'h-p' }],
                     sectionBreaks: [{ startIndex: dataStream.length - 1, sectionId: 'h-s' }],
-                    customRanges: [{ rangeId: 'page', rangeType: CustomRangeType.FIELD, startIndex: 5, endIndex: 7, wholeEntity: false, properties: { fieldType: 'PAGE' } }],
+                    customRanges: [{ rangeId: 'page', rangeType: CustomRangeType.FIELD, startIndex: 5, endIndex: 7, wholeEntity: false, properties: { fieldType } }],
                 },
             },
         },
@@ -353,28 +353,31 @@ describe('the layout of an edit', () => {
         });
     }
 
-    it('shows the page of the edit as calculate() lays it out, in the interaction window of the page', () => {
-        // The page lays out the edit up to its page (isolated publications, the default), then shows that page.
-        const snapshot = withText(document(60, () => 1), 120);
-        const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale);
-        skeleton.calculate();
-        const offset = snapshot.body!.dataStream.indexOf('line 60 of');
-        const { next, invalidation } = insert(snapshot, offset, 'xyz ');
-        skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
-        const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: offset + 4, invalidation, reuseUnaffectedTail: false });
-        let progress = skeleton.stepIncrementalLayout(generation, 12);
-        for (let slice = 0; slice < 10_000 && !progress.didPublishAnchor && !progress.complete; slice++) {
-            progress = skeleton.stepIncrementalLayout(generation, 12);
-        }
-        const shown = skeleton.getSkeletonData();
-        expect(shown).not.toBeNull();
-        const fresh = skeletonOf(next);
-        fresh.calculate();
-        const index = fresh.getSkeletonData()!.pages.findIndex((page) => page.st <= offset + 4 && offset + 4 <= page.ed);
-        expect(normalize(shown!.pages[index])).toEqual(normalize(fresh.getSkeletonData()!.pages[index]));
-        skeleton.dispose();
-        fresh.dispose();
-    });
+    for (const fieldType of ['', 'NUMPAGES']) {
+        it(`shows the page of the edit as calculate() lays it out, in the interaction window of the page (${fieldType || 'no field'})`, () => {
+        // The page lays out the edit up to its page (isolated publications, the default), then shows that page: with
+        // the page count of the layout before in its stories, not the value the file saved.
+            const snapshot = fieldType ? withPageHeader(withText(document(60, () => 1), 120), fieldType) : withText(document(60, () => 1), 120);
+            const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale);
+            skeleton.calculate();
+            const offset = snapshot.body!.dataStream.indexOf('line 60 of');
+            const { next, invalidation } = insert(snapshot, offset, 'xyz ');
+            skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+            const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: offset + 4, invalidation, reuseUnaffectedTail: false });
+            let progress = skeleton.stepIncrementalLayout(generation, 12);
+            for (let slice = 0; slice < 10_000 && !progress.didPublishAnchor && !progress.complete; slice++) {
+                progress = skeleton.stepIncrementalLayout(generation, 12);
+            }
+            const shown = skeleton.getSkeletonData();
+            expect(shown).not.toBeNull();
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            const index = fresh.getSkeletonData()!.pages.findIndex((page) => page.st <= offset + 4 && offset + 4 <= page.ed);
+            expect(normalize(shown!.pages[index])).toEqual(normalize(fresh.getSkeletonData()!.pages[index]));
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
 
     it('keeps the range of the divides without glyphs of the pages it takes from the layout before', () => {
         // Text that goes around a picture leaves, on a side without room, a divide without glyphs: updateBlockIndex

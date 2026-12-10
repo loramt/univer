@@ -1996,14 +1996,32 @@ export class DocumentSkeleton extends Skeleton {
     }
 
     /**
-     * The fields of the layout of an edit start as in a first layout, so that its end settles them as calculate()
-     * does; the pages kept from the layout before bring the stories they were laid out with.
+     * The fields of the layout of an edit (_carryStoryFields); the pages kept from the layout before bring the
+     * stories they were laid out with.
      */
     private _prepareEditFields(ctx: ILayoutContext, prefix: IDocumentSkeletonPage[]): void {
-        ctx.fieldPageCount = undefined;
-        ctx.fieldReferencePages = undefined;
+        this._carryStoryFields(ctx);
         recordStoryPageCreations(ctx);
         this._pushStoryPageCreations(ctx, prefix);
+    }
+
+    /**
+     * The fields of a layout after an edit: the stories show the page count and numbers of the layout before while
+     * it goes on (the end settles them as calculate() does: it keeps the body when the stories take the same room, and
+     * lays it out again when they do not), and the bookmarks have no pages, as in a first layout (a page known before
+     * would go in place as other glyphs than a first layout shapes).
+     */
+    private _carryStoryFields(ctx: ILayoutContext): void {
+        ctx.fieldReferencePages = undefined;
+        const fields = this._completedFieldState;
+        if (!ctx.hasPageCountDependentFields || fields == null || fields.cycle || ctx.fieldPageCount == null) {
+            ctx.fieldPageCount = undefined;
+            return;
+        }
+        ctx.headerFooterFieldPageNumbers = fields.storyPageNumbers == null
+            ? undefined
+            : new Map([...fields.storyPageNumbers].map(([key, numbers]) => [key, numbers.map((number) => ({ ...number }))]));
+        ctx.fieldPageCountCarried = true;
     }
 
     /** The stories the pages kept from the layout before were created with, recorded for the field retry. */
@@ -6063,8 +6081,7 @@ export class DocumentSkeleton extends Skeleton {
     /** Lays the document out again from its start, as a first layout (an edit whose clean start does not hold). */
     private _restartWholeLayout(state: IIncrementalLayoutState): void {
         const ctx = this._prepareLayoutContext();
-        ctx.fieldPageCount = undefined;
-        ctx.fieldReferencePages = undefined;
+        this._carryStoryFields(ctx);
         recordStoryPageCreations(ctx);
         state.fieldRestartShownPageCount = Math.max(state.fieldRestartShownPageCount, state.lastPublishedPageCount);
         state.paginationRevision++;
@@ -7110,12 +7127,14 @@ export class DocumentSkeleton extends Skeleton {
         retry.headerFooterReferenceBodies = referenceBodies;
         retry.headerFooterMinimumMargins = ctx.headerFooterMinimumMargins;
         retry.fieldCountCandidates = ctx.fieldCountCandidates ?? new Set();
-        if (ctx.fieldPageCount != null) {
+        if (ctx.fieldPageCount != null && !ctx.fieldPageCountCarried) {
             retry.fieldCountCandidates.add(ctx.fieldPageCount);
         }
         if (referenceBodies.size || ctx.headerFooterReferenceBodies?.size) {
             retry.headerFooterReferenceCandidates = ctx.headerFooterReferenceCandidates ?? new Set();
-            retry.headerFooterReferenceCandidates.add(JSON.stringify([ctx.fieldPageCount, signature(ctx.headerFooterFieldPageNumbers), referenceSignature(ctx.headerFooterReferenceBodies)]));
+            if (!ctx.fieldPageCountCarried) {
+                retry.headerFooterReferenceCandidates.add(JSON.stringify([ctx.fieldPageCount, signature(ctx.headerFooterFieldPageNumbers), referenceSignature(ctx.headerFooterReferenceBodies)]));
+            }
             retry.fieldCountCycle = ctx.fieldCountCycle || retry.headerFooterReferenceCandidates.has(JSON.stringify([retry.fieldPageCount, signature(pageNumbers), referenceSignature(referenceBodies)]));
         } else {
             retry.fieldCountCycle = ctx.fieldCountCycle || retry.fieldCountCandidates.has(retry.fieldPageCount);
