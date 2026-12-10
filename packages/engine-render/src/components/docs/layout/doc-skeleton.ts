@@ -130,6 +130,7 @@ import {
     getLastPage,
     getNullSkeleton,
     getPageFromPath,
+    lineIterator,
     prepareSectionBreakConfig,
     resetContext,
     setPageParent,
@@ -397,12 +398,21 @@ interface IIncrementalLayoutState {
     lastPublishedBlockCount: number;
     publicationRevision: number;
     paginationRevision: number;
+    /** The pages shown when the layout started again for its page fields: its completion shows at least as many. */
+    fieldRestartShownPageCount: number;
     reuseUnaffectedTail: boolean;
     allowMetadataOnlyStructuralTailReuse: boolean;
     reusedTail: boolean;
     tailConvergencePageCount: number;
     dirtyRetries: Map<number, number>;
     preparedHyphenationNodes: WeakSet<DataStreamTreeNode>;
+    /**
+     * The copies an isolated publication made of the pages of the active layout, with what the page looked like then:
+     * a page that did not change since is published again with the same copy (_createPublishablePartialSkeleton).
+     */
+    publishedPageCopies: WeakMap<IDocumentSkeletonPage, { copy: IDocumentSkeletonPage; signature: string }>;
+    /** The pages published before that the final publication changed (IDocumentLayoutProgress.revisedPageIndexes). */
+    revisedPageIndexes?: number[];
     pendingHyphenation: Promise<void> | null;
     hyphenationError: Error | null;
     waitForHyphenationPatterns: boolean;
@@ -434,6 +444,10 @@ interface IInteractionWindowResume {
 interface IIncrementalParagraphCheckpoint {
     pageIndex: number;
     page: IDocumentSkeletonPage;
+    /** The page the checkpoint copied: the pages that show a story record it, and the copy replaces it. */
+    source: IDocumentSkeletonPage;
+    /** How many pages that show a story the pass had recorded (story-relayout.ts). */
+    storyPageCreationCount: number | undefined;
     skeHeaders: IDocumentSkeletonCached['skeHeaders'];
     skeFooters: IDocumentSkeletonCached['skeFooters'];
     skeListLevel: NonNullable<ISkeletonResourceReference['skeListLevel']>;
@@ -510,6 +524,59 @@ function cloneLineFlowForPublish(
         return divide;
     });
     return line;
+}
+
+/**
+ * A pass whose story fields may change records the pages that show a story: the next pass can then lay out only the
+ * stories again (story-relayout.ts).
+ */
+function recordStoryPageCreations(ctx: ILayoutContext): void {
+    ctx.storyPageCreations = ctx.hasPageCountDependentFields && ctx.headerFooterReferenceResolver == null
+        ? []
+        : undefined;
+}
+
+/** The paragraph borders of the lines of a page, as one comparable value. */
+function getParagraphBordersSignature(page: IDocumentSkeletonPage): string {
+    const parts: unknown[] = [];
+    lineIterator([page], (line) => {
+        parts.push(line.borderTop, line.borderBottom, line.borderBetween, line.borderLeft, line.borderRight, line.paragraphBorders);
+    });
+    return JSON.stringify(parts);
+}
+
+/**
+ * What a publication shows of a page of the active layout, as one comparable value: its offsets, margins, notes, the
+ * places of its drawings and tables, and the place and offsets of each of its lines.
+ */
+function getPublishedPageSignature(page: IDocumentSkeletonPage): string {
+    const parts: unknown[] = [
+        page.st,
+        page.ed,
+        page.pageNumber,
+        page.marginTop,
+        page.marginBottom,
+        page.footnoteHeight,
+        page.notes?.length,
+        page.headerLayoutKey,
+        page.footerLayoutKey,
+    ];
+    for (const [id, drawing] of page.skeDrawings) {
+        parts.push(id, drawing.aLeft, drawing.aTop, drawing.width, drawing.height);
+    }
+    for (const [id, table] of page.skeTables) {
+        parts.push(id, table.top, table.left, table.height, table.rows.length);
+    }
+    for (const section of page.sections) {
+        parts.push(section.top, section.height, section.st, section.ed);
+        for (const column of section.columns) {
+            parts.push(column.lines.length, column.st, column.ed);
+            for (const line of column.lines) {
+                parts.push(line.top, line.lineHeight, line.st, line.ed, line.divides.length);
+            }
+        }
+    }
+    return JSON.stringify(parts);
 }
 
 function clonePageFlowForPublish(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
@@ -1413,13 +1480,7 @@ export class DocumentSkeleton extends Skeleton {
         this._externalProtectedPages = null;
         this._externalProtectedContinuousLayout = null;
         let ctx = this._prepareLayoutContext();
-        // A pass whose story fields may change records the pages that show a story (story-relayout.ts).
-        const recordStories = (layout: ILayoutContext) => {
-            layout.storyPageCreations = layout.hasPageCountDependentFields && layout.headerFooterReferenceResolver == null
-                ? []
-                : undefined;
-        };
-        recordStories(ctx);
+        recordStoryPageCreations(ctx);
         let skeleton = this._createSkeleton(ctx, bounds);
         while (true) {
             this._skeletonData = skeleton;
@@ -1436,7 +1497,7 @@ export class DocumentSkeleton extends Skeleton {
                 if (stories === StoryRelayout.CHANGED) {
                     retry = this._prepareFieldCountRetry(ctx)!;
                 }
-                recordStories(retry);
+                recordStoryPageCreations(retry);
                 skeleton = this._createSkeleton(retry, bounds);
             }
             ctx = retry;
@@ -1613,6 +1674,17 @@ export class DocumentSkeleton extends Skeleton {
             layoutOptions?.preserveInteractionWindow === true,
             layoutOptions?.reuseUnaffectedTail === false
         );
+        // A layout of the whole document, as calculate() makes it, records the pages that show a story: when the
+        // fields of the stories change only them, the pass that follows keeps the body (_finishIncrementalLayout).
+        if (
+            mode === 'paginated' &&
+            incrementalStart.sectionIndex === 0 &&
+            incrementalStart.paragraphIndex === 0 &&
+            incrementalStart.layoutAnchor == null &&
+            incrementalStart.ctx.skeleton.pages.length === 0
+        ) {
+            recordStoryPageCreations(incrementalStart.ctx);
+        }
         // The first-open anchor only prioritizes the initial viewport; it does not
         // represent mutated content. Carry invalidation across generations only
         // after a publishable checkpoint already exists.
@@ -1661,11 +1733,13 @@ export class DocumentSkeleton extends Skeleton {
             publicationRevision: 0,
             reuseUnaffectedTail: layoutOptions?.reuseUnaffectedTail !== false,
             paginationRevision: 0,
+            fieldRestartShownPageCount: 0,
             allowMetadataOnlyStructuralTailReuse: layoutOptions?.allowMetadataOnlyStructuralTailReuse === true,
             reusedTail: false,
             tailConvergencePageCount: incrementalStart.ctx.skeleton.pages.length,
             dirtyRetries: new Map(),
             preparedHyphenationNodes: new WeakSet(),
+            publishedPageCopies: new WeakMap(),
             pendingHyphenation: null,
             hyphenationError: null,
             waitForHyphenationPatterns: layoutOptions?.waitForHyphenationPatterns === true,
@@ -2386,9 +2460,11 @@ export class DocumentSkeleton extends Skeleton {
             : state.complete
                 ? state.reusedTail
                     ? pageCount
+                    // A pass laid out again for its fields publishes at once the pages the pass before it showed:
+                    // one page a slice from the first one took them off the screen.
                     : shouldPublishPriority
-                        ? Math.max(state.lastPublishedPageCount, priorityPublishedPageCount)
-                        : Math.min(pageCount, state.lastPublishedPageCount + 1)
+                        ? Math.min(pageCount, Math.max(state.lastPublishedPageCount, priorityPublishedPageCount, state.fieldRestartShownPageCount))
+                        : Math.min(pageCount, Math.max(state.lastPublishedPageCount + 1, state.fieldRestartShownPageCount))
                 : shouldPublishPriority
                     ? Math.max(state.lastPublishedPageCount, priorityPublishedPageCount)
                     : Math.min(stableComputedPageCount, state.lastPublishedPageCount + 1);
@@ -2431,6 +2507,10 @@ export class DocumentSkeleton extends Skeleton {
         }
 
         const progress = this._getLayoutProgress(state, didPublish, didPublishAnchor);
+        if (didPublish && state.revisedPageIndexes?.length) {
+            progress.revisedPageIndexes = state.revisedPageIndexes;
+            state.revisedPageIndexes = undefined;
+        }
         this._layoutProgress$.next(progress);
 
         if (progress.complete || state.cancelled) {
@@ -2452,9 +2532,27 @@ export class DocumentSkeleton extends Skeleton {
             state.priorityPageIndex >= 0 &&
             previous != null;
         const stablePages = source.pages.slice(0, state.stablePageCount);
+        // A first layout of a paginated document publishes again, with the copy it already made, a page that did not
+        // change since: copying every page at every publication made the publications of the Mosaico of Golden Group
+        // grow with its pages, 0.6 s each at its end. A page the layout changed again is copied again; the page that
+        // is still laid out, and the one before it, whose borders a publication may finish, always are.
+        const reuseCopies = state.mode === 'paginated' && !preservesPreviousPagination;
         const activePages = source.pages
             .slice(state.stablePageCount, Math.max(state.stablePageCount, publishedPageCount))
-            .map(clonePageFlowForPublish);
+            .map((page, offset) => {
+                const index = state.stablePageCount + offset;
+                if (!reuseCopies) {
+                    return clonePageFlowForPublish(page);
+                }
+                const signature = getPublishedPageSignature(page);
+                const known = state.publishedPageCopies.get(page);
+                if (known != null && known.signature === signature && index < state.lastPublishedPageCount - 1) {
+                    return known.copy;
+                }
+                const copy = clonePageFlowForPublish(page);
+                state.publishedPageCopies.set(page, { copy, signature });
+                return copy;
+            });
         const startIndex = stablePages.at(-1)?.ed ?? -1;
 
         updateBlockIndex(
@@ -2686,7 +2784,13 @@ export class DocumentSkeleton extends Skeleton {
             );
         }
         if (state.complete && publishedPageCount >= ctx.skeleton.pages.length) {
+            // The borders of a group that goes on to a later page may change a page published before: a consumer that
+            // copied the pages (the layout Worker) takes those again.
+            const published = ctx.skeleton.pages.slice(0, state.lastPublishedPageCount);
+            const before = published.map(getParagraphBordersSignature);
             updateParagraphBorders(ctx, ctx.skeleton.pages);
+            state.revisedPageIndexes = published.flatMap((page, index) =>
+                getParagraphBordersSignature(page) === before[index] ? [] : [index]);
         }
         state.finalizedPageCount = state.reusedTail
             ? publishedPageCount
@@ -4863,7 +4967,8 @@ export class DocumentSkeleton extends Skeleton {
                     ctx,
                     pending.tableNode,
                     pending.availableHeight,
-                    pending.result
+                    pending.result,
+                    pending.keptWithParagraph
                 );
             }
             if (state.pendingParagraphCheckpoint != null) {
@@ -5086,6 +5191,8 @@ export class DocumentSkeleton extends Skeleton {
         return {
             pageIndex,
             page: clonePageFlowForPublish(currentPage),
+            source: currentPage,
+            storyPageCreationCount: ctx.storyPageCreations?.length,
             skeHeaders: new Map(
                 [...ctx.skeleton.skeHeaders].map(([key, pages]) => [key, new Map(pages)])
             ),
@@ -5141,6 +5248,15 @@ export class DocumentSkeleton extends Skeleton {
             checkpoint.page
         );
         checkpoint.page.parent = ctx.skeleton;
+        // The pages the discarded attempt made are not pages of the document; the copy stands for the page it copied.
+        if (ctx.storyPageCreations != null && checkpoint.storyPageCreationCount != null) {
+            ctx.storyPageCreations.length = checkpoint.storyPageCreationCount;
+            for (const creation of ctx.storyPageCreations) {
+                if (creation.page === checkpoint.source) {
+                    creation.page = checkpoint.page;
+                }
+            }
+        }
         replaceMap(ctx.skeleton.skeHeaders, checkpoint.skeHeaders);
         replaceMap(ctx.skeleton.skeFooters, checkpoint.skeFooters);
         replaceMap(ctx.skeletonResourceReference.skeListLevel!, checkpoint.skeListLevel);
@@ -5407,8 +5523,38 @@ export class DocumentSkeleton extends Skeleton {
                 updateInlineDrawingCoordsAndBorder(ctx, [page]);
             }
         }
-        const retry = this._prepareFieldCountRetry(ctx);
+        if (state.mode === 'paginated' && ctx.storyPageCreations != null) {
+            // As at the end of a pass of calculate(): every page has its offsets and inline drawings before the fields
+            // are measured, and with the context that laid the body out.
+            this._finalizePaginatedPagesForPublication(state, skeleton.pages.length);
+        }
+        // The fields of the stories and of the body, as calculate() settles them: when the stories keep their room
+        // and drawings on every page, the body of this pass stays and only the stories are laid out again.
+        // Every page has the offsets of the document once finalized: the fields are measured on the pages themselves.
+        const pagesFinalized = state.mode === 'paginated' && state.finalizedPageCount >= skeleton.pages.length;
+        let fields = ctx;
+        let retry = this._prepareFieldCountRetry(fields, pagesFinalized);
+        while (retry != null) {
+            const stories = layoutStoriesForFieldRetry(fields, retry);
+            if (stories !== StoryRelayout.REUSED) {
+                if (stories === StoryRelayout.CHANGED) {
+                    retry = this._prepareFieldCountRetry(fields, pagesFinalized)!;
+                }
+                break;
+            }
+            fields = retry;
+            retry = this._prepareFieldCountRetry(fields, pagesFinalized);
+        }
+        if (fields !== ctx) {
+            // The body stays: the pages it laid out keep their objects and get the new stories. The context that laid
+            // the body out stays the active one (its caches finalize the pages still to publish); the pages already
+            // published show other stories now, and a consumer that copied them (the layout Worker) takes them again.
+            state.paginationRevision++;
+            ctx.fieldReferencePages = fields.fieldReferencePages;
+        }
         if (retry != null) {
+            recordStoryPageCreations(retry);
+            state.fieldRestartShownPageCount = Math.max(state.fieldRestartShownPageCount, state.lastPublishedPageCount);
             state.paginationRevision++;
             state.ctx = retry;
             state.sectionIndex = 0;
@@ -5454,7 +5600,7 @@ export class DocumentSkeleton extends Skeleton {
      * The pages of the bookmarks the PAGEREF fields of the body point to, as this pass laid them out: a bookmark is on
      * the page whose text holds the character it starts at. Undefined for a body without such fields.
      */
-    private _measurePageReferences(ctx: ILayoutContext): Map<string, IPageReference> | undefined {
+    private _measurePageReferences(ctx: ILayoutContext, pagesFinalized = false): Map<string, IPageReference> | undefined {
         const ranges = ctx.viewModel.getBody()?.customRanges ?? [];
         const names = new Set<string>();
         // the PAGE and NUMPAGES fields of the body of a Word document (getBodyPageFieldKey)
@@ -5477,8 +5623,12 @@ export class DocumentSkeleton extends Skeleton {
         if (names.size === 0 && pageFields.length === 0) {
             return undefined;
         }
-        const measuredPages = ctx.skeleton.pages.map(clonePageFlowForPublish);
-        updateBlockIndex(measuredPages, -1, ctx.docsConfig.documentCompatibilityPolicy);
+        // Pages whose offsets are already those of the document are read as they are: copying every page of a long
+        // document costs more than the rest of the measure.
+        const measuredPages = pagesFinalized ? ctx.skeleton.pages : ctx.skeleton.pages.map(clonePageFlowForPublish);
+        if (!pagesFinalized) {
+            updateBlockIndex(measuredPages, -1, ctx.docsConfig.documentCompatibilityPolicy);
+        }
         const pages = new Map<string, IPageReference>();
         for (const range of pageFields) {
             const key = getBodyPageFieldKey(range)!;
@@ -5594,10 +5744,10 @@ export class DocumentSkeleton extends Skeleton {
         return true;
     }
 
-    private _prepareFieldCountRetry(ctx: ILayoutContext): ILayoutContext | null {
+    private _prepareFieldCountRetry(ctx: ILayoutContext, pagesFinalized = false): ILayoutContext | null {
         // The PAGEREF fields of the body show the pages of their bookmarks: the layout is done again while they change,
         // and stops when they come back to those of a pass before.
-        const references = this._measurePageReferences(ctx);
+        const references = this._measurePageReferences(ctx, pagesFinalized);
         const referencesSignature = (pages?: Map<string, IPageReference>): string => JSON.stringify(
             [...(pages ?? [])].sort(([left], [right]) => left.localeCompare(right))
         );

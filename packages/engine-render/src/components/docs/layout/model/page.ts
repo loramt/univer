@@ -30,7 +30,7 @@ import { ptToPixel } from '../../../../basics/tools';
 import { getDocumentCompatibilityPolicy, isTraditionalDocumentCompatibility } from '../../document-compatibility';
 import { getHeaderFooterReferencePageKey } from '../../header-footer-reference';
 import { DocumentViewModel } from '../../view-model/document-view-model';
-import { dealWithSection } from '../block/section';
+import { dealWithSection, rollbackSectionPages } from '../block/section';
 import { getHeaderFooterReferenceOffsetMap, remapHeaderFooterReferenceSkeleton } from '../header-footer-reference-projection';
 import { getCellBorderWidth, getRowFirstLeftBorder, getTableCellSpacing, getTableCellSpacingInsets } from '../table-cell-spacing';
 import {
@@ -1146,6 +1146,16 @@ export interface ICellSkeletonBuildState {
     pages: IDocumentSkeletonPage[];
     complete: boolean;
     requiresSyncFallback: boolean;
+    /**
+     * A floating object that sends the layout back to an earlier paragraph is laid out again from there on the last
+     * page, as createSkeletonCellPages does, instead of by createSkeletonCellPages from the first paragraph: this
+     * attempt already put the object in the context's cache, and a layout from the start would not go around it.
+     */
+    retriesInPlace: boolean;
+    /** How many times the layout went back to an earlier paragraph (createSkeletonCellPages: at most 10). */
+    retries: number;
+    /** The first page of the current layout of the section: the pages its rollback can reach. */
+    passStartPageIndex: number;
 }
 
 export function startSkeletonCellPagesBuild(
@@ -1158,7 +1168,8 @@ export function startSkeletonCellPagesBuild(
     col: number,
     availableHeight: number = Number.POSITIVE_INFINITY,
     maxCellPageHeight: number = Number.POSITIVE_INFINITY,
-    cellPageHeights?: readonly number[]
+    cellPageHeights?: readonly number[],
+    retriesInPlace = false
 ): ICellSkeletonBuildState {
     const ctx = { ...parentContext, isDirty: false, layoutStartPointer: { ...parentContext.layoutStartPointer } };
     const sectionNode = cellNode.children[0];
@@ -1204,6 +1215,9 @@ export function startSkeletonCellPagesBuild(
         pages: [page],
         complete: false,
         requiresSyncFallback: false,
+        retriesInPlace,
+        retries: 0,
+        passStartPageIndex: 0,
     };
 }
 
@@ -1233,13 +1247,36 @@ export function stepSkeletonCellPagesBuild(state: ICellSkeletonBuildState): bool
     state.paragraphIndex = result.nextParagraphIndex;
     state.layoutAnchor = null;
 
-    if (state.ctx.isDirty) {
+    let complete = result.complete;
+    if (state.ctx.isDirty && !state.retriesInPlace) {
         state.requiresSyncFallback = true;
         state.complete = true;
         return true;
     }
+    if (state.ctx.isDirty) {
+        // As createSkeletonCellPages: the paragraphs from the dirty one are rolled back on the pages of this layout of
+        // the section, and laid out again from the last page; after 10 times, or without a paragraph to go back to,
+        // the pages stay as they are.
+        const segmentId = state.tableConfig.tableId;
+        const anchor = state.ctx.layoutStartPointer[segmentId];
+        if (anchor != null) {
+            const passPages = state.pages.slice(state.passStartPageIndex);
+            rollbackSectionPages(anchor, passPages, state.sectionNode.children.find(({ endIndex }) => endIndex === anchor)?.startIndex);
+            state.pages = [...state.pages.slice(0, state.passStartPageIndex), ...passPages];
+        }
+        if (anchor == null || state.retries === 10) {
+            complete = true;
+        } else {
+            state.retries++;
+            state.ctx.layoutStartPointer[segmentId] = null;
+            resetContext(state.ctx);
+            state.layoutAnchor = anchor;
+            state.passStartPageIndex = state.pages.length - 1;
+            return false;
+        }
+    }
 
-    if (result.complete) {
+    if (complete) {
         for (const page of state.pages) {
             page.type = DocumentSkeletonPageType.CELL;
             page.segmentId = state.tableConfig.tableId;

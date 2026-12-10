@@ -29,6 +29,7 @@ import {
     TableTextWrapType,
 } from '@univerjs/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DocumentViewModel } from '../../view-model/document-view-model';
 import { createParagraphLayoutTestBed } from '../block/paragraph/__tests__/create-paragraph-layout-test-bed';
 import { DocumentSkeleton } from '../doc-skeleton';
 import { FontCache } from '../shaping-engine/font-cache';
@@ -68,7 +69,7 @@ function rowsByPage(rows: number, keep: number[], options: { before?: number; fl
 }
 
 /** As rowsByPage, and the page the paragraph after the table starts on. */
-function layout(rows: number, keep: number[], { before = 0, flavor = DocumentFlavor.TRADITIONAL, lines = {} as Record<number, number>, onlyLast = false } = {}): { pages: number[][]; after: number } {
+function layout(rows: number, keep: number[], { before = 0, flavor = DocumentFlavor.TRADITIONAL, lines = {} as Record<number, number>, onlyLast = false, incremental = false } = {}): { pages: number[][]; after: number } {
     Reflect.set(FontCache, '_context', null);
     FontCache.invalidateMetrics(() => true);
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -125,6 +126,23 @@ function layout(rows: number, keep: number[], { before = 0, flavor = DocumentFla
     try {
         skeleton.calculate();
         const pages = skeleton.getSkeletonData()!.pages;
+        if (incremental) {
+            // The incremental layout, one block a slice, ends with the pages of calculate().
+            for (const isolateIncrementalPublications of [false, true]) {
+                const steps = DocumentSkeleton.create(new DocumentViewModel(bed.dataModel), bed.ctx.docsConfig.localeService, { isolateIncrementalPublications });
+                try {
+                    const generation = steps.startIncrementalLayout({ reason: 'initial', priorityAnchor: 0 });
+                    let complete = false;
+                    for (let slice = 0; slice < 5000 && !complete; slice++) {
+                        complete = steps.stepIncrementalLayout(generation, 0, 1).complete;
+                    }
+                    expect(complete).toBe(true);
+                    expect(normalize(steps.getSkeletonData()!.pages)).toEqual(normalize(pages));
+                } finally {
+                    steps.dispose();
+                }
+            }
+        }
         const after = content.length - 1;
         return {
             pages: pages.map((page) => [...page.skeTables.values()]
@@ -135,6 +153,28 @@ function layout(rows: number, keep: number[], { before = 0, flavor = DocumentFla
     } finally {
         bed.viewModel.dispose();
         bed.dataModel.dispose();
+    }
+}
+
+/** Pages as plain values, without the links up to the parents. */
+function normalize(value: unknown, seen = new Set<unknown>()): unknown {
+    if (value == null || typeof value !== 'object') {
+        return typeof value === 'number' && Object.is(value, -0) ? 0 : value;
+    }
+    if (seen.has(value)) {
+        return '[cycle]';
+    }
+    seen.add(value);
+    try {
+        if (value instanceof Map) {
+            return [...value.entries()].map(([key, entry]) => [key, normalize(entry, seen)]);
+        }
+        if (Array.isArray(value)) {
+            return value.map((entry) => normalize(entry, seen));
+        }
+        return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'parent').map(([key, entry]) => [key, normalize(entry, seen)]));
+    } finally {
+        seen.delete(value);
     }
 }
 
@@ -224,6 +264,15 @@ describe('a row of a Word table kept with the next one', () => {
 
         it('stays where the paragraph is on its page', () => {
             expect(layout(2, [1], { before: before - 1 })).toEqual(layout(2, [], { before: before - 1 }));
+        });
+
+        // The incremental layout laid the table out for the rows kept with the paragraph after it ahead of the
+        // paragraph, ignoring them, and never used that layout: it laid the table out again, slice after slice, without
+        // end (the probe righe-keepnext2 of the bench).
+        it('is laid out by the incremental layout as by calculate()', () => {
+            layout(2, [1], { before, incremental: true });
+            layout(2, [0, 1], { before, incremental: true });
+            layout(2, [1], { before: before - 1, incremental: true });
         });
     });
 

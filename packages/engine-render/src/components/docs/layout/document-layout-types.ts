@@ -57,6 +57,11 @@ export interface IDocumentLayoutProgress {
     /** Pagination may restart when a total-page field changes the available body space. */
     paginationRevision?: number;
     didPublish: boolean;
+    /**
+     * Pages published before this publication that it changed: the final publication of a paginated layout sets the
+     * paragraph borders of every page again, and a border group that goes on to a later page changes an earlier one.
+     */
+    revisedPageIndexes?: number[];
     /** The publication atomically replaced the page containing the edit anchor. */
     didPublishAnchor: boolean;
     publishedPageCount: number;
