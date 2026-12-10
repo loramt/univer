@@ -1501,6 +1501,18 @@ export class DocumentSkeleton extends Skeleton {
 
     private _layoutProgress$ = new Subject<IDocumentLayoutProgress>();
     readonly layoutProgress$ = this._layoutProgress$.asObservable();
+    /**
+     * Every progress of an external layout the page receives, also of a step that published nothing (an edit the
+     * executor lays out while the pages shown stay): how far the layout is, for an indicator. Nothing reacts to it to
+     * draw or lay out; layoutProgress$ stays the progress of what was published.
+     */
+    private _layoutStepProgress$ = new Subject<IDocumentLayoutProgress>();
+    readonly layoutStepProgress$ = this._layoutStepProgress$.asObservable();
+
+    /** Tells layoutStepProgress$ how far an external layout is (DocRenderController, for each step it receives). */
+    reportLayoutStepProgress(progress: IDocumentLayoutProgress): void {
+        this._layoutStepProgress$.next(progress);
+    }
 
     private readonly _layoutPageMaterialized$ = new Subject<void>();
     readonly layoutPageMaterialized$ = this._layoutPageMaterialized$.asObservable();
@@ -1610,6 +1622,7 @@ export class DocumentSkeleton extends Skeleton {
         this.cancelIncrementalLayout();
         super.dispose();
         this._layoutProgress$.complete();
+        this._layoutStepProgress$.complete();
         this._layoutPageMaterialized$.complete();
         this._skeletonData = null;
         this._referenceLayoutSnapshot = undefined;

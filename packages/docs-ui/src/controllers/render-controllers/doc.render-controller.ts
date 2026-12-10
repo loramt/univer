@@ -1071,6 +1071,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         layoutRequestId: number | undefined,
         deferCompleteDuringInteraction: boolean
     ): void {
+        skeleton.reportLayoutStepProgress?.(progress);
         if (!progress.didPublish) {
             return;
         }

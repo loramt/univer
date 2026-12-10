@@ -667,6 +667,30 @@ describe('doc render controller', () => {
         controller.dispose();
     });
 
+    it('tells the skeleton how far the Worker is also for a step that published nothing', () => {
+        const { controller, skeletonManager } = createControllerFixture({ useWorker: true });
+        const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+        skeleton.reportLayoutStepProgress = vi.fn();
+        skeleton.applyLayoutPublication = vi.fn();
+        const progress = { didPublish: false, complete: false, reason: 'edit', processedBlockCount: 10, totalBlockCount: 100 };
+        (controller as unknown as { _handleLayoutProgress: (...args: unknown[]) => void })._handleLayoutProgress(
+            'doc-unit',
+            skeleton,
+            { reason: 'edit', anchor: 0 },
+            progress,
+            null,
+            false,
+            false,
+            false,
+            false,
+            undefined,
+            false
+        );
+        expect(skeleton.reportLayoutStepProgress).toHaveBeenCalledWith(progress);
+        expect(skeleton.applyLayoutPublication).not.toHaveBeenCalled();
+        controller.dispose();
+    });
+
     it('refreshes page layout and selection after rich text mutations resize the document', async () => {
         const { commandCallbacks, pageLayoutService, selectionManager } = createControllerFixture();
 
