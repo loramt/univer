@@ -397,6 +397,8 @@ interface IIncrementalLayoutState {
     lastPublishedBlockCount: number;
     publicationRevision: number;
     paginationRevision: number;
+    /** The pages shown when the layout started again for its page fields: its completion shows at least as many. */
+    fieldRestartShownPageCount: number;
     reuseUnaffectedTail: boolean;
     allowMetadataOnlyStructuralTailReuse: boolean;
     reusedTail: boolean;
@@ -434,6 +436,10 @@ interface IInteractionWindowResume {
 interface IIncrementalParagraphCheckpoint {
     pageIndex: number;
     page: IDocumentSkeletonPage;
+    /** The page the checkpoint copied: the pages that show a story record it, and the copy replaces it. */
+    source: IDocumentSkeletonPage;
+    /** How many pages that show a story the pass had recorded (story-relayout.ts). */
+    storyPageCreationCount: number | undefined;
     skeHeaders: IDocumentSkeletonCached['skeHeaders'];
     skeFooters: IDocumentSkeletonCached['skeFooters'];
     skeListLevel: NonNullable<ISkeletonResourceReference['skeListLevel']>;
@@ -510,6 +516,16 @@ function cloneLineFlowForPublish(
         return divide;
     });
     return line;
+}
+
+/**
+ * A pass whose story fields may change records the pages that show a story: the next pass can then lay out only the
+ * stories again (story-relayout.ts).
+ */
+function recordStoryPageCreations(ctx: ILayoutContext): void {
+    ctx.storyPageCreations = ctx.hasPageCountDependentFields && ctx.headerFooterReferenceResolver == null
+        ? []
+        : undefined;
 }
 
 function clonePageFlowForPublish(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
@@ -1411,13 +1427,7 @@ export class DocumentSkeleton extends Skeleton {
         this._externalProtectedPages = null;
         this._externalProtectedContinuousLayout = null;
         let ctx = this._prepareLayoutContext();
-        // A pass whose story fields may change records the pages that show a story (story-relayout.ts).
-        const recordStories = (layout: ILayoutContext) => {
-            layout.storyPageCreations = layout.hasPageCountDependentFields && layout.headerFooterReferenceResolver == null
-                ? []
-                : undefined;
-        };
-        recordStories(ctx);
+        recordStoryPageCreations(ctx);
         let skeleton = this._createSkeleton(ctx, bounds);
         while (true) {
             this._skeletonData = skeleton;
@@ -1434,7 +1444,7 @@ export class DocumentSkeleton extends Skeleton {
                 if (stories === StoryRelayout.CHANGED) {
                     retry = this._prepareFieldCountRetry(ctx)!;
                 }
-                recordStories(retry);
+                recordStoryPageCreations(retry);
                 skeleton = this._createSkeleton(retry, bounds);
             }
             ctx = retry;
@@ -1611,6 +1621,17 @@ export class DocumentSkeleton extends Skeleton {
             layoutOptions?.preserveInteractionWindow === true,
             layoutOptions?.reuseUnaffectedTail === false
         );
+        // A layout of the whole document, as calculate() makes it, records the pages that show a story: when the
+        // fields of the stories change only them, the pass that follows keeps the body (_finishIncrementalLayout).
+        if (
+            mode === 'paginated' &&
+            incrementalStart.sectionIndex === 0 &&
+            incrementalStart.paragraphIndex === 0 &&
+            incrementalStart.layoutAnchor == null &&
+            incrementalStart.ctx.skeleton.pages.length === 0
+        ) {
+            recordStoryPageCreations(incrementalStart.ctx);
+        }
         // The first-open anchor only prioritizes the initial viewport; it does not
         // represent mutated content. Carry invalidation across generations only
         // after a publishable checkpoint already exists.
@@ -1659,6 +1680,7 @@ export class DocumentSkeleton extends Skeleton {
             publicationRevision: 0,
             reuseUnaffectedTail: layoutOptions?.reuseUnaffectedTail !== false,
             paginationRevision: 0,
+            fieldRestartShownPageCount: 0,
             allowMetadataOnlyStructuralTailReuse: layoutOptions?.allowMetadataOnlyStructuralTailReuse === true,
             reusedTail: false,
             tailConvergencePageCount: incrementalStart.ctx.skeleton.pages.length,
@@ -2386,7 +2408,9 @@ export class DocumentSkeleton extends Skeleton {
                     ? pageCount
                     : shouldPublishPriority
                         ? Math.max(state.lastPublishedPageCount, priorityPublishedPageCount)
-                        : Math.min(pageCount, state.lastPublishedPageCount + 1)
+                        // A pass laid out again for its fields publishes at once the pages the pass before it showed:
+                        // one page a slice from the first one took them off the screen.
+                        : Math.min(pageCount, Math.max(state.lastPublishedPageCount + 1, state.fieldRestartShownPageCount))
                 : shouldPublishPriority
                     ? Math.max(state.lastPublishedPageCount, priorityPublishedPageCount)
                     : Math.min(stableComputedPageCount, state.lastPublishedPageCount + 1);
@@ -5065,6 +5089,8 @@ export class DocumentSkeleton extends Skeleton {
         return {
             pageIndex,
             page: clonePageFlowForPublish(currentPage),
+            source: currentPage,
+            storyPageCreationCount: ctx.storyPageCreations?.length,
             skeHeaders: new Map(
                 [...ctx.skeleton.skeHeaders].map(([key, pages]) => [key, new Map(pages)])
             ),
@@ -5120,6 +5146,15 @@ export class DocumentSkeleton extends Skeleton {
             checkpoint.page
         );
         checkpoint.page.parent = ctx.skeleton;
+        // The pages the discarded attempt made are not pages of the document; the copy stands for the page it copied.
+        if (ctx.storyPageCreations != null && checkpoint.storyPageCreationCount != null) {
+            ctx.storyPageCreations.length = checkpoint.storyPageCreationCount;
+            for (const creation of ctx.storyPageCreations) {
+                if (creation.page === checkpoint.source) {
+                    creation.page = checkpoint.page;
+                }
+            }
+        }
         replaceMap(ctx.skeleton.skeHeaders, checkpoint.skeHeaders);
         replaceMap(ctx.skeleton.skeFooters, checkpoint.skeFooters);
         replaceMap(ctx.skeletonResourceReference.skeListLevel!, checkpoint.skeListLevel);
@@ -5386,8 +5421,36 @@ export class DocumentSkeleton extends Skeleton {
                 updateInlineDrawingCoordsAndBorder(ctx, [page]);
             }
         }
-        const retry = this._prepareFieldCountRetry(ctx);
+        if (state.mode === 'paginated' && ctx.storyPageCreations != null) {
+            // As at the end of a pass of calculate(): every page has its offsets and inline drawings before the fields
+            // are measured, and with the context that laid the body out.
+            this._finalizePaginatedPagesForPublication(state, skeleton.pages.length);
+        }
+        // The fields of the stories and of the body, as calculate() settles them: when the stories keep their room
+        // and drawings on every page, the body of this pass stays and only the stories are laid out again.
+        let fields = ctx;
+        let retry = this._prepareFieldCountRetry(fields);
+        while (retry != null) {
+            const stories = layoutStoriesForFieldRetry(fields, retry);
+            if (stories !== StoryRelayout.REUSED) {
+                if (stories === StoryRelayout.CHANGED) {
+                    retry = this._prepareFieldCountRetry(fields)!;
+                }
+                break;
+            }
+            fields = retry;
+            retry = this._prepareFieldCountRetry(fields);
+        }
+        if (fields !== ctx) {
+            // The body stays: the pages it laid out keep their objects and get the new stories. The context that laid
+            // the body out stays the active one (its caches finalize the pages still to publish); the pages already
+            // published show other stories now, and a consumer that copied them (the layout Worker) takes them again.
+            state.paginationRevision++;
+            ctx.fieldReferencePages = fields.fieldReferencePages;
+        }
         if (retry != null) {
+            recordStoryPageCreations(retry);
+            state.fieldRestartShownPageCount = Math.max(state.fieldRestartShownPageCount, state.lastPublishedPageCount);
             state.paginationRevision++;
             state.ctx = retry;
             state.sectionIndex = 0;
