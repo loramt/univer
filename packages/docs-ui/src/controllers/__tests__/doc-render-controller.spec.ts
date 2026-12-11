@@ -1978,6 +1978,64 @@ describe('doc render controller', () => {
         }
     });
 
+    it('lays out no window on the page for an edit the echo shows, and hands it to the Worker after its delay', async () => {
+        vi.useFakeTimers();
+        try {
+            for (const echoed of [true, false]) {
+                // an edit near the start of its block (a window on the page without the echo)
+                const { commandCallbacks, controller, layoutExecutorService, skeletonManager } = createControllerFixture({
+                    useWorker: true,
+                    pages: Array.from({ length: 12 }, (_, index) => ({
+                        pageWidth: 640,
+                        pageHeight: 900,
+                        st: index * 1_000,
+                        ed: index * 1_000 + 999,
+                        skeDrawings: new Map(),
+                        skeTables: new Map(),
+                    })),
+                    layoutProgress: Array.from({ length: 3 }, () => ({
+                        complete: false,
+                        anchorReady: true,
+                        didPublishAnchor: true,
+                        interactionWindowComplete: true,
+                        elapsedTime: 1,
+                        pageCount: 12,
+                        publishedPageCount: 5,
+                    })),
+                });
+                const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+                skeleton.echoTextEdit = vi.fn(() => ({ applied: echoed }));
+                skeleton.getViewModel.mockReturnValue({
+                    getDataModel: vi.fn(() => ({ getSnapshot: vi.fn(() => ({ disabled: false })) })),
+                    getChildren: () => [{ startIndex: 0, endIndex: 11_999, children: [{ startIndex: 5_100, endIndex: 11_000 }] }],
+                });
+                commandCallbacks[0]({
+                    id: RichTextEditingMutation.id,
+                    params: {
+                        unitId: 'doc-unit',
+                        textRanges: [{ startOffset: 5_501, endOffset: 5_501, collapsed: true, isActive: true }],
+                        actions: ['body', { et: 'text-x', e: [{ t: 'r', len: 5_500 }, { t: 'i', len: 1, body: { dataStream: 'x' } }] }],
+                    },
+                } satisfies ICommandInfo);
+                expect(skeleton.echoTextEdit).toHaveBeenCalledTimes(1);
+                if (echoed) {
+                    expect(skeleton.startIncrementalLayout).not.toHaveBeenCalled();
+                    await vi.advanceTimersByTimeAsync(0);
+                    // the Worker after its resume delay, not at once
+                    expect(layoutExecutorService.startLayout).not.toHaveBeenCalled();
+                    await vi.advanceTimersByTimeAsync(5_000);
+                    expect(layoutExecutorService.startLayout).toHaveBeenCalledTimes(1);
+                    expect(skeleton.startIncrementalLayout).not.toHaveBeenCalled();
+                } else {
+                    expect(skeleton.startIncrementalLayout).toHaveBeenCalledWith(expect.objectContaining({ reason: 'edit' }));
+                }
+                controller.dispose();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('restarts the Worker handoff quiet window when the user keeps interacting', async () => {
         vi.useFakeTimers();
         try {

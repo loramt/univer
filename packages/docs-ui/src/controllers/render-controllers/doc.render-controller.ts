@@ -341,6 +341,11 @@ interface IDocLayoutWorkerEditBatch {
 
 export interface IDocLayoutScheduleOptions {
     deferForeground?: boolean;
+    /**
+     * The page already shows the edit (an echo, DocumentSkeleton.echoTextEdit): with a layout Worker its window is not
+     * laid out on the page again, the Worker lays the edit out and publishes the page in its place.
+     */
+    echoed?: boolean;
     reuseMainBaseline?: boolean;
     allowMetadataOnlyStructuralTailReuse?: boolean;
     reason: 'initial' | 'edit';
@@ -718,10 +723,12 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             return;
         }
 
+        let echoed = false;
         if (invalidation != null && !this._isImeComposing && !disabled) {
             // A character typed or deleted in a table cell is drawn in the next frame from the cell laid out again
             // (DocumentSkeleton.echoTextEdit), while the layout of the edit, which may start from far before it, runs.
-            if (skeleton.echoTextEdit?.(invalidation).applied) {
+            echoed = skeleton.echoTextEdit?.(invalidation).applied === true;
+            if (echoed) {
                 this._markDocumentRenderDirty();
                 // now, not after the macrotask that gathers the dirty components: the slices of the layout of the edit
                 // come first and the echo would wait for them
@@ -737,6 +744,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                 priorityAnchor,
                 invalidation,
                 ...(deferForeground ? { deferForeground: true } : {}),
+                ...(echoed ? { echoed: true } : {}),
             };
         this._scheduleLayout(
             unitId,
@@ -888,6 +896,26 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                 mainThreadCallbacks,
                 preserveInactiveViewportAnchor
             );
+            return;
+        }
+
+        if (options.echoed === true) {
+            // The page shows the edit already: no window of it laid out on the page (in a long table, seconds of
+            // layout and gigabytes of short-lived objects on the page), the Worker lays it out after its resume delay
+            // and publishes the page in place of the echo.
+            this._layoutCoordinator.cancel();
+            this._queueWorkerHandoff(layoutRequestId, () => {
+                this._scheduleWorkerLayout(
+                    layoutRequestId,
+                    unitId,
+                    skeleton,
+                    options,
+                    workerOptions,
+                    undefined,
+                    mainThreadCallbacks,
+                    preserveInactiveViewportAnchor
+                );
+            });
             return;
         }
 
