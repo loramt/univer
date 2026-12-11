@@ -390,6 +390,8 @@ interface ICleanEditStart {
     block: number;
     /** The last page whose start the layout compared with the layout before (_tryConvergeAtCleanStart). */
     checkedPageIndex?: number;
+    /** The pages of the layout before up to which the layout let them go (_releasePassedPreviousPages). */
+    releasedThrough?: number;
     /** The pages the layout of the edit laid out again before it met the layout before. */
     convergedAt?: { pageIndex: number; previousPageIndex: number };
     /** The slices of the table a start between two rows begins in, laid out before the block (tableRow). */
@@ -929,6 +931,33 @@ export function shiftPageCharacterOffsets(page: IDocumentSkeletonPage, delta: nu
 
     shiftFlow(page);
     shiftEmbeddedStructures(page);
+}
+
+const releasedPages = new WeakSet<IDocumentSkeletonPage>();
+
+/** Whether a page is the placeholder of a page a layout let go (releasePage). */
+function isReleasedPage(page: IDocumentSkeletonPage): boolean {
+    return releasedPages.has(page);
+}
+
+/**
+ * The placeholder of a page of a layout the layout Worker lets go: its size, number and offsets, without its lines,
+ * tables, drawings and notes.
+ */
+function releasePage(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
+    const page: IDocumentSkeletonPage = {
+        ...source,
+        isLayoutPlaceholder: true,
+        sections: [],
+        skeDrawings: new Map(),
+        skeTables: new Map(),
+        skeColumnGroups: new Map(),
+        notes: undefined,
+        noteDecorations: undefined,
+        parent: undefined,
+    };
+    releasedPages.add(page);
+    return page;
 }
 
 function clonePageLayoutPlaceholderForPublish(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
@@ -5960,7 +5989,7 @@ export class DocumentSkeleton extends Skeleton {
     private _tryConvergeAtCleanStart(state: IIncrementalLayoutState): boolean {
         const clean = state.cleanStart!;
         const invalidation = state.invalidation;
-        const previous = this._lastCompleteSkeletonData;
+        const previous = state.publicationBaseSkeleton;
         const { ctx } = state;
         const pages = ctx.skeleton.pages;
         if (invalidation == null || previous == null || previous === ctx.skeleton || pages.length < 2) {
@@ -5981,6 +6010,8 @@ export class DocumentSkeleton extends Skeleton {
         }
         clean.checkedPageIndex = index;
         const delta = invalidation.newEnd - invalidation.oldEnd;
+        // the pages of the layout before that end before this page cannot meet it any more
+        this._releasePassedPreviousPages(state, (offset) => (offset >= invalidation.oldEnd ? offset + delta : offset) < start);
         if (start <= invalidation.newEnd) {
             return false;
         }
@@ -6128,8 +6159,87 @@ export class DocumentSkeleton extends Skeleton {
         ctx.bodyBlockStates.references = previousStates.references;
     }
 
+    /**
+     * The layout Worker keeps one layout of the document while it lays an edit out, not two: the pages of the layout
+     * before that the new layout has gone past (`passed`, on the end of each page in the offsets of the edited
+     * document) take the place of placeholders with their size and offsets, which the publications and the estimates
+     * read; the pages ahead stay, for the meeting with the layout before and for the publications until they are laid
+     * out. A layout that published copies (isolated publications) shows the pages of the layout before on the page:
+     * it keeps them.
+     */
+    private _releasePassedPreviousPages(state: IIncrementalLayoutState, passed: (offset: number) => boolean): void {
+        const previous = state.publicationBaseSkeleton;
+        const clean = state.cleanStart;
+        if (this._isolateIncrementalPublications || previous == null || clean == null || (state.priorityAnchor != null && !state.anchorPublished)) {
+            return;
+        }
+        let index = Math.max(clean.releasedThrough ?? clean.pageIndex, clean.pageIndex);
+        let releasedEnd = -1;
+        for (; index < previous.pages.length; index++) {
+            const page = previous.pages[index];
+            if (!passed(page.ed)) {
+                break;
+            }
+            if (!isReleasedPage(page)) {
+                previous.pages[index] = releasePage(page);
+            }
+            releasedEnd = page.ed;
+        }
+        clean.releasedThrough = index;
+        if (releasedEnd >= 0) {
+            // the anchors of the drawings hold the lines of their paragraphs
+            const anchors = previous.drawingAnchor?.get('');
+            const keptEnd = state.ctx.skeleton.pages[clean.pageIndex - 1]?.ed ?? -1;
+            for (const paragraphIndex of [...anchors?.keys() ?? []]) {
+                if (paragraphIndex <= releasedEnd && paragraphIndex > keptEnd) {
+                    anchors!.delete(paragraphIndex);
+                }
+            }
+            // the skeleton has no complete layout any more until this one ends
+            if (this._lastCompleteSkeletonData === previous) {
+                this._lastCompleteSkeletonData = null;
+            }
+        }
+    }
+
+    /**
+     * A layout of the whole document again (for its fields, or an edit laid out as a first layout) needs nothing of
+     * the layouts before it but the size of their pages: the layout Worker lets them go, the layout before the edit and
+     * the pass before this one, which the page has copied (isolated publications keep theirs: the page shows them).
+     */
+    private _releaseLayoutsBefore(state: IIncrementalLayoutState): void {
+        if (this._isolateIncrementalPublications) {
+            return;
+        }
+        // in place: whatever holds the list of the pages holds their placeholders now
+        const release = (pages: IDocumentSkeletonPage[]) => {
+            for (let index = 0; index < pages.length; index++) {
+                if (!isReleasedPage(pages[index])) {
+                    pages[index] = releasePage(pages[index]);
+                }
+            }
+        };
+        const previous = state.publicationBaseSkeleton;
+        if (previous != null) {
+            release(previous.pages);
+            previous.drawingAnchor?.clear();
+            if (this._lastCompleteSkeletonData === previous) {
+                this._lastCompleteSkeletonData = null;
+            }
+        }
+        const shown = this._skeletonData;
+        if (shown != null && shown !== state.ctx.skeleton) {
+            release(shown.pages);
+            // the anchors of the drawings of the pass before hold the lines of its paragraphs, and so its pages
+            this._skeletonData = { ...shown, drawingAnchor: new Map() };
+        }
+        // the pages of the pass before are published again: their signatures are not needed
+        state.publishedSignatures = undefined;
+    }
+
     /** Lays the document out again from its start, as a first layout (an edit whose clean start does not hold). */
     private _restartWholeLayout(state: IIncrementalLayoutState): void {
+        this._releaseLayoutsBefore(state);
         const ctx = this._prepareLayoutContext();
         this._carryStoryFields(ctx);
         recordStoryPageCreations(ctx);
@@ -6327,10 +6437,13 @@ export class DocumentSkeleton extends Skeleton {
             ctx.fieldReferencePages = fields.fieldReferencePages;
         }
         if (retry != null) {
+            this._releaseLayoutsBefore(state);
             recordStoryPageCreations(retry);
             state.fieldRestartShownPageCount = Math.max(state.fieldRestartShownPageCount, state.lastPublishedPageCount);
             state.paginationRevision++;
             state.ctx = retry;
+            // the context whose fields the pass kept is that of the pass before
+            state.fieldContext = undefined;
             // the pass lays the whole document out: no page of the layout before is kept
             state.cleanStart = undefined;
             state.sectionIndex = 0;
