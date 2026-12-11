@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { IDocumentData, ITable } from '@univerjs/core';
+import type { IDocumentData, IDocumentNote, ITable } from '@univerjs/core';
 import {
     BooleanNumber,
     CustomRangeType,
@@ -40,6 +40,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocumentViewModel } from '../../view-model/document-view-model';
 import { DocumentSkeleton, shiftPageCharacterOffsets } from '../doc-skeleton';
+import { getBodyBlockStates } from '../layout-map';
 import { FontCache } from '../shaping-engine/font-cache';
 
 const T = DataStreamTreeTokenType;
@@ -158,6 +159,33 @@ function withText(snapshot: IDocumentData, lines: number): IDocumentData {
     ];
     long.body.sectionBreaks = [{ startIndex: long.body.dataStream.length - 1, sectionId: 's' }];
     return long;
+}
+
+/** The document with a reference to a note of two lines after each of the texts `at`. */
+function withNotes(snapshot: IDocumentData, at: string[]): IDocumentData {
+    let next = snapshot;
+    for (const [index, text] of at.entries()) {
+        const offset = next.body!.dataStream.indexOf(text) + text.length;
+        next = insert(next, offset, '\uFFFC').next;
+        next.body!.customRanges = [
+            ...(next.body!.customRanges ?? []),
+            { rangeId: `reference-${index}`, rangeType: CustomRangeType.FOOTNOTE, startIndex: offset, endIndex: offset, wholeEntity: true, properties: { noteId: `note-${index}` } },
+        ];
+        const noteStream = `Nota ${index}${P}seconda riga${P}${T.SECTION_BREAK}`;
+        next.notes = {
+            ...next.notes,
+            [`note-${index}`]: {
+                type: 'footnote',
+                noteId: `note-${index}`,
+                body: {
+                    dataStream: noteStream,
+                    paragraphs: [...noteStream.matchAll(/\r/g)].map((match, k) => ({ paragraphId: `n-${index}-${k}`, startIndex: match.index!, paragraphStyle: snapshot.body!.paragraphs![0].paragraphStyle })),
+                    sectionBreaks: [{ sectionId: `note-section-${index}`, startIndex: noteStream.length - 1 }],
+                },
+            } as IDocumentNote,
+        };
+    }
+    return next;
 }
 
 /** The document with a header that shows the page number in a field (its saved value: 9). */
@@ -343,6 +371,197 @@ describe('the layout of an edit', () => {
         skeleton.dispose();
         fresh.dispose();
     });
+
+    for (const itemAfter of [false, true]) {
+        it(`meets the layout before past the last item of a list whose counters the edit changed${itemAfter ? ', not before it' : ''}`, () => {
+            // An item added to the list of the cells counts every item after it again. Where the text after the table
+            // has no item of that list, the pages there are those of the layout before, and its state there is the
+            // new one; an item of it in that text shows the new count, so the layout does not meet before it. A
+            // paragraph that opens its page brings the pages after it back to those of the layout before.
+            const snapshot = withText(document(40, (row) => 1 + (row % 2), 0, false, true), 120);
+            const stream = snapshot.body!.dataStream;
+            const paragraphOf = (text: string) => snapshot.body!.paragraphs!.find((paragraph) => paragraph.startIndex === stream.indexOf(P, stream.indexOf(text)))!;
+            const opening = paragraphOf('line 5 of');
+            opening.paragraphStyle = { ...opening.paragraphStyle, pageBreakBefore: BooleanNumber.TRUE };
+            if (itemAfter) {
+                paragraphOf('line 80 of').bullet = { listType: PresetListType.ORDER_LIST, listId: 'cells', nestingLevel: 0 };
+            }
+            const skeleton = skeletonOf(snapshot);
+            skeleton.calculate();
+            const before = new Set(skeleton.getSkeletonData()!.pages);
+            const offset = stream.indexOf('r10l0');
+            const { next, invalidation } = insert(snapshot, offset, `new item${P}`);
+            next.body!.paragraphs!.push({
+                ...structuredClone(snapshot.body!.paragraphs!.find((paragraph) => paragraph.bullet != null)!),
+                startIndex: offset + 8,
+                paragraphId: 'new-item',
+                bullet: { listType: PresetListType.ORDER_LIST, listId: 'cells', nestingLevel: 0 },
+            });
+            next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+            const relaid = edit(skeleton, next, invalidation);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            expect(normalize(pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            const item = next.body!.dataStream.indexOf('line 80 of');
+            const itemPage = pages.find((page) => page.st <= item && item <= page.ed)!;
+            if (itemAfter) {
+                expect(before.has(itemPage)).toBe(false);
+            } else {
+                expect(relaid).toBeLessThan(pages.length / 2);
+                expect(before.has(itemPage)).toBe(true);
+            }
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
+    for (const [name, lines, edited, text, bullets, notes, header, keepNext] of [
+        ['begins after the rows of the page before it', (_row: number) => 15, 'r5l3', 'xyz ', false],
+        ['opens its page', (row: number) => (row === 4 ? 10 : 11), 'r5l3', 'xyz ', false],
+        ['begins after the rows of the page before it, with lines added', (_row: number) => 15, 'r5l3', `more${P}more${P}`, false],
+        ['begins after the rows of the page before it, lists in the cells', (_row: number) => 15, 'r5l3', `more${P}more${P}`, true],
+        ['opens its page, lists in the cells', (row: number) => (row === 4 ? 10 : 11), 'r5l3', 'xyz ', true],
+        ['begins after the rows of the page before it, notes on its page', (_row: number) => 15, 'r5l3', `more${P}more${P}`, false, ['r4l13', 'r5l1', 'r5l9']],
+        ['begins after the rows of the page before it, under heading rows repeated on every page', (row: number) => (row < 2 ? 1 : 15), 'r5l3', `more${P}more${P}`, false, [], 2],
+        ['begins after the rows of the page before it, rows kept with the next (the start of the map)', (_row: number) => 15, 'r5l3', `more${P}more${P}`, false, [], 0, true],
+    ] as const) {
+        it(`starts the layout of an edit in a table at the page where the row of the edit ${name}`, () => {
+            // Rows of more lines than a page: no page of the table begins with a row, so the clean starts of the map
+            // are before the table; the layout starts at the page of the row, with the rows of that page before it as
+            // the layout before finished them.
+            const snapshot = withNotes(withText(document(12, lines, header ?? 0, false, bullets), 60), notes ?? []);
+            if (keepNext) {
+                // the first paragraph of the cell of row 7 keeps with the next: its row keeps with the row after it
+                const keeping = snapshot.body!.paragraphs!.find((paragraph) => paragraph.startIndex === snapshot.body!.dataStream.indexOf(P, snapshot.body!.dataStream.indexOf('r7l0')))!;
+                keeping.paragraphStyle = { ...keeping.paragraphStyle, keepNext: BooleanNumber.TRUE };
+            }
+            const skeleton = skeletonOf(snapshot);
+            skeleton.calculate();
+            const before = skeleton.getSkeletonData()!.pages;
+            const offset = snapshot.body!.dataStream.indexOf(edited);
+            const rowPage = before.findIndex((page) => [...page.skeTables.values()].some((slice) => slice.rows.some((row) => !row.isRepeatRow && row.index === 5)));
+            expect(rowPage).toBeGreaterThan(1);
+            const { next, invalidation } = insert(snapshot, offset, text);
+            for (let index = 0; index < text.length; index++) {
+                if (text[index] === P) {
+                    next.body!.paragraphs!.push({
+                        ...structuredClone(snapshot.body!.paragraphs![0]),
+                        startIndex: offset + index,
+                        paragraphId: `m-${index}`,
+                        ...(bullets ? { bullet: { listType: PresetListType.ORDER_LIST, listId: 'cells', nestingLevel: 0 } } : {}),
+                    });
+                }
+            }
+            next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+            const kept = new Set(before);
+            edit(skeleton, next, invalidation);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            expect(normalize(pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            // the pages before the row's page are those of the layout before (the one just before it is copied when the
+            // layout finishes the pages after it)
+            if (!keepNext) {
+                expect(pages.slice(0, rowPage - 1).every((page) => kept.has(page))).toBe(true);
+            }
+            expect(kept.has(pages[rowPage])).toBe(false);
+            if (keepNext) {
+                // a table with rows kept with the next starts at the start of the map, before the table: the page of
+                // the table's first row is laid out again
+                const firstRowPage = before.findIndex((page) => page.skeTables.size > 0);
+                expect(kept.has(pages[firstRowPage])).toBe(false);
+            }
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
+    for (const [name, text, bullets, bordered] of [
+        ['a character', 'xyz ', false, false],
+        ['lines added', `more${P}more${P}`, false, false],
+        ['lines added, lists in the cells', `more${P}more${P}`, true, false],
+        ['a character, the page not a clean start', 'xyz ', false, true],
+        ['lines added, lists in the cells, the page not a clean start', `more${P}more${P}`, true, true],
+    ] as const) {
+        it(`lays out the table of an edit from its row on the page where the table starts under a paragraph (${name})`, () => {
+            // The page opens with a paragraph, the table starts under it, and its second row, the row of the edit, begins
+            // on that page: the layout starts at the paragraph and lays the table out from that row.
+            const base = withText(document(10, (row) => (row === 0 ? 2 : 15), 0, false, bullets), 60);
+            const { next: snapshot } = addLines(base, 'Before', 30);
+            const opening = snapshot.body!.paragraphs!.find((paragraph) => paragraph.startIndex === snapshot.body!.dataStream.indexOf(P, snapshot.body!.dataStream.indexOf('Before')))!;
+            opening.paragraphStyle = { ...opening.paragraphStyle, pageBreakBefore: BooleanNumber.TRUE };
+            if (bordered) {
+                // a paragraph with borders, which join those of the line before it: its page is no clean start of the
+                // map, and the layout starts with its lines as the layout before finished them
+                const border = { color: { rgb: '#000000' }, width: { v: 1 }, dashStyle: 1, padding: { v: 1 } };
+                opening.paragraphStyle = { ...opening.paragraphStyle, borderTop: border, borderBottom: border } as typeof opening.paragraphStyle;
+            }
+            const skeleton = skeletonOf(snapshot);
+            skeleton.calculate();
+            const tablePage = skeleton.getSkeletonData()!.pages.findIndex((page) => page.skeTables.size > 0);
+            expect(skeleton.getLayoutMap()!.pages[tablePage].start == null).toBe(bordered);
+            const tableStart = snapshot.body!.tables![0].startIndex;
+            const firstRow = getBodyBlockStates(skeleton.getSkeletonData()!)!.tableRowMeasures.get(tableStart)!.get(0);
+            const offset = snapshot.body!.dataStream.indexOf('r1l3');
+            const { next, invalidation } = insert(snapshot, offset, text);
+            for (let index = 0; index < text.length; index++) {
+                if (text[index] === P) {
+                    next.body!.paragraphs!.push({
+                        ...structuredClone(snapshot.body!.paragraphs![0]),
+                        startIndex: offset + index,
+                        paragraphId: `m-${index}`,
+                        ...(bullets ? { bullet: { listType: PresetListType.ORDER_LIST, listId: 'cells', nestingLevel: 0 } } : {}),
+                    });
+                }
+            }
+            next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+            edit(skeleton, next, invalidation);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            // the first row was not measured again
+            expect(getBodyBlockStates(skeleton.getSkeletonData()!)!.tableRowMeasures.get(tableStart)!.get(0)).toBe(firstRow);
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
+    for (const [name, text] of [['a character', 'xyz ']] as const) {
+        it(`meets the layout before under the table of an edit, at the block after it on its last page (${name})`, () => {
+            // The table ends on a page with the paragraph after it: the paragraph, under the same content as before the
+            // edit, starts the pages of the layout before, that page among them.
+            const snapshot = withText(document(12, (row) => (row === 11 ? 4 : 15)), 60);
+            const skeleton = skeletonOf(snapshot);
+            skeleton.calculate();
+            const offset = snapshot.body!.dataStream.indexOf('r10l2');
+            const after = snapshot.body!.dataStream.indexOf('After');
+            const kept = new Set(skeleton.getSkeletonData()!.pages);
+            const afterPage = skeleton.getSkeletonData()!.pages.findIndex((page) => page.st <= after && after <= page.ed);
+            const { next, invalidation } = insert(snapshot, offset, text);
+            for (let index = 0; index < text.length; index++) {
+                if (text[index] === P) {
+                    next.body!.paragraphs!.push({ ...structuredClone(snapshot.body!.paragraphs![0]), startIndex: offset + index, paragraphId: `m-${index}` });
+                }
+            }
+            next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+            edit(skeleton, next, invalidation);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            expect(normalize(pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            const tableEnd = pages.findIndex((page) => page.st <= after + text.length && after + text.length <= page.ed);
+            expect(tableEnd).toBe(afterPage);
+            // the page that holds the end of the table and the paragraph after it is the page of the layout before
+            expect(kept.has(pages[tableEnd])).toBe(true);
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
 
     it('ends as calculate() after a row inserted in a table of many pages', () => {
         const snapshot = withText(document(60, (row) => 1 + (row % 2)), 120);

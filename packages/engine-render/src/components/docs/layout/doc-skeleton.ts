@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { ColumnSeparatorType, ICustomRange, IDocumentBody, IDocumentData, IDrawings, ISectionColumnProperties, LocaleService, Nullable } from '@univerjs/core';
+import type { ColumnSeparatorType, ICustomRange, IDocumentBody, IDocumentData, IDrawings, IParagraph, ISectionColumnProperties, LocaleService, Nullable } from '@univerjs/core';
 import {
     BaselineOffset,
     BooleanNumber,
@@ -79,7 +79,7 @@ import type {
     IDocumentLayoutProtectedRange,
 } from './document-layout-types';
 import type { IPageReference } from './header-footer-field';
-import type { DocumentLayoutMapGeometry, DocumentLayoutMapLists, IDocumentLayoutMap, IDocumentLayoutMapPage, IDocumentLayoutMapStart } from './layout-map';
+import type { DocumentLayoutMapGeometry, DocumentLayoutMapLists, IDocumentLayoutMap, IDocumentLayoutMapPage, IDocumentLayoutMapStart, ITableRowStart } from './layout-map';
 import type { IDocumentPaginationMetrics, IHeaderFooterFieldPageNumber, ILayoutContext } from './tools';
 import {
     BreakType,
@@ -102,7 +102,11 @@ import { dealWithSection, rollbackSectionPages } from './block/section';
 import {
     cachePrecomputedSlicedTableSkeletons,
     cachePrecomputedTableSkeleton,
+    finishResumedTableSlicesPreview,
+    getResumedTableFirstSlice,
     getTableIdAndSliceIndex,
+    isFinishedTableRow,
+    markFinishedTableRow,
     startTableSkeletonBuild,
     startTableSkeletonsBuild,
     startTableSkeletonsBuildFromRow,
@@ -391,6 +395,8 @@ interface ICleanEditStart {
     block: number;
     /** The last page whose start the layout compared with the layout before (_tryConvergeAtCleanStart). */
     checkedPageIndex?: number;
+    /** The last page under whose content a block was compared with the layout before (midPage). */
+    checkedMidPageIndex?: number;
     /** The pages of the layout before up to which the layout let them go (_releasePassedPreviousPages). */
     releasedThrough?: number;
     /** The pages the layout of the edit laid out again before it met the layout before. */
@@ -399,6 +405,21 @@ interface ICleanEditStart {
     pendingRowBuild: ISlicedTableSkeletonBuildState | null;
     /** The start keeps the lines of the page of the edit before the edited paragraph (_preparePaginatedParagraphPrefix). */
     pageTail?: boolean;
+    /**
+     * The table of the edit, which starts on the page of the start under the blocks before it: it is laid out from the
+     * row of the edit, with the rows before it as the layout before finished them (_findEditRowStart).
+     */
+    tablePlan?: IEditTablePlan | null;
+}
+
+/** A table laid out from the row of an edit on its first page (ICleanEditStart.tablePlan). */
+interface IEditTablePlan {
+    tableStart: number;
+    tableRow: Omit<ITableRowStart, 'opening' | 'keptWithParagraph'>;
+    sliceRows: IDocumentSkeletonRow[];
+    lists: DocumentLayoutMapLists;
+    /** What the layout before wrote down of the rows of the table, which the rows before the row of the edit keep. */
+    rows: { starts?: Map<number, ITableRowStart>; lists?: Map<number, Map<string, IParagraphList[][]>>; measures?: Map<number, { height: number; pageBreak: boolean }> };
 }
 
 /** What a layout started from a map did (stepLayoutFromMap). */
@@ -489,6 +510,13 @@ interface IIncrementalLayoutState {
      * the pages before are those of that layout.
      */
     cleanStart?: ICleanEditStart;
+    /**
+     * The page of the caret published before the table that holds it is laid out to its end
+     * (_tryPublishTableCaretPage): the step that made it reports it as its publication.
+     */
+    tablePreviewPublished?: { publishedPageCount: number };
+    /** The row the table build of the start had reached when the page of the caret was last looked for. */
+    tablePreviewRow?: number;
     /**
      * The pass before of a layout laid out again for its fields, and the offsets of the body whose fields it may show
      * otherwise: the pass meets it after them, as a layout of an edit meets the layout before (_tryConvergeAtCleanStart).
@@ -959,6 +987,70 @@ export function shiftPageCharacterOffsets(page: IDocumentSkeletonPage, delta: nu
 
     shiftFlow(page);
     shiftEmbeddedStructures(page);
+}
+
+/** Whether two values of a layout are the same, field by field, but for the links to their parents. */
+function isSameLayoutValue(left: unknown, right: unknown): boolean {
+    if (left === right) {
+        return true;
+    }
+    if (typeof left === 'number' && typeof right === 'number') {
+        return Number.isNaN(left) && Number.isNaN(right);
+    }
+    if (left == null || right == null || typeof left !== 'object' || typeof right !== 'object' || Array.isArray(left) !== Array.isArray(right)) {
+        return false;
+    }
+    if (left instanceof Map || right instanceof Map) {
+        if (!(left instanceof Map) || !(right instanceof Map) || left.size !== right.size) {
+            return false;
+        }
+        for (const [key, value] of left) {
+            if (!right.has(key) || !isSameLayoutValue(value, right.get(key))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    const leftKeys = Object.keys(left).filter((key) => key !== 'parent' && (left as Record<string, unknown>)[key] !== undefined);
+    const rightKeys = Object.keys(right).filter((key) => key !== 'parent' && (right as Record<string, unknown>)[key] !== undefined);
+    if (leftKeys.length !== rightKeys.length) {
+        return false;
+    }
+    return leftKeys.every((key) => isSameLayoutValue((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]));
+}
+
+/**
+ * Whether a page being laid out holds what a page of the layout before holds before the block at `oldBlockStart`, its
+ * offsets shifted by `delta`: the same lines and the same tables, both pages of one section and one column, without
+ * drawings and without notes of that content. The block and those after it are then laid out on it as on the page of the
+ * layout before. `pageStart` is the end of the page before the page being laid out, from which its offsets are counted.
+ */
+function hasSamePagePrefix(page: IDocumentSkeletonPage, pageStart: number, old: IDocumentSkeletonPage, delta: number, oldBlockStart: number): boolean {
+    const single = (target: IDocumentSkeletonPage) => target.sections.length === 1 && target.sections[0].columns.length === 1;
+    if (!single(page) || !single(old) || page.skeDrawings.size > 0 || old.skeDrawings.size > 0 ||
+        page.skeColumnGroups.size > 0 || old.skeColumnGroups.size > 0 ||
+        (page.notes?.length ?? 0) > 0 || (page.noteDecorations?.length ?? 0) > 0 ||
+        (old.notes ?? []).some((note) => note.referenceIndex < oldBlockStart)) {
+        return false;
+    }
+    const laid = clonePageFlowForPublish(page);
+    updateBlockIndex([laid], pageStart);
+    const before = clonePageFlowForShift(old);
+    shiftPageCharacterOffsets(before, delta);
+    const lines = laid.sections[0].columns[0].lines;
+    const oldLines = before.sections[0].columns[0].lines;
+    if (lines.length === 0 || oldLines.length < lines.length || oldLines[lines.length - 1].paragraphIndex >= oldBlockStart + delta) {
+        return false;
+    }
+    if (!lines.every((line, index) => isSameLayoutValue(line, oldLines[index]))) {
+        return false;
+    }
+    for (const [id, table] of laid.skeTables) {
+        if (!isSameLayoutValue(table, before.skeTables.get(id))) {
+            return false;
+        }
+    }
+    return [...before.skeTables.values()].every((table) => laid.skeTables.has(table.tableId) || table.st >= oldBlockStart + delta);
 }
 
 const releasedPages = new WeakSet<IDocumentSkeletonPage>();
@@ -2200,11 +2292,25 @@ export class DocumentSkeleton extends Skeleton {
         while (startPageIndex >= 0 && (map.pages[startPageIndex].start == null || map.pages[startPageIndex].st > invalidation.oldStart)) {
             startPageIndex--;
         }
+        // A start at the row of the edit, when it is nearer than the clean starts of the map (_findEditRowStart).
+        const rowStart = this._findEditRowStart(invalidation, previous, editPage);
+        // a table that starts on the page of its row is laid out from that row after the blocks before it, from the
+        // start of the map on that page
+        const plan = rowStart?.plan != null && map.pages[rowStart.pageIndex]?.start != null && map.pages[rowStart.pageIndex].start!.tableRow == null &&
+            rowStart.pageIndex >= startPageIndex
+            ? rowStart.plan
+            : null;
+        if (plan != null) {
+            startPageIndex = rowStart!.pageIndex;
+        } else if (rowStart?.entry != null && rowStart.pageIndex > startPageIndex) {
+            startPageIndex = rowStart.pageIndex;
+        }
         if (startPageIndex < 0) {
             return null;
         }
-        const entry = map.pages[startPageIndex];
-        const start = entry.start!;
+        const fromRow = plan == null && rowStart?.entry != null && rowStart.pageIndex === startPageIndex ? rowStart : null;
+        const entry = fromRow?.entry ?? map.pages[startPageIndex];
+        const start = fromRow?.entry?.start ?? entry.start!;
         const viewModel = this.getViewModel();
         const sections = viewModel.getChildren();
         const sectionNode = sections[start.section];
@@ -2223,7 +2329,7 @@ export class DocumentSkeleton extends Skeleton {
         // The counters of the lists before the block, as the map writes them.
         const paragraphs = new Map((ctx.viewModel.getBody()?.paragraphs ?? []).map((paragraph) => [paragraph.startIndex, paragraph]));
         ctx.skeletonResourceReference.skeListLevel?.clear();
-        for (const [listId, levels] of map.lists[start.lists] ?? []) {
+        for (const [listId, levels] of fromRow?.lists ?? map.lists[start.lists] ?? []) {
             ctx.skeletonResourceReference.skeListLevel?.set(listId, levels.map((level) => level == null
                 ? []
                 : [{ paragraph: (paragraphs.get(level[0]) ?? { startIndex: level[0] }) as IParagraphList['paragraph'], bullet: JSON.parse(JSON.stringify(level[1])) }]));
@@ -2242,11 +2348,21 @@ export class DocumentSkeleton extends Skeleton {
         } as IDocumentSkeletonPage);
         page.parent = ctx.skeleton;
         ctx.skeleton.pages.push(page);
+        if (fromRow?.prefixLines != null) {
+            // the lines before the table on its first page, as the layout before finished them
+            const column = page.sections[0].columns[0];
+            for (const line of fromRow.prefixLines) {
+                line.parent = column;
+                column.lines.push(line);
+            }
+            const source = previous.pages[startPageIndex];
+            copyMovedLinesMark(source, page);
+        }
         let pendingRowBuild: ReturnType<typeof startTableSkeletonsBuildFromRow> = null;
         if (start.tableRow != null && tableNode != null) {
             // the page the table measures its rows on stands for the page before: it is not a page of the document
             const creationCount = ctx.storyPageCreations?.length;
-            const measurePage = createSkeletonPage(ctx, sectionBreakConfig, ctx.skeletonResourceReference, map.pages[startPageIndex - 1].number);
+            const measurePage = createSkeletonPage(ctx, sectionBreakConfig, ctx.skeletonResourceReference, fromRow?.measureNumber ?? map.pages[startPageIndex - 1].number);
             if (creationCount != null) {
                 ctx.storyPageCreations!.length = creationCount;
             }
@@ -2257,11 +2373,16 @@ export class DocumentSkeleton extends Skeleton {
                 tableNode,
                 sectionBreakConfig,
                 start.tableRow,
-                measurePage
+                measurePage,
+                fromRow?.sliceRows
             );
         }
         if (start.tableRow != null && pendingRowBuild == null) {
             return null;
+        }
+        if (pendingRowBuild != null && start.tableRow?.sliceIndex === 0) {
+            // the table is laid out in slices when its rows measured whole pass the room of a page
+            pendingRowBuild.wholeHeightAbove = page.pageHeight - page.marginTop - page.marginBottom;
         }
         const blocks = this._getTopLevelBlocks(sections);
         return {
@@ -2270,12 +2391,205 @@ export class DocumentSkeleton extends Skeleton {
                 sectionIndex: start.section,
                 paragraphIndex: start.block,
                 layoutAnchor: null,
-                laidOutThrough: (start.tableRow == null ? blockStart : entry.st) - 1,
+                laidOutThrough: (start.tableRow == null || fromRow?.prefixLines != null ? blockStart : entry.st) - 1,
                 processedBlockCount: blocks.findIndex((block) => block.block === blockNode),
                 interactionPageTail: null,
             },
             sectionBreakConfig,
-            start: { pageIndex: startPageIndex, section: start.section, block: start.block, pendingRowBuild: pendingRowBuild ?? null },
+            start: { pageIndex: startPageIndex, section: start.section, block: start.block, pendingRowBuild: pendingRowBuild ?? null, tablePlan: fromRow == null ? plan : null },
+        };
+    }
+
+    /**
+     * A start of the layout of an edit inside a table of the body, at the page where the row of the edit begins, with
+     * the state the table had when it first measured that row (ITableRowStart): the page the row opens, or the page it
+     * begins on after rows of the page before it, which the layout before finished and the layout takes as they are
+     * (startTableSkeletonsBuildFromRow). The table must carry nothing across its rows that the state does not write down:
+     * no merged rows, no lists in its cells, no rows kept with the next one; the page holds nothing before the table and
+     * no notes, and the page before it lets no line or note go on to it. Null where there is no such start.
+     */
+    private _findEditRowStart(
+        invalidation: IDocumentLayoutInvalidation,
+        previous: IDocumentSkeletonCached,
+        editPage: number
+    ): {
+        pageIndex: number;
+        /** The start, or null for a table that starts on the page of its row: the start of the map there (plan). */
+        entry: IDocumentLayoutMapPage | null;
+        lists: DocumentLayoutMapLists;
+        measureNumber: number;
+        sliceRows?: IDocumentSkeletonRow[];
+        plan?: IEditTablePlan;
+        /** A start on the first page of the table: the lines before the table there, finished. */
+        prefixLines?: IDocumentSkeletonLine[];
+    } | null {
+        const states = getBodyBlockStates(previous);
+        if (states == null || !this._allowsCleanStarts(previous)) {
+            return null;
+        }
+        const offset = invalidation.oldStart;
+        const viewModel = this.getViewModel();
+        const blocks = this._getTopLevelBlocks(viewModel.getChildren());
+        const entry = blocks.find(({ block }) => block.children.length === 1 && block.children[0].nodeType === DataStreamTreeNodeType.TABLE &&
+            block.children[0].startIndex < offset && offset < block.children[0].endIndex);
+        const tableNode = entry?.block.children[0];
+        const tableSource = tableNode == null ? null : viewModel.getTableByStartIndex(tableNode.startIndex)?.tableSource;
+        if (entry == null || tableNode == null || tableSource == null || tableSource.textWrap === TableTextWrapType.WRAP) {
+            return null;
+        }
+        const row = tableNode.children.findIndex((rowNode) => rowNode.startIndex <= offset && offset <= rowNode.endIndex);
+        const recorded = states.tableRows.get(tableNode.startIndex)?.get(row);
+        const blockState = states.blocks.get(entry.block.startIndex);
+        if (row < 0 || recorded == null || blockState == null || recorded.opening > 0 || recorded.keptWithParagraph ||
+            invalidation.oldStart < tableNode.children[row].startIndex) {
+            return null;
+        }
+        // Merged rows, lists in the cells and rows kept with the next one carry state across rows that the start does
+        // not write down.
+        const paragraphs = viewModel.getBody()?.paragraphs ?? [];
+        const rowLists = states.tableRowLists.get(tableNode.startIndex)?.get(row);
+        if (tableSource.tableRows.some((item) => item.tableCells.some((cell) => (cell.rowSpan ?? 1) > 1)) ||
+            (rowLists == null && paragraphs.some((paragraph) => paragraph.startIndex > tableNode.startIndex && paragraph.startIndex < tableNode.endIndex && paragraph.bullet != null)) ||
+            tableNode.children.some((rowNode) => {
+                const first = rowNode.children[0]?.children[0]?.children[0];
+                return first?.nodeType === DataStreamTreeNodeType.PARAGRAPH &&
+                    viewModel.getParagraph(first.endIndex)?.paragraphStyle?.keepNext === BooleanNumber.TRUE;
+            })) {
+            return null;
+        }
+        // The pages of the table in the layout before, and the slice the row first shows in.
+        const sliceOf = (page: IDocumentSkeletonPage) => [...page.skeTables.values()].find((slice) => getTableIdAndSliceIndex(slice.tableId).tableId === tableSource.tableId);
+        const tablePage = previous.pages.findIndex((page) => sliceOf(page) != null);
+        let pageIndex = -1;
+        for (let index = Math.max(0, tablePage); index <= editPage && index < previous.pages.length; index++) {
+            if (sliceOf(previous.pages[index])?.rows.some((item) => !item.isRepeatRow && item.index === row)) {
+                pageIndex = index;
+                break;
+            }
+        }
+        const page = previous.pages[pageIndex];
+        const before = previous.pages[pageIndex - 1];
+        const slice = page == null ? undefined : sliceOf(page);
+        if (tablePage < 0 || page == null || before == null || slice == null || pageIndex < tablePage) {
+            return null;
+        }
+        const sliceIndex = getTableIdAndSliceIndex(slice.tableId).sliceIndex;
+        const opensPage = sliceIndex === recorded.sliceIndex + 1;
+        if (!opensPage && sliceIndex !== recorded.sliceIndex) {
+            return null;
+        }
+        const firstPage = pageIndex === tablePage;
+        if (firstPage && (opensPage || sliceIndex !== 0 || recorded.room <= 0 || !recorded.precomputed)) {
+            return null;
+        }
+        // The page holds nothing before the table, one section and no drawing of the body; nothing goes on to it from
+        // the page before but the table, no note either. Its notes are those of the rows it holds: of the rows before the
+        // row of the edit, the slice has the copies, whose references the notes of the page see. A page the row opens
+        // is measured as the page before, which then holds no notes.
+        const noNotes = (target: IDocumentSkeletonPage) => (target.notes?.length ?? 0) === 0 && (target.noteDecorations?.length ?? 0) === 0;
+        const ownNotes = (target: IDocumentSkeletonPage) => !(target.notes ?? []).some((note) => note.continued) &&
+            (target.noteDecorations ?? []).every((decoration) => decoration.kind === 'separator');
+        // On the first page of the table, the blocks before it are laid out from the start of the page (tablePlan): the
+        // page must be a clean start of the map, which _prepareCleanEditStart checks.
+        if (
+            (!firstPage && slice.top > 0.001) || page.sections.length !== 1 || page.skeDrawings.size > 0 || page.isLayoutPlaceholder ||
+            hasMovedLines(page) || hasMovedLines(before) || (opensPage ? !noNotes(page) || !noNotes(before) : !ownNotes(page)) ||
+            (!firstPage && page.sections.some((section) => section.columns.some((column) => column.lines.some((line) => line.top < slice.top + slice.height - 0.001 && line.st < tableNode.startIndex))))
+        ) {
+            return null;
+        }
+        let sliceRows: IDocumentSkeletonRow[] | undefined;
+        if (!opensPage) {
+            // the rows of the slice before the row of the edit, finished by the layout before: copies of them
+            const kept = slice.rows.slice(0, slice.rows.findIndex((item) => !item.isRepeatRow && item.index === row));
+            if (kept.length !== recorded.sliceRows || kept.some((item) => !item.isRepeatRow && item.index >= row)) {
+                return null;
+            }
+            const holder = clonePageFlowForPublish({
+                ...page,
+                sections: [],
+                skeDrawings: new Map(),
+                skeColumnGroups: new Map(),
+                skeTables: new Map([[slice.tableId, { ...slice, rows: kept }]]),
+            });
+            sliceRows = [...holder.skeTables.values()][0].rows;
+        }
+        const { opening: _opening, keptWithParagraph: _kept, ...tableRow } = recorded;
+        const lists = serializeListState(rowLists ?? blockState.lists);
+        // On the first page of the table, the lines of the blocks before it, as the layout before finished them: the
+        // start without a clean start of the map there takes them (prefixLines). Notes they refer to would be notes of
+        // the page the table's notes do not see.
+        let prefixLines: IDocumentSkeletonLine[] | undefined;
+        const column = page.sections[0]?.columns[0];
+        if (firstPage && page.sections[0].columns.length === 1 && column != null) {
+            const before = column.lines.filter((line) => line.paragraphIndex < tableNode.startIndex);
+            if ((page.notes ?? []).every((note) => note.referenceIndex >= tableNode.startIndex) &&
+                before.length > 0 && before.every((line, index) => column.lines[index] === line)) {
+                const holder = clonePageFlowForPublish({ ...page, skeTables: new Map(), skeDrawings: new Map(), skeColumnGroups: new Map() });
+                prefixLines = holder.sections[0].columns[0].lines.slice(0, before.length);
+            }
+        }
+        if (firstPage) {
+            return {
+                pageIndex,
+                entry: prefixLines == null
+                    ? null
+                    : {
+                        st: page.st,
+                        ed: page.ed,
+                        number: page.pageNumber,
+                        geometry: -1,
+                        start: {
+                            tableRow: { ...tableRow, tablePage },
+                            section: entry.sectionIndex,
+                            block: entry.paragraphIndex,
+                            pageNumberStart: page.pageNumberStart ?? 1,
+                            breakType: page.breakType,
+                            lists: -1,
+                            ...(page.isExplicitPageBreak == null ? {} : { explicitPageBreak: page.isExplicitPageBreak }),
+                            ...(page.isNaturalPageOverflow == null ? {} : { naturalPageOverflow: page.isNaturalPageOverflow }),
+                        },
+                    },
+                prefixLines,
+                sliceRows,
+                lists,
+                measureNumber: page.pageNumber,
+                plan: {
+                    tableStart: tableNode.startIndex,
+                    tableRow,
+                    sliceRows: sliceRows!,
+                    lists,
+                    rows: {
+                        starts: states.tableRows.get(tableNode.startIndex),
+                        lists: states.tableRowLists.get(tableNode.startIndex),
+                        measures: states.tableRowMeasures.get(tableNode.startIndex),
+                    },
+                },
+            };
+        }
+        return {
+            pageIndex,
+            entry: {
+                st: page.st,
+                ed: page.ed,
+                number: page.pageNumber,
+                geometry: -1,
+                start: {
+                    tableRow: { ...tableRow, tablePage },
+                    section: entry.sectionIndex,
+                    block: entry.paragraphIndex,
+                    pageNumberStart: page.pageNumberStart ?? 1,
+                    breakType: page.breakType,
+                    lists: -1,
+                    ...(page.isExplicitPageBreak == null ? {} : { explicitPageBreak: page.isExplicitPageBreak }),
+                    ...(page.isNaturalPageOverflow == null ? {} : { naturalPageOverflow: page.isNaturalPageOverflow }),
+                },
+            },
+            // the counters before the row: where its items are counted (tableRowLists), or before the table when its
+            // cells have no items
+            lists,
+            measureNumber: opensPage ? before.pageNumber : page.pageNumber,
+            sliceRows,
         };
     }
 
@@ -2957,6 +3271,18 @@ export class DocumentSkeleton extends Skeleton {
             this._tryConvergeUnaffectedTail(state);
         }
 
+        const preview = state.tablePreviewPublished;
+        if (preview != null) {
+            // the page of the caret, published while its table is laid out (_tryPublishTableCaretPage)
+            state.tablePreviewPublished = undefined;
+            this._dirty$.next(true);
+            state.publicationRevision++;
+            const previewProgress = this._getLayoutProgress(state, true, true);
+            previewProgress.publishedPageCount = preview.publishedPageCount;
+            this._layoutProgress$.next(previewProgress);
+            return previewProgress;
+        }
+
         const anchorReady = this._isPriorityAnchorReady(state);
         const pageCount = state.ctx.skeleton.pages.length;
         const shouldPublishPriority = state.priorityAnchor != null && anchorReady && !state.anchorPublished;
@@ -3155,21 +3481,25 @@ export class DocumentSkeleton extends Skeleton {
             // completed bridge pages and atomically replace only the physical page
             // that contains the anchor. Background layout can then reconcile the
             // complete tail without making the caret page jump in the meantime.
+            // The bridge pages are those of the layout before that end before the edit: the page of a row of a table
+            // that holds the edit and goes on to the page of the caret is laid out again, and so are the pages after it.
+            const bridgeEnd = Math.min(this._getPublicationBridgeEnd(state, previous), currentPriorityPageIndex);
             const retainedBridgePages = previous.pages
-                .slice(state.stablePageCount, state.priorityPageIndex)
+                .slice(state.stablePageCount, bridgeEnd)
                 .map(clonePageFlowForPublish);
-            const priorityPage = clonePageFlowForPublish(flowPages[currentPriorityPageIndex]);
+            const laidPages = flowPages.slice(bridgeEnd, currentPriorityPageIndex + 1).map(clonePageFlowForPublish);
             const priorityPageStartIndex = retainedBridgePages.at(-1)?.ed ?? stablePages.at(-1)?.ed ?? -1;
 
             updateBlockIndex(
-                [priorityPage],
+                laidPages,
                 priorityPageStartIndex,
                 state.ctx.docsConfig.documentCompatibilityPolicy
             );
-            if (previousPriorityPage != null) {
+            const priorityPage = laidPages[laidPages.length - 1];
+            if (previousPriorityPage != null && laidPages.length === 1) {
                 priorityPage.pageNumber = previousPriorityPage.pageNumber;
             }
-            publishedFlowPages = [...stablePages, ...retainedBridgePages, priorityPage];
+            publishedFlowPages = [...stablePages, ...retainedBridgePages, ...laidPages];
         }
         const unpublishedPageStart = Math.max(state.priorityPageIndex + 1, publishedPageCount);
         const currentPriorityPage = publishedFlowPages[state.priorityPageIndex];
@@ -3288,10 +3618,13 @@ export class DocumentSkeleton extends Skeleton {
         ) {
             const priorityPage = source.pages[currentPriorityPageIndex];
             const previousPriorityPage = previous.pages[state.priorityPageIndex];
+            // the pages of the layout before up to the first that does not end before the edit (_getPublicationBridgeEnd)
+            const bridgeEnd = Math.min(this._getPublicationBridgeEnd(state, previous), currentPriorityPageIndex);
             publishedPages = [
                 ...source.pages.slice(0, state.stablePageCount),
-                ...previous.pages.slice(state.stablePageCount, state.priorityPageIndex),
-                previousPriorityPage == null
+                ...previous.pages.slice(state.stablePageCount, bridgeEnd),
+                ...source.pages.slice(bridgeEnd, currentPriorityPageIndex),
+                previousPriorityPage == null || bridgeEnd < currentPriorityPageIndex
                     ? priorityPage
                     : { ...priorityPage, pageNumber: previousPriorityPage.pageNumber },
             ];
@@ -3303,6 +3636,24 @@ export class DocumentSkeleton extends Skeleton {
             ...source,
             pages: publishedPages,
         };
+    }
+
+    /**
+     * Where the pages of the layout before that a publication shows in front of the page of the caret end: at the first
+     * of them that does not end before the edit. The page of the caret can be a later page than the one whose offsets
+     * hold the edit: a row of a table that goes on to the next page has its offsets on the page it begins on, and the
+     * caret on the page its text goes on to. That page of the layout before shows the row before the edit.
+     */
+    private _getPublicationBridgeEnd(state: IIncrementalLayoutState, previous: IDocumentSkeletonCached): number {
+        const editStart = state.invalidation?.oldStart;
+        if (editStart == null) {
+            return state.priorityPageIndex;
+        }
+        let index = state.stablePageCount;
+        while (index < state.priorityPageIndex && previous.pages[index].ed < editStart) {
+            index++;
+        }
+        return index;
     }
 
     private _findPublishablePriorityPageIndex(state: IIncrementalLayoutState): number {
@@ -5609,9 +5960,14 @@ export class DocumentSkeleton extends Skeleton {
         if (state.cleanStart?.pendingRowBuild != null) {
             // An edit that starts between two rows of a table: its slices from that row first.
             const build = state.cleanStart.pendingRowBuild;
-            if (stepTableSkeletonsBuild(build)) {
+            const complete = stepTableSkeletonsBuild(build);
+            if (!complete && build.rowIndex !== state.tablePreviewRow) {
+                state.tablePreviewRow = build.rowIndex;
+                this._tryPublishTableCaretPage(state, build);
+            }
+            if (complete) {
                 state.cleanStart.pendingRowBuild = null;
-                if (!build.result?.skeTables.length) {
+                if (!build.result?.skeTables.length || !this._resumedTableBuildHolds(build)) {
                     this._restartWholeLayout(state);
                 } else {
                     ctx.resumeTableSlices = { tableStart: build.tableNode.startIndex, slices: build.result.skeTables };
@@ -5692,6 +6048,39 @@ export class DocumentSkeleton extends Skeleton {
             ? paragraphNode.children[0]
             : null;
         const resumedTable = tableNode != null && ctx.resumeTableSlices?.tableStart === tableNode.startIndex;
+        const plan = state.cleanStart?.tablePlan;
+        if (plan != null && tableNode != null && paragraphNode != null && !resumedTable && plan.tableStart === tableNode.startIndex) {
+            // The table of the edit on the page of the start: from the row of the edit, its first slice holding the rows
+            // before it as the layout before finished them; the blocks before it are laid out on the page.
+            state.cleanStart!.tablePlan = null;
+            recordBodyBlockState(ctx, paragraphNode);
+            ctx.recordedBodyBlock = paragraphNode.startIndex;
+            const states = ctx.bodyBlockStates;
+            if (states != null) {
+                for (const [map, rows] of [[states.tableRows, plan.rows.starts], [states.tableRowLists, plan.rows.lists], [states.tableRowMeasures, plan.rows.measures]] as const) {
+                    if (rows != null) {
+                        (map as Map<number, Map<number, unknown>>).set(plan.tableStart, new Map(rows as Map<number, unknown>));
+                    }
+                }
+            }
+            const paragraphs = new Map((ctx.viewModel.getBody()?.paragraphs ?? []).map((paragraph) => [paragraph.startIndex, paragraph]));
+            const levels = ctx.skeletonResourceReference.skeListLevel;
+            levels?.clear();
+            for (const [listId, items] of plan.lists) {
+                levels?.set(listId, items.map((level) => level == null
+                    ? []
+                    : [{ paragraph: (paragraphs.get(level[0]) ?? { startIndex: level[0] }) as IParagraphList['paragraph'], bullet: JSON.parse(JSON.stringify(level[1])) }]));
+            }
+            const build = startTableSkeletonsBuildFromRow(ctx, curSkeletonPage, ctx.viewModel, tableNode, sectionBreakConfig, plan.tableRow, curSkeletonPage, plan.sliceRows);
+            if (build == null) {
+                this._restartWholeLayout(state);
+                return;
+            }
+            // the table is laid out in slices when its rows measured whole pass the room of a page
+            build.wholeHeightAbove = curSkeletonPage.pageHeight - curSkeletonPage.marginTop - curSkeletonPage.marginBottom;
+            state.cleanStart!.pendingRowBuild = build;
+            return;
+        }
         if (tableNode != null && !resumedTable && state.pendingTableBuild == null && paragraphNode != null) {
             // The state before the block, as calculate() writes it down: before the table is measured whole, which
             // calculate() does inside the block (the lists of its cells count from there).
@@ -5799,6 +6188,13 @@ export class DocumentSkeleton extends Skeleton {
         }
 
         if (state.cleanStart != null && this._tryConvergeAtCleanStart(state)) {
+            return;
+        }
+
+        // the block the layout lays out next, under what its page holds already: the page of the layout before that
+        // holds it under the same content is this page (_tryConvergeAtCleanStart, midPage)
+        const nextBlock = result.complete ? null : sectionNode.children[state.paragraphIndex];
+        if (state.cleanStart != null && nextBlock != null && state.mode === 'paginated' && this._tryConvergeAtCleanStart(state, nextBlock)) {
             return;
         }
 
@@ -6123,7 +6519,7 @@ export class DocumentSkeleton extends Skeleton {
      * going on from it, no line moved across their boundary. From there the pages of the layout before are the
      * pages of this one: they are taken with their offsets shifted, and the layout ends.
      */
-    private _tryConvergeAtCleanStart(state: IIncrementalLayoutState): boolean {
+    private _tryConvergeAtCleanStart(state: IIncrementalLayoutState, midPage?: DataStreamTreeNode): boolean {
         const clean = state.cleanStart!;
         const invalidation = state.fieldPassInvalidation ?? state.invalidation;
         const previous = state.fieldPassBase ?? state.publicationBaseSkeleton;
@@ -6133,22 +6529,32 @@ export class DocumentSkeleton extends Skeleton {
             return false;
         }
         const index = pages.length - 1;
-        if ((clean.checkedPageIndex ?? clean.pageIndex) >= index) {
+        if (midPage == null ? (clean.checkedPageIndex ?? clean.pageIndex) >= index : (clean.checkedMidPageIndex ?? clean.pageIndex - 1) >= index) {
             return false;
         }
         // The pages before the open one are complete: their offsets are those of the document.
         this._finalizePaginatedPagesForPublication(state, index);
         const before = pages[index - 1];
         const page = pages[index];
-        const start = before.ed + 1;
-        if (state.laidOutThrough < start) {
+        // At the start of the page, or (midPage) at the start of the block the layout lays out next, under what the page
+        // holds already.
+        const start = midPage == null ? before.ed + 1 : getBlockFlowStart(midPage);
+        if (midPage == null && state.laidOutThrough < start) {
             // the first block of the page is not laid out yet: lines can still move onto it
             return false;
         }
-        clean.checkedPageIndex = index;
+        if (midPage == null) {
+            clean.checkedPageIndex = index;
+        } else if (state.laidOutThrough !== start - 1 || start <= before.ed + 1) {
+            return false;
+        } else {
+            clean.checkedMidPageIndex = index;
+        }
         const delta = invalidation.newEnd - invalidation.oldEnd;
         // the pages of the layout before that end before this page cannot meet it any more
-        this._releasePassedPreviousPages(state, (offset) => (offset >= invalidation.oldEnd ? offset + delta : offset) < start);
+        if (midPage == null) {
+            this._releasePassedPreviousPages(state, (offset) => (offset >= invalidation.oldEnd ? offset + delta : offset) < start);
+        }
         if (start <= invalidation.newEnd) {
             return false;
         }
@@ -6159,9 +6565,9 @@ export class DocumentSkeleton extends Skeleton {
         while (low <= high) {
             const middle = (low + high) >> 1;
             const candidate = previous.pages[middle];
-            if (candidate.st < oldStart) {
+            if (midPage == null ? candidate.st < oldStart : candidate.ed < oldStart) {
                 low = middle + 1;
-            } else if (candidate.st > oldStart) {
+            } else if (midPage == null ? candidate.st > oldStart : candidate.st >= oldStart && middle > 0 && previous.pages[middle - 1].ed >= oldStart) {
                 high = middle - 1;
             } else {
                 match = middle;
@@ -6180,6 +6586,16 @@ export class DocumentSkeleton extends Skeleton {
         if (block == null || newStates == null || oldStates == null) {
             return false;
         }
+        if (midPage != null) {
+            // The page of the layout before holds the block under the same content, and nothing of it depends on the
+            // page before the edit: it begins after the edit, its content before the block is that of this page.
+            if (old.st <= invalidation.oldEnd || old.st >= oldStart || old.isLayoutPlaceholder ||
+                !hasSamePagePrefix(page, before.ed, old, delta, oldStart)) {
+                return false;
+            }
+            // the state before the block, written down as its layout writes it
+            recordBodyBlockState(ctx, block.block);
+        }
         const newState = newStates.blocks.get(block.block.startIndex);
         const oldState = oldStates.blocks.get(block.block.startIndex - delta);
         const shiftOffset = (offset: number) => (offset >= invalidation.oldEnd ? offset + delta : offset);
@@ -6187,17 +6603,27 @@ export class DocumentSkeleton extends Skeleton {
         const currentParagraphs = new Set(ctx.viewModel.getBody()?.paragraphs ?? []);
         const offsetOf = (paragraph: IParagraphList['paragraph']) =>
             currentParagraphs.has(paragraph as never) ? paragraph.startIndex : shiftOffset(paragraph.startIndex);
-        const listsOf = (lists: Map<string, IParagraphList[][]>, shift: boolean) => JSON.stringify([...lists].map(([key, levels]) =>
-            [key, levels.map((level) => {
-                const last = level?.[level.length - 1];
-                return last == null ? null : [shift ? offsetOf(last.paragraph) : last.paragraph.startIndex, last.bullet];
-            })]));
+        const listOf = (levels: IParagraphList[][] | undefined, shift: boolean) => JSON.stringify(levels?.map((level) => {
+            const last = level?.[level.length - 1];
+            return last == null ? null : [shift ? offsetOf(last.paragraph) : last.paragraph.startIndex, last.bullet];
+        }) ?? null);
+        // The lists whose counters differ: the meeting holds when none of them has an item from the meeting on, as no
+        // glyph after it reads them (the states after it take the new counters, below).
+        const changedLists = (newLists: Map<string, IParagraphList[][]>, oldLists: Map<string, IParagraphList[][]>) => {
+            const changed = new Set<string>();
+            for (const key of new Set([...newLists.keys(), ...oldLists.keys()])) {
+                if (listOf(newLists.get(key), false) !== listOf(oldLists.get(key), true)) {
+                    changed.add(key);
+                }
+            }
+            return changed;
+        };
         const noCrossing = (target: IDocumentSkeletonPage, next: IDocumentSkeletonPage) =>
             !hasMovedLines(target) && !hasMovedLines(next) &&
             next.sections.length === 1 &&
             !(next.notes ?? []).some((note) => note.continued) &&
             !(next.noteDecorations ?? []).some((decoration) => decoration.kind !== 'separator') &&
-            next.sections[0].columns[0]?.lines[0]?.paragraphBorders == null;
+            (midPage != null || next.sections[0].columns[0]?.lines[0]?.paragraphBorders == null);
         // The pages after the edit can be as many more or fewer as the edit added or removed: their numbers shift by
         // as many (shown by the fields of their stories, which the end of the layout lays out again), when nothing
         // else on them depends on the number (the parity of the page, a section that restarts the numbering).
@@ -6208,15 +6634,18 @@ export class DocumentSkeleton extends Skeleton {
         if (
             newState == null || oldState == null ||
             newState.anchorClears == null || oldState.anchorClears == null ||
-            oldBefore.ed >= old.st ||
+            (midPage == null && oldBefore.ed >= old.st) ||
             page.pageNumberStart !== old.pageNumberStart ||
             page.breakType !== old.breakType ||
             (page.isExplicitPageBreak ?? null) !== (old.isExplicitPageBreak ?? null) ||
             (page.isNaturalPageOverflow ?? null) !== (old.isNaturalPageOverflow ?? null) ||
             page.sectionId !== old.sectionId ||
-            !noCrossing(before, page) || !noCrossing(oldBefore, old) ||
-            listsOf(newState.lists, false) !== listsOf(oldState.lists, true)
+            !noCrossing(before, page) || !noCrossing(oldBefore, old)
         ) {
+            return false;
+        }
+        const deadLists = changedLists(newState.lists, oldState.lists);
+        if (deadLists.size > 0 && this._hasListItemsFrom(start, deadLists)) {
             return false;
         }
         // A pass laid out again for its fields shows the stories of its own fields: the pages of the pass before take
@@ -6243,6 +6672,18 @@ export class DocumentSkeleton extends Skeleton {
         this._pushStoryPageCreations(ctx, tail, numberShift);
         // What the layout before wrote down for the blocks and the rows after: the map of the edited document.
         const paragraphs = new Map((ctx.viewModel.getBody()?.paragraphs ?? []).map((paragraph) => [paragraph.startIndex, paragraph]));
+        // the lists without items from the meeting on keep, to the end, the counters they have at the meeting
+        const withDeadLists = (lists: Map<string, IParagraphList[][]>, dead: Map<string, IParagraphList[][]>) => {
+            for (const key of deadLists) {
+                const levels = dead.get(key);
+                if (levels == null) {
+                    lists.delete(key);
+                } else {
+                    lists.set(key, levels);
+                }
+            }
+            return lists;
+        };
         const shiftLists = (lists: Map<string, IParagraphList[][]>) => new Map([...lists].map(([key, levels]) => [key, levels.map((level) => (level ?? []).map((item) => {
             const offset = offsetOf(item.paragraph);
             return { bullet: item.bullet, paragraph: (paragraphs.get(offset) ?? { ...item.paragraph, startIndex: offset }) as IParagraphList['paragraph'] };
@@ -6250,7 +6691,7 @@ export class DocumentSkeleton extends Skeleton {
         for (const [offset, value] of oldStates.blocks) {
             if (offset >= block.block.startIndex - delta) {
                 newStates.blocks.set(offset + delta, {
-                    lists: shiftLists(value.lists),
+                    lists: withDeadLists(shiftLists(value.lists), newState.lists),
                     anchorClears: value.anchorClears == null ? undefined : value.anchorClears - oldState.anchorClears! + newState.anchorClears!,
                 });
             }
@@ -6260,8 +6701,20 @@ export class DocumentSkeleton extends Skeleton {
                 newStates.tableRows.set(offset + delta, new Map(rows));
             }
         }
+        for (const [offset, rows] of oldStates.tableRowMeasures) {
+            if (offset >= start - delta) {
+                newStates.tableRowMeasures.set(offset + delta, new Map(rows));
+            }
+        }
+        for (const [offset, rows] of oldStates.tableRowLists) {
+            if (offset >= start - delta) {
+                newStates.tableRowLists.set(offset + delta, new Map([...rows].map(([row, lists]) => [row, withDeadLists(shiftLists(lists), newState.lists)])));
+            }
+        }
         if (previous.skeListLevel != null && ctx.skeletonResourceReference.skeListLevel != null) {
-            const lists = shiftLists(previous.skeListLevel);
+            // the block met has no item of the dead lists: their counters now are those before it
+            const current = new Map(ctx.skeletonResourceReference.skeListLevel);
+            const lists = withDeadLists(shiftLists(previous.skeListLevel), current);
             ctx.skeletonResourceReference.skeListLevel.clear();
             for (const [key, levels] of lists) {
                 ctx.skeletonResourceReference.skeListLevel.set(key, levels);
@@ -6298,6 +6751,197 @@ export class DocumentSkeleton extends Skeleton {
     }
 
     /**
+     * Publishes the page of the caret while the table that holds it is laid out, in the Worker (shared publications):
+     * once the slice of the caret is complete (a later slice is laid out), the slices laid out so far are placed on the
+     * pages, as the block of the table places them, on a copy of the layout that is then dropped, and the pages up to the
+     * caret's are published, those after it as placeholders. The slice of the caret is the one the table ends with when
+     * the rows after it are those of the layout before: the width of the table is the one the layout before had, and the
+     * rows measured whole (those of the layout before for the rows not measured yet) decide the table as before. The end
+     * of the layout publishes those pages again (they are other objects: checkRevisedPages).
+     */
+    private _tryPublishTableCaretPage(state: IIncrementalLayoutState, build: ISlicedTableSkeletonBuildState): void {
+        const { ctx } = state;
+        const anchor = state.priorityAnchor;
+        const previous = state.publicationBaseSkeleton;
+        const sectionNode = ctx.viewModel.getChildren()[state.sectionIndex];
+        const config = state.sectionBreakConfig;
+        if (
+            anchor == null || state.anchorPublished || this._isolateIncrementalPublications || state.mode !== 'paginated' ||
+            ctx.fieldCountCandidates != null || previous == null || sectionNode == null || config == null ||
+            sectionNode.children[state.paragraphIndex]?.children[0] !== build.tableNode
+        ) {
+            return;
+        }
+        const first = getResumedTableFirstSlice(build);
+        const built = build.skeTables.slice(first);
+        if (built.length < 2) {
+            return;
+        }
+        const holds = (lines: IDocumentSkeletonLine[]) => lines.some((line) => line.st <= anchor && anchor <= line.ed);
+        const cellHolds = (cell: IDocumentSkeletonPage): boolean => cell.sections.some((section) => section.columns.some((column) => holds(column.lines))) ||
+            [...cell.skeTables.values()].some((table) => table.rows.some((row) => row.cells.some(cellHolds)));
+        const caretSlice = built.slice(0, -1).findIndex((slice) => slice.rows.some((row) => !row.isRepeatRow && row.cells.some(cellHolds)));
+        if (caretSlice < 0) {
+            return;
+        }
+        // the rows measured whole decide the table as before (the rows not measured yet are those of the layout before)
+        if (!this._resumedTableBuildHolds(build)) {
+            return;
+        }
+        const oldSlice = previous.pages.flatMap((page) => [...page.skeTables.values()])
+            .find((slice) => getTableIdAndSliceIndex(slice.tableId).tableId === build.table.tableId);
+        // copies of the slices laid out, the rows the layout before finished marked as such
+        const holder = clonePageFlowForPublish({
+            ...build.curPage,
+            sections: [],
+            skeDrawings: new Map(),
+            skeColumnGroups: new Map(),
+            skeTables: new Map(built.map((slice, index) => [String(index), slice])),
+        });
+        const slices = [...holder.skeTables.values()];
+        slices.forEach((slice, index) => slice.rows.forEach((row, rowIndex) => {
+            if (isFinishedTableRow(built[index].rows[rowIndex])) {
+                markFinishedTableRow(row);
+            }
+        }));
+        if (!finishResumedTableSlicesPreview(build, slices) || oldSlice == null || slices.some((slice) => slice.width !== oldSlice.width)) {
+            return;
+        }
+        // the slices placed as the block of the table places them, on a copy of the layout
+        const curPage = getLastPage(ctx.skeleton.pages);
+        if (curPage == null) {
+            return;
+        }
+        const checkpoint = this._captureIncrementalParagraphCheckpoint(ctx, curPage);
+        const resumed = ctx.resumeTableSlices;
+        let pages: IDocumentSkeletonPage[] = [];
+        try {
+            ctx.resumeTableSlices = { tableStart: build.tableNode.startIndex, slices };
+            const result = dealWithSection(ctx, ctx.viewModel, sectionNode, curPage, config, null, {
+                startParagraphIndex: state.paragraphIndex,
+                maxParagraphs: 1,
+            });
+            pages = [...ctx.skeleton.pages.slice(checkpoint.pageIndex), ...result.pages.filter((page) => !ctx.skeleton.pages.includes(page))];
+        } catch {
+            pages = [];
+        } finally {
+            ctx.resumeTableSlices = resumed;
+        }
+        const dirty = ctx.isDirty;
+        const caretIndex = checkpoint.pageIndex + caretSlice;
+        const laid = pages.slice(0, caretSlice + 1);
+        const before = ctx.skeleton.pages[checkpoint.pageIndex - 1];
+        this._restoreIncrementalParagraphCheckpoint(ctx, checkpoint);
+        if (dirty || laid.length !== caretSlice + 1 || pages.length < caretSlice + 2 || before == null) {
+            return;
+        }
+        // the pages as a publication finishes them: their offsets, and the borders of their paragraphs
+        const copies = laid.map(clonePageFlowForPublish);
+        updateBlockIndex(copies, before.ed, ctx.docsConfig.documentCompatibilityPolicy);
+        updateInlineDrawingCoordsAndBorder(ctx, copies);
+        updateParagraphBorders(ctx, [clonePageFlowForPublish(before), ...copies], copies);
+        if (!copies[caretSlice].sections.some((section) => section.columns.some((column) => holds(column.lines))) &&
+            ![...copies[caretSlice].skeTables.values()].some((table) => table.rows.some((row) => row.cells.some(cellHolds)))) {
+            return;
+        }
+        const published: IDocumentSkeletonCached = {
+            ...ctx.skeleton,
+            pages: [
+                ...ctx.skeleton.pages.slice(0, checkpoint.pageIndex),
+                ...copies,
+                ...previous.pages.slice(caretIndex + 1).map(clonePageLayoutPlaceholderForPublish),
+            ],
+        };
+        setPageParent(copies, published);
+        this._skeletonData = published;
+        state.anchorPublished = true;
+        state.tablePreviewPublished = { publishedPageCount: caretIndex + 1 };
+        state.lastPublishedPageCount = Math.max(state.lastPublishedPageCount, caretIndex + 1);
+        // the end of the layout publishes again the pages it lays out otherwise (they are other objects)
+        state.publishedSignatures ??= new Map();
+        copies.forEach((page, offset) => {
+            state.publishedSignatures!.set(checkpoint.pageIndex + offset, { page, signature: getPageContentSignature(page) });
+        });
+    }
+
+    /**
+     * Whether a build started from a row (startTableSkeletonsBuildFromRow) gives the slices of the table as its layout
+     * from the first row would: its first slice decided as the layout before decided it, the rows measured whole with a
+     * page break where the layout before had one (the whole table's hasPageBreak), and, for a build of the first slice,
+     * rows measured whole higher than a page (the table is laid out in slices, not whole).
+     */
+    private _resumedTableBuildHolds(build: ISlicedTableSkeletonBuildState): boolean {
+        if (build.resumedMismatch) {
+            return false;
+        }
+        const measures = this._activeLayout?.ctx.bodyBlockStates?.tableRowMeasures.get(build.tableNode.startIndex);
+        const rows = build.tableNode.children.length;
+        if (build.resumedPrecomputed?.precomputed) {
+            if (measures == null) {
+                return false;
+            }
+            let pageBreak = false;
+            for (let row = 0; row < rows; row++) {
+                const measure = measures.get(row);
+                if (measure == null) {
+                    return false;
+                }
+                pageBreak ||= measure.pageBreak;
+            }
+            if (pageBreak !== build.resumedPrecomputed.pageBreak) {
+                return false;
+            }
+        }
+        if (build.wholeHeightAbove != null) {
+            let height = 0;
+            for (let row = 0; row < rows; row++) {
+                height += measures?.get(row)?.height ?? 0;
+            }
+            return height > build.wholeHeightAbove;
+        }
+        return true;
+    }
+
+    /**
+     * Whether a paragraph from `start` on in the body, or any paragraph of a story or a note, is an item that counts
+     * in one of `lists` (the counters of the layout, keyed as linebreaking keys them: the first of the counter ids
+     * a list shares, or its own id).
+     */
+    private _hasListItemsFrom(start: number, lists: ReadonlySet<string>): boolean {
+        const snapshot = this.getViewModel().getSnapshot();
+        const counted = (bullet: IParagraph['bullet']) => {
+            if (bullet == null) {
+                return false;
+            }
+            const listId = bullet.listId ?? '';
+            const ids = bullet.listType == null ? undefined : snapshot.lists?.[bullet.listType]?.counterIds;
+            return lists.has(ids?.includes(listId) ? ids[0] : listId);
+        };
+        const paragraphs = snapshot.body?.paragraphs ?? [];
+        let low = 0;
+        let high = paragraphs.length;
+        while (low < high) {
+            const middle = (low + high) >> 1;
+            if (paragraphs[middle].startIndex < start) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        for (let index = low; index < paragraphs.length; index++) {
+            if (counted(paragraphs[index].bullet)) {
+                return true;
+            }
+        }
+        const stories = [
+            ...Object.values(snapshot.headers ?? {}),
+            ...Object.values(snapshot.footers ?? {}),
+            ...Object.values(snapshot.notes ?? {}),
+        ] as Array<{ body?: { paragraphs?: IParagraph[] } }>;
+        return stories.some((story) => story?.body?.paragraphs?.some((paragraph) => counted(paragraph.bullet)) === true);
+    }
+
+    /**
      * The states the layout before wrote down for the blocks before `end` (and for the rows of the table at
      * `tableStart`, a start between two of its rows): those blocks keep them in the layout of an edit.
      */
@@ -6314,6 +6958,16 @@ export class DocumentSkeleton extends Skeleton {
         for (const [offset, rows] of previousStates.tableRows) {
             if (offset < end || offset === tableStart) {
                 ctx.bodyBlockStates.tableRows.set(offset, new Map(rows));
+            }
+        }
+        for (const [offset, rows] of previousStates.tableRowMeasures) {
+            if (offset < end || offset === tableStart) {
+                ctx.bodyBlockStates.tableRowMeasures.set(offset, new Map(rows));
+            }
+        }
+        for (const [offset, rows] of previousStates.tableRowLists) {
+            if (offset < end || offset === tableStart) {
+                ctx.bodyBlockStates.tableRowLists.set(offset, new Map(rows));
             }
         }
         ctx.bodyBlockStates.references = previousStates.references;
@@ -6771,6 +7425,27 @@ export class DocumentSkeleton extends Skeleton {
      * The layout map of the last complete layout, or of its pages up to `limit` only, with the counters of the lists
      * written for its last clean start only (the start an edit lays out again from).
      */
+    /**
+     * Whether a complete layout can have clean starts (layout-map.ts): it wrote down its states, its fields have no cycle
+     * and no resolver of the host, the stories have no lists, the document has no endnotes and no references laid out by
+     * the host, and no page is a placeholder.
+     */
+    private _allowsCleanStarts(data: IDocumentSkeletonCached): boolean {
+        const fields = this._completedFieldState;
+        const viewModel = this.getViewModel();
+        const model = viewModel.getDataModel();
+        if (fields == null || getBodyBlockStates(data) == null) {
+            return false;
+        }
+        const snapshot = viewModel.getSnapshot();
+        const { headerTreeMap, footerTreeMap } = viewModel.getHeaderFooterTreeMap();
+        const storiesHaveLists = [...headerTreeMap.values(), ...footerTreeMap.values()]
+            .some((story) => story.getBody()?.paragraphs?.some((paragraph) => paragraph.bullet != null));
+        const hasEndnotes = Object.values(snapshot.notes ?? {}).some((note) => note?.type === 'endnote');
+        return !fields.cycle && !fields.resolver && !storiesHaveLists && !hasEndnotes &&
+            !hasDocumentReferenceLayout(model) && data.pages.every((page) => !page.isLayoutPlaceholder);
+    }
+
     private _layoutMapUpTo(limit?: number): IDocumentLayoutMap | null {
         const data = this._lastCompleteSkeletonData;
         const fields = this._completedFieldState;
@@ -6779,14 +7454,8 @@ export class DocumentSkeleton extends Skeleton {
         if (data == null || fields == null || model.documentStyle.documentFlavor !== DocumentFlavor.TRADITIONAL || data.pages.length === 0) {
             return null;
         }
-        const snapshot = viewModel.getSnapshot();
         const states = getBodyBlockStates(data);
-        const { headerTreeMap, footerTreeMap } = viewModel.getHeaderFooterTreeMap();
-        const storiesHaveLists = [...headerTreeMap.values(), ...footerTreeMap.values()]
-            .some((story) => story.getBody()?.paragraphs?.some((paragraph) => paragraph.bullet != null));
-        const hasEndnotes = Object.values(snapshot.notes ?? {}).some((note) => note?.type === 'endnote');
-        const allowStarts = states != null && !fields.cycle && !fields.resolver && !storiesHaveLists && !hasEndnotes &&
-            !hasDocumentReferenceLayout(model) && data.pages.every((page) => !page.isLayoutPlaceholder);
+        const allowStarts = this._allowsCleanStarts(data);
         const blocks = this._getTopLevelBlocks(viewModel.getChildren());
         const blockByFlowStart = new Map(blocks.map((entry, index) => [getBlockFlowStart(entry.block), { ...entry, index }]));
         const geometries: DocumentLayoutMapGeometry[] = [];
@@ -7026,6 +7695,10 @@ export class DocumentSkeleton extends Skeleton {
             );
         if (start.tableRow != null && pendingRowBuild == null) {
             return null;
+        }
+        if (pendingRowBuild != null && start.tableRow?.sliceIndex === 0) {
+            // the table is laid out in slices when its rows measured whole pass the room of a page
+            pendingRowBuild.wholeHeightAbove = page.pageHeight - page.marginTop - page.marginBottom;
         }
 
         const generation = ++this._layoutGeneration;
