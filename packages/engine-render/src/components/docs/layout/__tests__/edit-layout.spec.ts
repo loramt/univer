@@ -621,7 +621,6 @@ describe('the layout of an edit', () => {
                             continue;
                         }
                         found++;
-                        const keptPages = new Set(pages);
                         const offset = snapshot.body!.dataStream.indexOf(`r${row}l1`);
                         const { next, invalidation } = insert(snapshot, offset, text);
                         for (let index = 0; index < text.length; index++) {
@@ -636,7 +635,8 @@ describe('the layout of an edit', () => {
                         if (JSON.stringify(normalize(skeleton.getSkeletonData()!.pages)) !== JSON.stringify(normalize(fresh.getSkeletonData()!.pages))) {
                             different++;
                         }
-                        if (keptPages.has(skeleton.getSkeletonData()!.pages[rowPage - 2])) {
+                        // the layout of the edit did not start at the row: the start says why
+                        if (skeleton.getEditStartRefusal() == null) {
                             fromRow++;
                         }
                         skeleton.dispose();
