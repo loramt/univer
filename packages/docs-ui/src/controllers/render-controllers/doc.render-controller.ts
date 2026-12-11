@@ -938,6 +938,8 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         // last complete layout (the offsets before the edits since: a few characters off at most while one types)
         const completed = this._completedPageStarts;
         const startOf = (index: number) => (pages[index].st >= 0 ? pages[index].st : completed?.[index] ?? -1);
+        // the page that holds an offset: the last page that starts at or before it, if the page after it starts after
+        // it (or is the last); when the page after has no start, the offset may be on a page with none: unknown
         const pageOf = (at: number) => {
             let found = -1;
             for (let index = 0; index < pages.length; index++) {
@@ -948,7 +950,11 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                     break;
                 }
             }
-            return found;
+            if (found < 0 || found === pages.length - 1) {
+                return found;
+            }
+            const next = startOf(found + 1);
+            return next > at ? found : -1;
         };
         const editPage = pageOf(offset);
         const startPage = pageOf(blockStart);
@@ -1326,7 +1332,9 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         this._docLayoutExecutorService.completeRecovery(unitId);
         // where each page starts, as the complete layout has it: a later layout turns pages back into placeholders
         // without offsets (_startsFarFromEdit)
-        this._completedPageStarts = skeleton.getSkeletonData()?.pages.map((page) => page.st) ?? null;
+        // (a page without its own start keeps the one it had)
+        const previousStarts = this._completedPageStarts;
+        this._completedPageStarts = skeleton.getSkeletonData()?.pages.map((page, index) => (page.st >= 0 ? page.st : previousStarts?.[index] ?? -1)) ?? null;
         if (refreshCompleteSelection || didReplaceProtectedPages || this._docSelectionRenderService.hasPendingSelection) {
             const isEditing = preserveEditingSelection ||
                 didReplaceProtectedPages ||

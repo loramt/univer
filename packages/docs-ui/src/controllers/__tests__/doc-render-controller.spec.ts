@@ -1879,6 +1879,9 @@ describe('doc render controller', () => {
                 // placeholders, and the page starts of the last complete layout: the pages decide again (an edit 5,400
                 // characters from its block, near by the characters, is on the sixth page after it)
                 [100, true, true, true],
+                // only the first and the last pages with a start: the edit at 9,500 is on a page without one, and is
+                // far by the characters (not near, as two offsets found on the same last known page would say)
+                [100, true, 'middle', false],
             ] as const) {
                 const at = placeholders && !completed ? 9_500 : 5_500;
                 // twelve pages of 1,000 characters; the edit at 5,500 is on page 6, in a block (a table) that starts at
@@ -1890,8 +1893,8 @@ describe('doc render controller', () => {
                     pages: Array.from({ length: 12 }, (_, index) => ({
                         pageWidth: 640,
                         pageHeight: 900,
-                        st: placeholders ? -1 : index * 1_000,
-                        ed: placeholders ? -1 : index * 1_000 + 999,
+                        st: placeholders === 'middle' ? (index === 0 || index === 11 ? index * 1_000 : -1) : placeholders ? -1 : index * 1_000,
+                        ed: placeholders === 'middle' ? (index === 0 || index === 11 ? index * 1_000 + 999 : -1) : placeholders ? -1 : index * 1_000 + 999,
                         skeDrawings: new Map(),
                         skeTables: new Map(),
                     })),
