@@ -2274,6 +2274,9 @@ export class DocumentSkeleton extends Skeleton {
             return null;
         }
         const fromRow = plan == null && rowStart?.entry != null && rowStart.pageIndex === startPageIndex ? rowStart : null;
+        if (rowStart != null && fromRow == null && plan == null) {
+            this._editStartRefusal = rowStart.plan != null ? 'first page without a clean start or lines' : 'a clean start of the map nearer';
+        }
         const entry = fromRow?.entry ?? map.pages[startPageIndex];
         const start = fromRow?.entry?.start ?? entry.start!;
         const viewModel = this.getViewModel();
@@ -2388,9 +2391,14 @@ export class DocumentSkeleton extends Skeleton {
         /** A start on the first page of the table: the lines before the table there, finished. */
         prefixLines?: IDocumentSkeletonLine[];
     } | null {
+        const refuse = (reason: string) => {
+            this._editStartRefusal = reason;
+            return null;
+        };
+        this._editStartRefusal = null;
         const states = getBodyBlockStates(previous);
         if (states == null || !this._allowsCleanStarts(previous)) {
-            return null;
+            return refuse('no clean starts');
         }
         const offset = invalidation.oldStart;
         const viewModel = this.getViewModel();
@@ -2400,27 +2408,31 @@ export class DocumentSkeleton extends Skeleton {
         const tableNode = entry?.block.children[0];
         const tableSource = tableNode == null ? null : viewModel.getTableByStartIndex(tableNode.startIndex)?.tableSource;
         if (entry == null || tableNode == null || tableSource == null || tableSource.textWrap === TableTextWrapType.WRAP) {
-            return null;
+            return refuse('not in a table of the body');
         }
         const row = tableNode.children.findIndex((rowNode) => rowNode.startIndex <= offset && offset <= rowNode.endIndex);
         const recorded = states.tableRows.get(tableNode.startIndex)?.get(row);
         const blockState = states.blocks.get(entry.block.startIndex);
         if (row < 0 || recorded == null || blockState == null || recorded.opening > 0 || recorded.keptWithParagraph ||
             invalidation.oldStart < tableNode.children[row].startIndex) {
-            return null;
+            return refuse(row < 0 || invalidation.oldStart < (tableNode.children[row]?.startIndex ?? 0) ? 'not in a row' : 'row state');
         }
         // Merged rows, lists in the cells and rows kept with the next one carry state across rows that the start does
         // not write down.
         const paragraphs = viewModel.getBody()?.paragraphs ?? [];
         const rowLists = states.tableRowLists.get(tableNode.startIndex)?.get(row);
-        if (tableSource.tableRows.some((item) => item.tableCells.some((cell) => (cell.rowSpan ?? 1) > 1)) ||
-            (rowLists == null && paragraphs.some((paragraph) => paragraph.startIndex > tableNode.startIndex && paragraph.startIndex < tableNode.endIndex && paragraph.bullet != null)) ||
-            tableNode.children.some((rowNode) => {
-                const first = rowNode.children[0]?.children[0]?.children[0];
-                return first?.nodeType === DataStreamTreeNodeType.PARAGRAPH &&
-                    viewModel.getParagraph(first.endIndex)?.paragraphStyle?.keepNext === BooleanNumber.TRUE;
-            })) {
-            return null;
+        if (tableSource.tableRows.some((item) => item.tableCells.some((cell) => (cell.rowSpan ?? 1) > 1))) {
+            return refuse('merged rows');
+        }
+        if (rowLists == null && paragraphs.some((paragraph) => paragraph.startIndex > tableNode.startIndex && paragraph.startIndex < tableNode.endIndex && paragraph.bullet != null)) {
+            return refuse('lists without counters');
+        }
+        if (tableNode.children.some((rowNode) => {
+            const first = rowNode.children[0]?.children[0]?.children[0];
+            return first?.nodeType === DataStreamTreeNodeType.PARAGRAPH &&
+                viewModel.getParagraph(first.endIndex)?.paragraphStyle?.keepNext === BooleanNumber.TRUE;
+        })) {
+            return refuse('rows kept with the next');
         }
         // The pages of the table in the layout before, and the slice the row first shows in.
         const sliceOf = (page: IDocumentSkeletonPage) => [...page.skeTables.values()].find((slice) => getTableIdAndSliceIndex(slice.tableId).tableId === tableSource.tableId);
@@ -2436,16 +2448,16 @@ export class DocumentSkeleton extends Skeleton {
         const before = previous.pages[pageIndex - 1];
         const slice = page == null ? undefined : sliceOf(page);
         if (tablePage < 0 || page == null || before == null || slice == null || pageIndex < tablePage) {
-            return null;
+            return refuse('no page of the row');
         }
         const sliceIndex = getTableIdAndSliceIndex(slice.tableId).sliceIndex;
         const opensPage = sliceIndex === recorded.sliceIndex + 1;
         if (!opensPage && sliceIndex !== recorded.sliceIndex) {
-            return null;
+            return refuse('slice');
         }
         const firstPage = pageIndex === tablePage;
         if (firstPage && (opensPage || sliceIndex !== 0 || recorded.room <= 0 || !recorded.precomputed)) {
-            return null;
+            return refuse('first page');
         }
         // The page holds nothing before the table, one section and no drawing of the body; nothing goes on to it from
         // the page before but the table, no note either. Its notes are those of the row of the edit and of the rows after
@@ -2458,19 +2470,28 @@ export class DocumentSkeleton extends Skeleton {
             (target.noteDecorations ?? []).every((decoration) => decoration.kind === 'separator');
         // On the first page of the table, the blocks before it are laid out from the start of the page (tablePlan): the
         // page must be a clean start of the map, which _prepareCleanEditStart checks.
-        if (
-            (!firstPage && slice.top > 0.001) || page.sections.length !== 1 || page.skeDrawings.size > 0 || page.isLayoutPlaceholder ||
-            hasMovedLines(page) || hasMovedLines(before) || (opensPage ? !noNotes(page) || !noNotes(before) : !ownNotes(page)) ||
-            (!firstPage && page.sections.some((section) => section.columns.some((column) => column.lines.some((line) => line.top < slice.top + slice.height - 0.001 && line.st < tableNode.startIndex))))
-        ) {
-            return null;
+        if (page.sections.length !== 1 || page.isLayoutPlaceholder) {
+            return refuse('page');
+        }
+        if (page.skeDrawings.size > 0) {
+            return refuse('drawings');
+        }
+        if (hasMovedLines(page) || hasMovedLines(before)) {
+            return refuse('moved lines');
+        }
+        if (opensPage ? !noNotes(page) || !noNotes(before) : !ownNotes(page)) {
+            return refuse(opensPage ? 'notes (row opens the page)' : (page.notes ?? []).some((note) => note.continued) ? 'continued notes' : 'notes of the rows before');
+        }
+        if ((!firstPage && slice.top > 0.001) ||
+            (!firstPage && page.sections.some((section) => section.columns.some((column) => column.lines.some((line) => line.top < slice.top + slice.height - 0.001 && line.st < tableNode.startIndex))))) {
+            return refuse('content before the table');
         }
         let sliceRows: IDocumentSkeletonRow[] | undefined;
         if (!opensPage) {
             // the rows of the slice before the row of the edit, finished by the layout before: copies of them
             const kept = slice.rows.slice(0, slice.rows.findIndex((item) => !item.isRepeatRow && item.index === row));
             if (kept.length !== recorded.sliceRows || kept.some((item) => !item.isRepeatRow && item.index >= row)) {
-                return null;
+                return refuse('rows of the slice');
             }
             const holder = clonePageFlowForPublish({
                 ...page,
@@ -3596,6 +3617,13 @@ export class DocumentSkeleton extends Skeleton {
             index++;
         }
         return index;
+    }
+
+    /** Why the last layout of an edit in a table did not start at the row of the edit (_findEditRowStart); for the benches. */
+    private _editStartRefusal: string | null = null;
+
+    getEditStartRefusal(): string | null {
+        return this._editStartRefusal;
     }
 
     private _findPublishablePriorityPageIndex(state: IIncrementalLayoutState): number {
