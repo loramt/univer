@@ -48,7 +48,7 @@ import {
     shouldAllowImportedTableMarginOverflow,
 } from '../../document-compatibility';
 import { DataStreamTreeNode } from '../../view-model/data-stream-tree-node';
-import { recordTableRowLists, recordTableRowStart } from '../layout-map';
+import { recordTableRowLists, recordTableRowMeasure, recordTableRowStart } from '../layout-map';
 import { warnLayout } from '../layout-warnings';
 import {
     createNullCellPage,
@@ -89,6 +89,8 @@ export interface ITableSkeletonBuildState {
     currentRowHeight: number;
     mergedCellContentHeights: Map<string, number>;
     currentCellBuild: Nullable<ICellSkeletonBuildState>;
+    /** A cell of the current row breaks the page (hasPageBreak). */
+    currentRowPageBreak?: boolean;
 }
 
 export function startTableSkeletonBuild(
@@ -214,6 +216,7 @@ function _startUnslicedTableRow(state: ITableSkeletonBuildState, rowNode: DataSt
     state.currentColumnIndex = 0;
     state.currentRowLeft = getOmittedGridWidth(table, row, 'before');
     state.currentRowHeight = 0;
+    state.currentRowPageBreak = false;
 }
 
 function _stepUnslicedTableRow(state: ITableSkeletonBuildState): boolean {
@@ -289,6 +292,7 @@ function _appendUnslicedCell(state: ITableSkeletonBuildState, cellPageSkeletons:
     const cellPageSkeleton = cellPageSkeletons[0];
     if (cellPageSkeletons.slice(1).some((page) => page.isExplicitPageBreak === true)) {
         state.tableSkeleton.hasPageBreak = true;
+        state.currentRowPageBreak = true;
     }
     const pageHeight = Math.max(getCellPagesLayoutHeight(
         cellPageSkeletons,
@@ -332,6 +336,9 @@ function _finishUnslicedTableRow(state: ITableSkeletonBuildState): void {
     rowSkeleton.height = rowHeight;
     rowSkeleton.top = state.rowTop;
     state.rowTop += rowHeight;
+    if (state.curPage.type === DocumentSkeletonPageType.BODY && state.curPage.segmentId === '') {
+        recordTableRowMeasure(state.ctx, state.tableNode.startIndex, state.rowIndex, rowHeight, state.currentRowPageBreak === true);
+    }
     state.tableWidth = Math.max(state.tableWidth, state.currentRowLeft + getOmittedGridWidth(state.table, state.rowIndex, 'after'));
     state.rowIndex++;
     state.currentRowNode = null;
@@ -577,6 +584,13 @@ export interface ISlicedTableSkeletonBuildState {
     resumedPrecomputed?: { precomputed: boolean; pageBreak: boolean };
     /** The slice of the row's page holds the rows the layout before finished there, and is laid out (finishedTableRows). */
     keepsResumedSlice?: boolean;
+    /** A build started from a row of the first slice decided its first slice otherwise than the layout before. */
+    resumedMismatch?: boolean;
+    /**
+     * For a build that lays out the first slice of the table without measuring it whole: the height the rows measured
+     * whole must pass for the table to be laid out in slices (the room of the page), checked at the end.
+     */
+    wholeHeightAbove?: number;
     pendingCellBuild: Nullable<ICellSkeletonBuildState>;
     complete: boolean;
     result: Nullable<ISlicedTableSkeletonParams>;
@@ -1016,9 +1030,16 @@ function _finishResumedTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState
     if (laid.length > 0) {
         updateTableSkeletonsPosition(state.createCache, state.curPage, laid, state.table, state.sectionBreakConfig);
         laid.forEach((slice, index) => {
-            slice.tableId = getTableSliceId(state.table.tableId, first + index);
-            applyTableOuterBorderSpacing(slice, state.sectionBreakConfig, true, index < laid.length - 1);
+            slice.tableId = first + index === 0 && state.skeTables.length === 1 ? state.table.tableId : getTableSliceId(state.table.tableId, first + index);
+            applyTableOuterBorderSpacing(slice, state.sectionBreakConfig, first + index > 0, index < laid.length - 1);
         });
+    }
+    if (first === 0) {
+        // The first slice, on the page of the table: as createTableSkeletons decides it, on that page when it fits what
+        // is left of it, and not with its heading rows alone. A build that would decide otherwise does not hold.
+        const fromCurrentPage = state.room !== 0 && state.createCache.fromCurrentPage !== false && laid.length > 0 &&
+            !endsPastRoom(laid[0].height, state.availableHeight);
+        state.resumedMismatch = !fromCurrentPage || leavesHeadingRowsAlone(state.table, laid, state.curPage, state.availableHeight, state.sectionBreakConfig);
     }
     state.result = { skeTables: laid, fromCurrentPage: false };
     state.complete = true;

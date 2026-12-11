@@ -151,6 +151,8 @@ export interface IBodyBlockStates {
      * which is where the items of its cells are counted (createTableSkeleton, then its slices take them).
      */
     tableRowLists: Map<number, Map<number, Map<string, IParagraphList[][]>>>;
+    /** For each table of the body (by its start), each row measured whole: its height, and whether a cell breaks the page. */
+    tableRowMeasures: Map<number, Map<number, { height: number; pageBreak: boolean }>>;
     /** The pages of the PAGEREF bookmarks the pass laid the body out with (it may change them in place after). */
     references?: Map<string, IPageReference>;
 }
@@ -159,7 +161,7 @@ const bodyBlockStates = new WeakMap<IDocumentSkeletonCached, IBodyBlockStates>()
 
 /** Starts recording the state before each top-level block of the body that `ctx` lays out. */
 export function recordBodyBlockStates(ctx: ILayoutContext): void {
-    const states: IBodyBlockStates = { viewModel: ctx.viewModel, blocks: new Map(), tableRows: new Map(), tableRowLists: new Map() };
+    const states: IBodyBlockStates = { viewModel: ctx.viewModel, blocks: new Map(), tableRows: new Map(), tableRowLists: new Map(), tableRowMeasures: new Map() };
     bodyBlockStates.set(ctx.skeleton, states);
     ctx.bodyBlockStates = states;
 }
@@ -279,4 +281,18 @@ export function recordTableRowStart(ctx: ILayoutContext, tableStart: number, sta
         states.tableRows.set(tableStart, rows);
     }
     rows.set(start.row, start);
+}
+
+/** Records a row of a table of the body measured whole (IBodyBlockStates.tableRowMeasures). */
+export function recordTableRowMeasure(ctx: ILayoutContext, tableStart: number, row: number, height: number, pageBreak: boolean): void {
+    const states = ctx.bodyBlockStates;
+    if (states == null || states.viewModel !== ctx.viewModel) {
+        return;
+    }
+    let rows = states.tableRowMeasures.get(tableStart);
+    if (rows == null) {
+        rows = new Map();
+        states.tableRowMeasures.set(tableStart, rows);
+    }
+    rows.set(row, { height, pageBreak });
 }

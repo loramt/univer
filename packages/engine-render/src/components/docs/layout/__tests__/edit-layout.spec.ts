@@ -40,6 +40,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocumentViewModel } from '../../view-model/document-view-model';
 import { DocumentSkeleton, shiftPageCharacterOffsets } from '../doc-skeleton';
+import { getBodyBlockStates } from '../layout-map';
 import { FontCache } from '../shaping-engine/font-cache';
 
 const T = DataStreamTreeTokenType;
@@ -458,6 +459,47 @@ describe('the layout of an edit', () => {
             // layout finishes the pages after it)
             expect(pages.slice(0, rowPage - 1).every((page) => kept.has(page))).toBe(true);
             expect(kept.has(pages[rowPage])).toBe(false);
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
+    for (const [name, text, bullets] of [
+        ['a character', 'xyz ', false],
+        ['lines added', `more${P}more${P}`, false],
+        ['lines added, lists in the cells', `more${P}more${P}`, true],
+    ] as const) {
+        it(`lays out the table of an edit from its row on the page where the table starts under a paragraph (${name})`, () => {
+            // The page opens with a paragraph, the table starts under it, and its second row, the row of the edit, begins
+            // on that page: the layout starts at the paragraph and lays the table out from that row.
+            const base = withText(document(10, (row) => (row === 0 ? 2 : 15), 0, false, bullets), 60);
+            const { next: snapshot } = addLines(base, 'Before', 30);
+            const opening = snapshot.body!.paragraphs!.find((paragraph) => paragraph.startIndex === snapshot.body!.dataStream.indexOf(P, snapshot.body!.dataStream.indexOf('Before')))!;
+            opening.paragraphStyle = { ...opening.paragraphStyle, pageBreakBefore: BooleanNumber.TRUE };
+            const skeleton = skeletonOf(snapshot);
+            skeleton.calculate();
+            const tableStart = snapshot.body!.tables![0].startIndex;
+            const firstRow = getBodyBlockStates(skeleton.getSkeletonData()!)!.tableRowMeasures.get(tableStart)!.get(0);
+            const offset = snapshot.body!.dataStream.indexOf('r1l3');
+            const { next, invalidation } = insert(snapshot, offset, text);
+            for (let index = 0; index < text.length; index++) {
+                if (text[index] === P) {
+                    next.body!.paragraphs!.push({
+                        ...structuredClone(snapshot.body!.paragraphs![0]),
+                        startIndex: offset + index,
+                        paragraphId: `m-${index}`,
+                        ...(bullets ? { bullet: { listType: PresetListType.ORDER_LIST, listId: 'cells', nestingLevel: 0 } } : {}),
+                    });
+                }
+            }
+            next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+            edit(skeleton, next, invalidation);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            // the first row was not measured again
+            expect(getBodyBlockStates(skeleton.getSkeletonData()!)!.tableRowMeasures.get(tableStart)!.get(0)).toBe(firstRow);
             skeleton.dispose();
             fresh.dispose();
         });
