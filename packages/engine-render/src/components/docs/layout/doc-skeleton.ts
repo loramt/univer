@@ -4965,11 +4965,16 @@ export class DocumentSkeleton extends Skeleton {
                 state.priorityPageEnd,
                 state.invalidation?.newEnd ?? anchor
             );
-            return state.stableLaidOutThrough >= requiredOffset &&
-                state.ctx.skeleton.pages.length > Math.max(
-                    state.stablePageCount + 1,
-                    state.priorityPageIndex + 1
-                );
+            if (
+                state.stableLaidOutThrough < requiredOffset ||
+                state.ctx.skeleton.pages.length <= Math.max(state.stablePageCount + 1, state.priorityPageIndex + 1)
+            ) {
+                return false;
+            }
+            // The edit moved the caret onto a later page that is still laid out: publishing it would finalize it
+            // while lines still come onto it (the page ended after the lines it had, and the next one started there).
+            const anchorPageIndex = this._findPublishablePriorityPageIndex(state);
+            return anchorPageIndex < state.ctx.skeleton.pages.length - 1;
         }
 
         // A fresh Worker mount can resume at an anchor beyond the first page.
