@@ -590,7 +590,7 @@ describe('doc render controller', () => {
         skeleton.releaseLayout = vi.fn(() => order.push('release'));
         skeletonManager.recalculate.mockImplementation(() => {
             order.push('recalculate');
-            return skeleton;
+            return skeletonManager.getSkeleton();
         });
         controller.reRender('doc-unit', 12, { oldStart: 12, oldEnd: 12, newEnd: 13 });
         expect(layoutExecutorService.useWholeLayout).toHaveBeenCalledWith('doc-unit');
