@@ -699,6 +699,10 @@ describe('doc render controller', () => {
         internals._workerHandoffTimer = 1;
         expect(internals.isLayingOut()).toBe(true);
         internals._workerHandoffTimer = null;
+        // an edit the Worker has not laid out yet
+        (internals as unknown as { _pendingWorkerEditBatch: unknown })._pendingWorkerEditBatch = { anchor: 0 };
+        expect(internals.isLayingOut()).toBe(true);
+        (internals as unknown as { _pendingWorkerEditBatch: unknown })._pendingWorkerEditBatch = null;
         controller.dispose();
     });
 

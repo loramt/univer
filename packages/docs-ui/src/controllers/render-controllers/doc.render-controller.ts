@@ -743,7 +743,9 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         return this._layoutCoordinator.hasScheduledLayout() ||
             this._workerHandoffTimer != null ||
             this._pendingWorkerHandoff != null ||
-            this._pendingChangesetLayoutRequest != null;
+            this._pendingChangesetLayoutRequest != null ||
+            // an edit the Worker has not laid out yet (its window on the page may be complete before it starts)
+            this._pendingWorkerEditBatch != null;
     }
 
     async getLayoutMap(): Promise<IDocumentLayoutMap | null> {
