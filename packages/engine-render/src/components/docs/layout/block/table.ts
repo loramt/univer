@@ -1020,6 +1020,40 @@ function measureWholeTableRow(state: ISlicedTableSkeletonBuildState, row: number
     return rowSkeleton;
 }
 
+/** Whether a row is one the layout before finished (startTableSkeletonsBuildFromRow), and marks a copy of it as one. */
+export function isFinishedTableRow(row: IDocumentSkeletonRow): boolean {
+    return finishedTableRows.has(row);
+}
+
+export function markFinishedTableRow(row: IDocumentSkeletonRow): void {
+    finishedTableRows.add(row);
+}
+
+/** The first slice a build started from a row lays out (the slice of the row's page, or the one after it). */
+export function getResumedTableFirstSlice(state: ISlicedTableSkeletonBuildState): number {
+    return state.resumedSliceIndex! + (state.keepsResumedSlice ? 0 : 1);
+}
+
+/**
+ * Copies of the slices a build started from a row has laid out so far (`slices`, from getResumedTableFirstSlice),
+ * finished as its end finishes them, for a publication before it ends: the last of them is still laid out, the others
+ * are complete. False when the first slice would be decided otherwise than the layout before decided it.
+ */
+export function finishResumedTableSlicesPreview(state: ISlicedTableSkeletonBuildState, slices: IDocumentSkeletonTable[]): boolean {
+    const first = getResumedTableFirstSlice(state);
+    updateTableSkeletonsPosition(state.createCache, state.curPage, slices, state.table, state.sectionBreakConfig);
+    slices.forEach((slice, index) => {
+        slice.tableId = getTableSliceId(state.table.tableId, first + index);
+        applyTableOuterBorderSpacing(slice, state.sectionBreakConfig, first + index > 0, index < slices.length - 1);
+    });
+    if (first > 0) {
+        return true;
+    }
+    const fromCurrentPage = state.room !== 0 && state.createCache.fromCurrentPage !== false && slices.length > 1 &&
+        !endsPastRoom(slices[0].height, state.availableHeight);
+    return fromCurrentPage && !leavesHeadingRowsAlone(state.table, slices, state.curPage, state.availableHeight, state.sectionBreakConfig);
+}
+
 /**
  * The end of a build started from a row: its slices from the one after the row's page, or from the row's page when
  * the build started from the rows the layout before finished on it (keepsResumedSlice).

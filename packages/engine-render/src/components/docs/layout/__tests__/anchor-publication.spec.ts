@@ -164,6 +164,9 @@ describe('the page of the caret published before the layout of an edit ends', ()
                     progress = skeleton.stepIncrementalLayout(generation, 0, 1);
                 }
                 expect(progress.complete).toBe(false);
+                // the Worker publishes the page of the caret while the table that holds it is laid out
+                const building = (skeleton as unknown as { _activeLayout: { cleanStart?: { pendingRowBuild: unknown } } | null })._activeLayout?.cleanStart?.pendingRowBuild != null;
+                expect(building).toBe(!isolate && name === 'rows of the table on several pages');
                 const shown = skeleton.getSkeletonData()!.pages;
                 const fresh = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(next))), locale);
                 fresh.calculate();

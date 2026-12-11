@@ -102,7 +102,11 @@ import { dealWithSection, rollbackSectionPages } from './block/section';
 import {
     cachePrecomputedSlicedTableSkeletons,
     cachePrecomputedTableSkeleton,
+    finishResumedTableSlicesPreview,
+    getResumedTableFirstSlice,
     getTableIdAndSliceIndex,
+    isFinishedTableRow,
+    markFinishedTableRow,
     startTableSkeletonBuild,
     startTableSkeletonsBuild,
     startTableSkeletonsBuildFromRow,
@@ -504,6 +508,13 @@ interface IIncrementalLayoutState {
      * the pages before are those of that layout.
      */
     cleanStart?: ICleanEditStart;
+    /**
+     * The page of the caret published before the table that holds it is laid out to its end
+     * (_tryPublishTableCaretPage): the step that made it reports it as its publication.
+     */
+    tablePreviewPublished?: { publishedPageCount: number };
+    /** The row the table build of the start had reached when the page of the caret was last looked for. */
+    tablePreviewRow?: number;
     /**
      * The pass before of a layout laid out again for its fields, and the offsets of the body whose fields it may show
      * otherwise: the pass meets it after them, as a layout of an edit meets the layout before (_tryConvergeAtCleanStart).
@@ -3154,6 +3165,18 @@ export class DocumentSkeleton extends Skeleton {
             this._tryConvergeUnaffectedTail(state);
         }
 
+        const preview = state.tablePreviewPublished;
+        if (preview != null) {
+            // the page of the caret, published while its table is laid out (_tryPublishTableCaretPage)
+            state.tablePreviewPublished = undefined;
+            this._dirty$.next(true);
+            state.publicationRevision++;
+            const previewProgress = this._getLayoutProgress(state, true, true);
+            previewProgress.publishedPageCount = preview.publishedPageCount;
+            this._layoutProgress$.next(previewProgress);
+            return previewProgress;
+        }
+
         const anchorReady = this._isPriorityAnchorReady(state);
         const pageCount = state.ctx.skeleton.pages.length;
         const shouldPublishPriority = state.priorityAnchor != null && anchorReady && !state.anchorPublished;
@@ -5741,7 +5764,12 @@ export class DocumentSkeleton extends Skeleton {
         if (state.cleanStart?.pendingRowBuild != null) {
             // An edit that starts between two rows of a table: its slices from that row first.
             const build = state.cleanStart.pendingRowBuild;
-            if (stepTableSkeletonsBuild(build)) {
+            const complete = stepTableSkeletonsBuild(build);
+            if (!complete && build.rowIndex !== state.tablePreviewRow) {
+                state.tablePreviewRow = build.rowIndex;
+                this._tryPublishTableCaretPage(state, build);
+            }
+            if (complete) {
                 state.cleanStart.pendingRowBuild = null;
                 if (!build.result?.skeTables.length || !this._resumedTableBuildHolds(build)) {
                     this._restartWholeLayout(state);
@@ -6497,6 +6525,120 @@ export class DocumentSkeleton extends Skeleton {
         state.sectionIndex = ctx.viewModel.getChildren().length;
         this._finishIncrementalLayout(state);
         return true;
+    }
+
+    /**
+     * Publishes the page of the caret while the table that holds it is laid out, in the Worker (shared publications):
+     * once the slice of the caret is complete (a later slice is laid out), the slices laid out so far are placed on the
+     * pages, as the block of the table places them, on a copy of the layout that is then dropped, and the pages up to the
+     * caret's are published, those after it as placeholders. The slice of the caret is the one the table ends with when
+     * the rows after it are those of the layout before: the width of the table is the one the layout before had, and the
+     * rows measured whole (those of the layout before for the rows not measured yet) decide the table as before. The end
+     * of the layout publishes those pages again (they are other objects: checkRevisedPages).
+     */
+    private _tryPublishTableCaretPage(state: IIncrementalLayoutState, build: ISlicedTableSkeletonBuildState): void {
+        const { ctx } = state;
+        const anchor = state.priorityAnchor;
+        const previous = state.publicationBaseSkeleton;
+        const sectionNode = ctx.viewModel.getChildren()[state.sectionIndex];
+        const config = state.sectionBreakConfig;
+        if (
+            anchor == null || state.anchorPublished || this._isolateIncrementalPublications || state.mode !== 'paginated' ||
+            ctx.fieldCountCandidates != null || previous == null || sectionNode == null || config == null ||
+            sectionNode.children[state.paragraphIndex]?.children[0] !== build.tableNode
+        ) {
+            return;
+        }
+        const first = getResumedTableFirstSlice(build);
+        const built = build.skeTables.slice(first);
+        if (built.length < 2) {
+            return;
+        }
+        const holds = (lines: IDocumentSkeletonLine[]) => lines.some((line) => line.st <= anchor && anchor <= line.ed);
+        const cellHolds = (cell: IDocumentSkeletonPage): boolean => cell.sections.some((section) => section.columns.some((column) => holds(column.lines))) ||
+            [...cell.skeTables.values()].some((table) => table.rows.some((row) => row.cells.some(cellHolds)));
+        const caretSlice = built.slice(0, -1).findIndex((slice) => slice.rows.some((row) => !row.isRepeatRow && row.cells.some(cellHolds)));
+        if (caretSlice < 0) {
+            return;
+        }
+        // the rows measured whole decide the table as before (the rows not measured yet are those of the layout before)
+        if (!this._resumedTableBuildHolds(build)) {
+            return;
+        }
+        const oldSlice = previous.pages.flatMap((page) => [...page.skeTables.values()])
+            .find((slice) => getTableIdAndSliceIndex(slice.tableId).tableId === build.table.tableId);
+        // copies of the slices laid out, the rows the layout before finished marked as such
+        const holder = clonePageFlowForPublish({
+            ...build.curPage,
+            sections: [],
+            skeDrawings: new Map(),
+            skeColumnGroups: new Map(),
+            skeTables: new Map(built.map((slice, index) => [String(index), slice])),
+        });
+        const slices = [...holder.skeTables.values()];
+        slices.forEach((slice, index) => slice.rows.forEach((row, rowIndex) => {
+            if (isFinishedTableRow(built[index].rows[rowIndex])) {
+                markFinishedTableRow(row);
+            }
+        }));
+        if (!finishResumedTableSlicesPreview(build, slices) || oldSlice == null || slices.some((slice) => slice.width !== oldSlice.width)) {
+            return;
+        }
+        // the slices placed as the block of the table places them, on a copy of the layout
+        const curPage = getLastPage(ctx.skeleton.pages);
+        if (curPage == null) {
+            return;
+        }
+        const checkpoint = this._captureIncrementalParagraphCheckpoint(ctx, curPage);
+        const resumed = ctx.resumeTableSlices;
+        let pages: IDocumentSkeletonPage[] = [];
+        try {
+            ctx.resumeTableSlices = { tableStart: build.tableNode.startIndex, slices };
+            const result = dealWithSection(ctx, ctx.viewModel, sectionNode, curPage, config, null, {
+                startParagraphIndex: state.paragraphIndex,
+                maxParagraphs: 1,
+            });
+            pages = [...ctx.skeleton.pages.slice(checkpoint.pageIndex), ...result.pages.filter((page) => !ctx.skeleton.pages.includes(page))];
+        } catch {
+            pages = [];
+        } finally {
+            ctx.resumeTableSlices = resumed;
+        }
+        const dirty = ctx.isDirty;
+        const caretIndex = checkpoint.pageIndex + caretSlice;
+        const laid = pages.slice(0, caretSlice + 1);
+        const before = ctx.skeleton.pages[checkpoint.pageIndex - 1];
+        this._restoreIncrementalParagraphCheckpoint(ctx, checkpoint);
+        if (dirty || laid.length !== caretSlice + 1 || pages.length < caretSlice + 2 || before == null) {
+            return;
+        }
+        // the pages as a publication finishes them: their offsets, and the borders of their paragraphs
+        const copies = laid.map(clonePageFlowForPublish);
+        updateBlockIndex(copies, before.ed, ctx.docsConfig.documentCompatibilityPolicy);
+        updateInlineDrawingCoordsAndBorder(ctx, copies);
+        updateParagraphBorders(ctx, [clonePageFlowForPublish(before), ...copies], copies);
+        if (!copies[caretSlice].sections.some((section) => section.columns.some((column) => holds(column.lines))) &&
+            ![...copies[caretSlice].skeTables.values()].some((table) => table.rows.some((row) => row.cells.some(cellHolds)))) {
+            return;
+        }
+        const published: IDocumentSkeletonCached = {
+            ...ctx.skeleton,
+            pages: [
+                ...ctx.skeleton.pages.slice(0, checkpoint.pageIndex),
+                ...copies,
+                ...previous.pages.slice(caretIndex + 1).map(clonePageLayoutPlaceholderForPublish),
+            ],
+        };
+        setPageParent(copies, published);
+        this._skeletonData = published;
+        state.anchorPublished = true;
+        state.tablePreviewPublished = { publishedPageCount: caretIndex + 1 };
+        state.lastPublishedPageCount = Math.max(state.lastPublishedPageCount, caretIndex + 1);
+        // the end of the layout publishes again the pages it lays out otherwise (they are other objects)
+        state.publishedSignatures ??= new Map();
+        copies.forEach((page, offset) => {
+            state.publishedSignatures!.set(checkpoint.pageIndex + offset, { page, signature: getPageContentSignature(page) });
+        });
     }
 
     /**
