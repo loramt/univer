@@ -1042,6 +1042,11 @@ function hasSamePagePrefix(page: IDocumentSkeletonPage, pageStart: number, old: 
     if (lines.length === 0 || oldLines.length < lines.length || oldLines[lines.length - 1].paragraphIndex >= oldBlockStart + delta) {
         return false;
     }
+    // the borders of a paragraph join those of the paragraph before it when they are the same (updateParagraphBorders):
+    // a block with borders, or under a line with borders, is not met there, as a page that begins with one is not
+    if (oldLines[lines.length - 1].paragraphBorders != null || oldLines[lines.length]?.paragraphBorders != null) {
+        return false;
+    }
     if (!lines.every((line, index) => isSameLayoutValue(line, oldLines[index]))) {
         return false;
     }

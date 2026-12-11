@@ -563,6 +563,38 @@ describe('the layout of an edit', () => {
         });
     }
 
+    for (const bordered of [false, true]) {
+        it(`meets the layout before at a block under its table only without borders that join (${bordered ? 'borders' : 'no borders'})`, () => {
+            // The paragraph after the table, and the one after it, with the same borders: they join (updateParagraphBorders),
+            // and the paragraph is not met there, as a page that begins with a paragraph with borders is no clean start.
+            const snapshot = withText(document(12, (row) => (row === 11 ? 4 : 15)), 60);
+            if (bordered) {
+                const border = { color: { rgb: '#000000' }, width: { v: 1 }, dashStyle: 1, padding: { v: 1 } };
+                const stream = snapshot.body!.dataStream;
+                for (const end of [stream.indexOf(P, stream.indexOf('After')), stream.indexOf(P, stream.indexOf('line 0 of'))]) {
+                    const paragraph = snapshot.body!.paragraphs!.find((item) => item.startIndex === end)!;
+                    paragraph.paragraphStyle = { ...paragraph.paragraphStyle, borderTop: border, borderBottom: border, borderLeft: border, borderRight: border } as typeof paragraph.paragraphStyle;
+                }
+            }
+            const skeleton = skeletonOf(snapshot);
+            skeleton.calculate();
+            const after = snapshot.body!.dataStream.indexOf('After');
+            const kept = new Set(skeleton.getSkeletonData()!.pages);
+            const offset = snapshot.body!.dataStream.indexOf('r10l2');
+            const { next, invalidation } = insert(snapshot, offset, 'xyz ');
+            edit(skeleton, next, invalidation);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            expect(normalize(pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            const tableEnd = pages.findIndex((page) => page.st <= after + 4 && after + 4 <= page.ed);
+            expect(kept.has(pages[tableEnd])).toBe(!bordered);
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
     it('ends as calculate() after a row inserted in a table of many pages', () => {
         const snapshot = withText(document(60, (row) => 1 + (row % 2)), 120);
         const skeleton = skeletonOf(snapshot);
