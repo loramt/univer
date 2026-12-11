@@ -132,6 +132,7 @@ import { projectDocumentReferenceLayout } from './reference-layout-projection';
 import { FontCache } from './shaping-engine/font-cache';
 import { layoutStoriesForFieldRetry, StoryRelayout } from './story-relayout';
 import {
+    getDrawingAnchorClearCount,
     getLastLine,
     getLastNotFullColumnInfo,
     getLastPage,
@@ -141,6 +142,7 @@ import {
     resetContext,
     setPageParent,
     updateBlockIndex,
+    updateInlineDrawingCoords,
     updateInlineDrawingCoordsAndBorder,
     updateParagraphBorders,
 } from './tools';
@@ -514,6 +516,8 @@ interface IInteractionWindowResume {
 
 interface IIncrementalParagraphCheckpoint {
     pageIndex: number;
+    /** How many times a layout had cleared the anchors of the drawings when the checkpoint was taken. */
+    drawingAnchorClears: number;
     page: IDocumentSkeletonPage;
     /** The page the checkpoint copied: the pages that show a story record it, and the copy replaces it. */
     source: IDocumentSkeletonPage;
@@ -941,11 +945,23 @@ function clonePageLayoutPlaceholderForPublish(source: IDocumentSkeletonPage): ID
     };
 }
 
+/**
+ * A copy of a page whose offsets will be shifted by an edit: it has its own notes, so that shifting their references
+ * does not shift those of the page it copies (each publication of the page shifted them again).
+ */
+function clonePageFlowForShift(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
+    const page = clonePageFlowForPublish(source);
+    if (source.notes != null) {
+        page.notes = source.notes.map((note) => ({ ...note }));
+    }
+    return page;
+}
+
 function clonePageLayoutPreviewForPublish(
     source: IDocumentSkeletonPage,
     mutationDelta: number
 ): IDocumentSkeletonPage {
-    const preview = clonePageFlowForPublish(source);
+    const preview = clonePageFlowForShift(source);
     preview.isLayoutPlaceholder = true;
     shiftPageCharacterOffsets(preview, mutationDelta);
     return preview;
@@ -1912,6 +1928,7 @@ export class DocumentSkeleton extends Skeleton {
                 !(previous.pages[pageIndex].noteDecorations?.length)
             ) {
                 this._prepareEditFields(pageStart.ctx, previous.pages.slice(0, pageIndex));
+                this._copyBodyBlockStates(previous, pageStart.ctx, pageStart.laidOutThrough + 1);
                 incrementalStart = pageStart;
                 cleanStart = {
                     ...cleanStart,
@@ -1930,8 +1947,13 @@ export class DocumentSkeleton extends Skeleton {
             );
             if (mode === 'paginated') {
                 // Every layout settles its fields as calculate() does, from a first layout's.
-                const kept = new Set(this._lastCompleteSkeletonData?.pages ?? []);
+                const previous = this._lastCompleteSkeletonData;
+                const kept = new Set(previous?.pages ?? []);
                 this._prepareEditFields(incrementalStart.ctx, incrementalStart.ctx.skeleton.pages.filter((page) => kept.has(page)));
+                if (previous != null && incrementalStart.laidOutThrough >= 0) {
+                    // the blocks before its start keep the states the layout before wrote down for them
+                    this._copyBodyBlockStates(previous, incrementalStart.ctx, incrementalStart.laidOutThrough + 1);
+                }
             }
         }
         // A layout of the whole document, as calculate() makes it, records the pages that show a story: when the
@@ -2153,20 +2175,7 @@ export class DocumentSkeleton extends Skeleton {
                 : [{ paragraph: (paragraphs.get(level[0]) ?? { startIndex: level[0] }) as IParagraphList['paragraph'], bullet: JSON.parse(JSON.stringify(level[1])) }]));
         }
         // The states the layout before wrote down for the blocks before the start: the map of the edited document.
-        const previousStates = getBodyBlockStates(previous);
-        if (previousStates != null && ctx.bodyBlockStates != null) {
-            for (const [offset, state] of previousStates.blocks) {
-                if (offset < blockNode.startIndex) {
-                    ctx.bodyBlockStates.blocks.set(offset, state);
-                }
-            }
-            for (const [offset, rows] of previousStates.tableRows) {
-                if (offset < blockStart || (start.tableRow != null && offset === blockStart)) {
-                    ctx.bodyBlockStates.tableRows.set(offset, new Map(rows));
-                }
-            }
-            ctx.bodyBlockStates.references = previousStates.references;
-        }
+        this._copyBodyBlockStates(previous, ctx, blockNode.startIndex, start.tableRow != null ? blockStart : undefined);
         ctx.skeleton.pages.push(...prefix);
         const sectionBreakConfig = prepareSectionBreakConfig(ctx, start.section);
         sectionBreakConfig.pageNumberStart = start.pageNumberStart;
@@ -2415,7 +2424,7 @@ export class DocumentSkeleton extends Skeleton {
             if (page.st < invalidation.oldEnd) {
                 return clonePageLayoutPlaceholderForPublish(page);
             }
-            const retainedPage = clonePageFlowForPublish(page);
+            const retainedPage = clonePageFlowForShift(page);
             shiftPageCharacterOffsets(retainedPage, invalidation.newEnd - invalidation.oldEnd);
             return retainedPage;
         });
@@ -2762,13 +2771,14 @@ export class DocumentSkeleton extends Skeleton {
             target.skeFooters.set(key, value);
         }
         for (const [key, value] of source.skeListLevel ?? []) {
-            target.skeListLevel?.set(
-                key,
-                Array.from(
-                    value,
-                    (level) => (level ?? []).filter(({ paragraph }) => paragraph.startIndex < endIndexExclusive)
-                )
+            const levels = Array.from(
+                value,
+                (level) => (level ?? []).filter(({ paragraph }) => paragraph.startIndex < endIndexExclusive)
             );
+            // a list none of whose paragraphs comes before is not counted yet, as in a first layout
+            if (levels.some((level) => level.length > 0)) {
+                target.skeListLevel?.set(key, levels);
+            }
         }
         for (const [key, value] of source.drawingAnchor ?? []) {
             target.drawingAnchor?.set(key, new Map(
@@ -3135,7 +3145,7 @@ export class DocumentSkeleton extends Skeleton {
         const retainedInteractionPages = canRetainInteractionPages
             ? interactionPageSources
                 .map((page) => {
-                    const retainedPage = clonePageFlowForPublish(page);
+                    const retainedPage = clonePageFlowForShift(page);
                     shiftPageCharacterOffsets(retainedPage, mutationDelta);
                     return retainedPage;
                 })
@@ -5206,8 +5216,14 @@ export class DocumentSkeleton extends Skeleton {
             return true;
         }
 
-        if (state.interactionPageComplete) {
+        if (state.interactionPageComplete || state.anchorPublished) {
             return true;
+        }
+
+        // A pass laid out again for its fields publishes nothing before its end (_stepIncrementalLayout): looking
+        // for the page of the anchor in it, at every slice, finalized copies of all its pages again and again.
+        if (state.ctx.fieldCountCandidates != null) {
+            return false;
         }
 
         if (state.mode === 'continuous') {
@@ -5292,7 +5308,7 @@ export class DocumentSkeleton extends Skeleton {
             return false;
         }
 
-        const shiftedPreviousPage = clonePageFlowForPublish(candidate.previousPage);
+        const shiftedPreviousPage = clonePageFlowForShift(candidate.previousPage);
         shiftPageCharacterOffsets(
             shiftedPreviousPage,
             candidate.pageEnd - getLastBodyFlowCharIndex(candidate.previousPage)
@@ -5567,7 +5583,13 @@ export class DocumentSkeleton extends Skeleton {
                 const lists = checkpoint.listsAtDefer === getListLevelSignature(checkpoint.skeListLevel)
                     ? new Map([...ctx.skeletonResourceReference.skeListLevel ?? []].map(([key, levels]) => [key, Array.from(levels, (level) => [...(level ?? [])])]))
                     : null;
+                const clearedAnchors = getDrawingAnchorClearCount(ctx.skeletonResourceReference.drawingAnchor) !== checkpoint.drawingAnchorClears;
                 this._restoreIncrementalParagraphCheckpoint(ctx, checkpoint);
+                if (clearedAnchors) {
+                    // calculate() lays the slices out inside the paragraph: a layout of a cell that cleared the
+                    // anchors of the drawings (resetContext) cleared them for the paragraphs before, and they stay so.
+                    ctx.skeletonResourceReference.drawingAnchor?.clear();
+                }
                 if (lists != null) {
                     const target = ctx.skeletonResourceReference.skeListLevel!;
                     target.clear();
@@ -5805,6 +5827,7 @@ export class DocumentSkeleton extends Skeleton {
         copyMovedLinesMark(currentPage, copy);
         return {
             pageIndex,
+            drawingAnchorClears: getDrawingAnchorClearCount(ctx.skeletonResourceReference.drawingAnchor),
             page: copy,
             source: currentPage,
             storyPageCreationCount: ctx.storyPageCreations?.length,
@@ -6189,6 +6212,28 @@ export class DocumentSkeleton extends Skeleton {
         return true;
     }
 
+    /**
+     * The states the layout before wrote down for the blocks before `end` (and for the rows of the table at
+     * `tableStart`, a start between two of its rows): those blocks keep them in the layout of an edit.
+     */
+    private _copyBodyBlockStates(previous: IDocumentSkeletonCached, ctx: ILayoutContext, end: number, tableStart?: number): void {
+        const previousStates = getBodyBlockStates(previous);
+        if (previousStates == null || ctx.bodyBlockStates == null) {
+            return;
+        }
+        for (const [offset, state] of previousStates.blocks) {
+            if (offset < end) {
+                ctx.bodyBlockStates.blocks.set(offset, state);
+            }
+        }
+        for (const [offset, rows] of previousStates.tableRows) {
+            if (offset < end || offset === tableStart) {
+                ctx.bodyBlockStates.tableRows.set(offset, new Map(rows));
+            }
+        }
+        ctx.bodyBlockStates.references = previousStates.references;
+    }
+
     /** Lays the document out again from its start, as a first layout (an edit whose clean start does not hold). */
     private _restartWholeLayout(state: IIncrementalLayoutState): void {
         const ctx = this._prepareLayoutContext();
@@ -6197,7 +6242,13 @@ export class DocumentSkeleton extends Skeleton {
         state.fieldRestartShownPageCount = Math.max(state.fieldRestartShownPageCount, state.lastPublishedPageCount);
         state.paginationRevision++;
         state.ctx = ctx;
+        state.fieldContext = undefined;
         state.cleanStart = undefined;
+        // as a first layout: no anchor to publish before the others, nothing of the layout before to meet
+        state.priorityAnchor = null;
+        state.priorityPageIndex = -1;
+        state.priorityPageEnd = null;
+        state.invalidation = null;
         state.sectionIndex = 0;
         state.paragraphIndex = 0;
         state.sectionInitialized = false;
@@ -6352,6 +6403,9 @@ export class DocumentSkeleton extends Skeleton {
             // As at the end of a pass of calculate(): every page has its offsets and inline drawings before the fields
             // are measured, and with the context that laid the body out.
             this._finalizePaginatedPagesForPublication(state, skeleton.pages.length);
+            // calculate() places the inline drawings once, with the anchors its pass ends with (a layout of a cell
+            // may have cleared them since, resetContext): the pages placed them as they were finalized.
+            updateInlineDrawingCoords(ctx, skeleton.pages);
         }
         // The fields of the stories and of the body, as calculate() settles them: when the stories keep their room
         // and drawings on every page, the body of this pass stays and only the stories are laid out again.

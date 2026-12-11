@@ -126,6 +126,12 @@ function insert(snapshot: IDocumentData, offset: number, text: string) {
     });
     shift(body.paragraphs);
     shift(body.sectionBreaks);
+    for (const range of body.customRanges ?? []) {
+        if (range.startIndex >= offset) {
+            range.startIndex += text.length;
+            range.endIndex += text.length;
+        }
+    }
     for (const table of body.tables ?? []) {
         if (table.startIndex >= offset) {
             table.startIndex += text.length;
@@ -394,6 +400,166 @@ describe('the layout of an edit', () => {
         expect([line.divides[1].st, line.divides[1].ed]).toEqual([st + 3, ed + 3]);
         skeleton.dispose();
     });
+
+    for (const [at, lines] of [['R1.0', 30], ['R3.0', 30], ['R3.0', 300]] as const) {
+        it(`costs no more than a layout of the edited document from its start when the edit moves pages of bookmarks (${lines} lines at ${at})`, () => {
+        // A table of contents whose PAGEREF fields show the pages of headings: lines added before the headings move
+        // them, and the end of the layout lays the document out again for the new pages, as calculate() does. That
+        // pass publishes nothing before its end; looking at every slice for the page of the anchor in it copied all
+        // its pages again and again.
+            const entries = 4;
+            let dataStream = '';
+            const customRanges: NonNullable<IDocumentData['body']>['customRanges'] = [];
+            for (let n = 1; n <= entries; n++) {
+                dataStream += `Capitolo ${n} `;
+                const start = dataStream.length;
+                dataStream += `${T.CUSTOM_RANGE_START}9${T.CUSTOM_RANGE_END}`;
+                customRanges.push({ rangeId: `field-${n}`, rangeType: CustomRangeType.FIELD, startIndex: start, endIndex: dataStream.length - 1, properties: { fieldType: 'PAGEREF', instruction: `PAGEREF _Toc${n} \\h` } });
+                dataStream += P;
+            }
+            for (let n = 1; n <= entries; n++) {
+                dataStream += Array.from({ length: 300 }, (_, k) => `R${n}.${k}${P}`).join('');
+                customRanges.push({ rangeId: `bookmark-${n}`, rangeType: CustomRangeType.BOOKMARK, startIndex: dataStream.length, endIndex: dataStream.length, properties: { name: `_Toc${n}` } });
+                dataStream += `Titolo ${n}${P}`;
+            }
+            dataStream += T.SECTION_BREAK;
+            const base = document(1, () => 1);
+            const snapshot: IDocumentData = {
+                ...base,
+                body: {
+                    dataStream,
+                    paragraphs: Array.from(dataStream).flatMap((token, startIndex) => token === P
+                        ? [{ startIndex, paragraphId: `p-${startIndex}`, paragraphStyle: base.body!.paragraphs![0].paragraphStyle }]
+                        : []),
+                    sectionBreaks: [{ startIndex: dataStream.length - 1, sectionId: 's' }],
+                    customRanges,
+                },
+                tableSource: {},
+            };
+            const layoutSteps = (skeleton: DocumentSkeleton, generation: number) => {
+                const started = performance.now();
+                let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+                for (let slice = 0; slice < 100_000 && !progress.complete; slice++) {
+                    progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+                }
+                expect(progress.complete).toBe(true);
+                return performance.now() - started;
+            };
+            const skeleton = skeletonOf(snapshot);
+            skeleton.calculate();
+            const offset = dataStream.indexOf(at);
+            const added = Array.from({ length: lines }, (_, line) => `added ${line}${P}`).join('');
+            const { next, invalidation } = insert(snapshot, offset, added);
+            next.body!.paragraphs!.push(...Array.from(added).flatMap((token, index) => token === P
+                ? [{ startIndex: offset + index, paragraphId: `a-${index}`, paragraphStyle: next.body!.paragraphs![0].paragraphStyle }]
+                : []));
+            next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+            skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+            const finishes = vi.spyOn(DocumentSkeleton.prototype as unknown as { _finishIncrementalLayout: () => void }, '_finishIncrementalLayout');
+            const advances = vi.spyOn(DocumentSkeleton.prototype as unknown as { _advanceIncrementalLayout: () => void }, '_advanceIncrementalLayout');
+            const editMs = layoutSteps(skeleton, skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: invalidation.newEnd, invalidation }));
+            const editPasses = finishes.mock.calls.length;
+            const editBlocks = advances.mock.calls.length;
+            finishes.mockClear();
+            advances.mockClear();
+            const scratch = skeletonOf(next);
+            const scratchMs = layoutSteps(scratch, scratch.startIncrementalLayout({ reason: 'initial' }));
+        // the passes and the blocks of a layout from the start of the edited document, and no more
+            expect(editPasses).toBeLessThanOrEqual(finishes.mock.calls.length);
+            expect(editBlocks).toBeLessThanOrEqual(advances.mock.calls.length);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getSkeletonData()!.pages.length).toBeGreaterThan(40);
+            expect(editMs).toBeLessThan(scratchMs * 1.5 + 200);
+            for (const target of [skeleton, scratch, fresh]) {
+                target.dispose();
+            }
+        });
+    }
+
+    it('keeps the note references of the pages it shows while the page lays an edit out (isolated publications)', () => {
+        // The page publishes copies of the pages of the layout before, their offsets shifted by the edit, until it
+        // has laid them out: the copies shared the notes of the pages they copy, and each publication shifted them.
+        const lines = Array.from({ length: 120 }, (_, line) => `line ${line}${line % 15 === 3 ? '\uFFFC' : ''}${P}`).join('');
+        const dataStream = `${lines}${T.SECTION_BREAK}`;
+        const references = Array.from(dataStream).flatMap((token, startIndex) => token === '\uFFFC' ? [startIndex] : []);
+        const base = document(1, () => 1);
+        const noteBody = `A note.${P}${T.SECTION_BREAK}`;
+        const snapshot: IDocumentData = {
+            ...base,
+            body: {
+                dataStream,
+                paragraphs: Array.from(dataStream).flatMap((token, startIndex) => token === P
+                    ? [{ startIndex, paragraphId: `p-${startIndex}`, paragraphStyle: base.body!.paragraphs![0].paragraphStyle }]
+                    : []),
+                sectionBreaks: [{ startIndex: dataStream.length - 1, sectionId: 's' }],
+                customRanges: references.map((startIndex, index) => ({ rangeId: `reference-${index}`, rangeType: CustomRangeType.FOOTNOTE, startIndex, endIndex: startIndex, wholeEntity: true, properties: { noteId: `note-${index}` } })),
+            },
+            tableSource: {},
+            notes: Object.fromEntries(references.map((_, index) => [`note-${index}`, {
+                type: 'footnote' as const,
+                noteId: `note-${index}`,
+                body: { dataStream: noteBody, paragraphs: [{ startIndex: noteBody.indexOf(P), paragraphId: `n-${index}` }], sectionBreaks: [{ startIndex: noteBody.length - 1, sectionId: `ns-${index}` }] },
+            }])),
+        } as IDocumentData;
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale);
+        skeleton.calculate();
+        expect(skeleton.getSkeletonData()!.pages.filter((page) => page.notes?.length).length).toBeGreaterThan(4);
+        const { next, invalidation } = insert(snapshot, 0, 'x');
+        for (const range of next.body!.customRanges ?? []) {
+            expect(range.startIndex).toBe(snapshot.body!.customRanges!.find((item) => item.rangeId === range.rangeId)!.startIndex + 1);
+        }
+        skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+        const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: 0, priorityAnchor: 1, invalidation, reuseUnaffectedTail: false });
+        let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+        for (let slice = 0; slice < 10_000 && !progress.complete; slice++) {
+            progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+        }
+        const fresh = skeletonOf(next);
+        fresh.calculate();
+        const notesOf = (target: DocumentSkeleton) => target.getSkeletonData()!.pages.map((page) => (page.notes ?? []).map((note) => note.referenceIndex));
+        expect(notesOf(skeleton)).toEqual(notesOf(fresh));
+        expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+        skeleton.dispose();
+        fresh.dispose();
+    });
+
+    for (const isolate of [false, true]) {
+        it(`gives the map of calculate() after an edit before every paragraph of a list (isolated: ${isolate})`, () => {
+            // The layout of an edit took the counters of the lists from the layout before, filtered to the paragraphs
+            // before it: a list all of whose paragraphs come after it showed as counted with nothing in it.
+            const base = withText(document(1, () => 1), 80);
+            let snapshot: IDocumentData = {
+                ...base,
+                body: {
+                    ...base.body!,
+                    paragraphs: base.body!.paragraphs!.map((paragraph, index, all) => index >= all.length - 30
+                        ? { ...paragraph, bullet: { listType: PresetListType.ORDER_LIST, listId: 'late', nestingLevel: 0 } }
+                        : paragraph),
+                },
+            };
+            const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale, { isolateIncrementalPublications: isolate });
+            skeleton.calculate();
+            // the first paragraph of the document, and the first of a page without tables (the page keeps its tail)
+            for (const offset of [0, skeleton.getSkeletonData()!.pages[3].st]) {
+                const { next, invalidation } = insert(snapshot, offset, 'x');
+                skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+                const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: offset + 1, invalidation, reuseUnaffectedTail: false });
+                let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+                for (let slice = 0; slice < 10_000 && !progress.complete; slice++) {
+                    progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+                }
+                const fresh = skeletonOf(next);
+                fresh.calculate();
+                expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+                expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+                fresh.dispose();
+                snapshot = next;
+            }
+            skeleton.dispose();
+        });
+    }
 
     it('ends as calculate() after edits one after the other, each started before the last one ended', () => {
         const snapshot = document(60, () => 1);
