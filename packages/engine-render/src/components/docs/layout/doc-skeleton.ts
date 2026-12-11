@@ -2605,10 +2605,13 @@ export class DocumentSkeleton extends Skeleton {
         const lists = serializeListState(counters ?? blockState.lists);
         // On the first page of the table, the lines of the blocks before it, as the layout before finished them: the
         // start without a clean start of the map there takes them (prefixLines). Notes they refer to would be notes of
-        // the page the table's notes do not see.
+        // the page the table's notes do not see. Only lines: a page that also holds the slice of another table, as one
+        // that ends at its top (the Mosaico, page 305), drawings or column groups, starts at the start of the map.
         let prefixLines: IDocumentSkeletonLine[] | undefined;
         const column = page.sections[0]?.columns[0];
-        if (firstPage && page.sections[0].columns.length === 1 && column != null) {
+        const onlyLines = page.skeDrawings.size === 0 && page.skeColumnGroups.size === 0 &&
+            [...page.skeTables.values()].every((slice) => getTableIdAndSliceIndex(slice.tableId).tableId === tableSource.tableId);
+        if (firstPage && onlyLines && page.sections[0].columns.length === 1 && column != null) {
             const before = column.lines.filter((line) => line.paragraphIndex < tableNode.startIndex);
             if ((page.notes ?? []).every((note) => note.referenceIndex >= tableNode.startIndex) &&
                 before.length > 0 && before.every((line, index) => column.lines[index] === line)) {

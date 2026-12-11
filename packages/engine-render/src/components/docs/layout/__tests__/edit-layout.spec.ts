@@ -530,6 +530,38 @@ describe('the layout of an edit', () => {
         });
     }
 
+    it('lays out the table of an edit from its row on the page that another table ends on, the tables in their order', () => {
+        // The Mosaico of Golden Group, page 305: a table ends at the top of the page, a paragraph follows, and the table
+        // of the edit starts under it, its row of the edit beginning on that page. The page is no clean start of the map:
+        // a start that took only the lines before the table of the edit lost the slice of the table before it.
+        const base = withText(document(4, (row) => (row === 0 ? 2 : 15)), 40);
+        const tableStart = base.body!.tables![0].startIndex;
+        const first = `${T.TABLE_START}${T.TABLE_ROW_START}${T.TABLE_CELL_START}${Array.from({ length: 14 }, (_, line) => `u0l${line}${P}`).join('')}${T.SECTION_BREAK}${T.TABLE_CELL_END}${T.TABLE_ROW_END}${T.TABLE_END}`;
+        const { next: snapshot } = insert(base, tableStart, `${first}Mid${P}`);
+        snapshot.body!.paragraphs!.push(...Array.from(`${first}Mid${P}`).flatMap((token, index) => token === P
+            ? [{ startIndex: tableStart + index, paragraphId: `u-${index}`, paragraphStyle: base.body!.paragraphs![0].paragraphStyle }]
+            : []));
+        snapshot.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+        snapshot.body!.tables = [{ tableId: 'u', startIndex: tableStart, endIndex: tableStart + first.length }, ...snapshot.body!.tables!];
+        snapshot.tableSource = { ...snapshot.tableSource, u: { ...structuredClone(snapshot.tableSource!.t), tableId: 'u', tableRows: [structuredClone(snapshot.tableSource!.t.tableRows[0])] } };
+        const skeleton = skeletonOf(snapshot);
+        skeleton.calculate();
+        const pages = skeleton.getSkeletonData()!.pages;
+        const offset = snapshot.body!.dataStream.indexOf('r1l3');
+        const page = pages.findIndex((item) => item.st <= offset && offset <= item.ed);
+        // the page holds the end of the first table and the start of the table of the edit, and is no clean start
+        expect([...pages[page].skeTables.keys()].map((id) => id.split('#-#')[0])).toEqual(['u', 't']);
+        expect(skeleton.getLayoutMap()!.pages[page].start).toBeUndefined();
+        const { next, invalidation } = insert(snapshot, offset, 'xyz ');
+        edit(skeleton, next, invalidation);
+        const fresh = skeletonOf(next);
+        fresh.calculate();
+        expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+        expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+        skeleton.dispose();
+        fresh.dispose();
+    });
+
     for (const [name, text] of [['a character', 'xyz ']] as const) {
         it(`meets the layout before under the table of an edit, at the block after it on its last page (${name})`, () => {
             // The table ends on a page with the paragraph after it: the paragraph, under the same content as before the
