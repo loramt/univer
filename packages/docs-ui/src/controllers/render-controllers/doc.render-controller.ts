@@ -287,6 +287,12 @@ function doesMutationScheduleLocalSelectionUpdate(
 }
 
 const EDIT_WORKER_RESUME_DELAY_MS = 150;
+/**
+ * How many pages before the page of an edit its window on the page may start (_startsFarFromEdit). Farther, the
+ * Worker lays the edit out alone: on the Mosaico a page of table costs the page about 25-30 ms of layout and tens of
+ * megabytes of short-lived objects.
+ */
+const FAR_EDIT_WINDOW_PAGES = 2;
 const MATERIALIZED_PAGE_WINDOW_SIZE = 5;
 
 function resolveMaterializedPageAxis(
@@ -864,6 +870,25 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             return;
         }
 
+        if (this._startsFarFromEdit(skeleton, options)) {
+            // The page has no start of its own near the edit (the pages around it come from the Worker): its window
+            // would be laid out from the start of the block that holds the edit, a long table pages before it
+            // (seconds of layout and gigabytes of short-lived objects on the page). The Worker lays the edit out at
+            // once and publishes the page of the caret.
+            this._layoutCoordinator.cancel();
+            this._scheduleWorkerLayout(
+                layoutRequestId,
+                unitId,
+                skeleton,
+                options,
+                workerOptions,
+                undefined,
+                mainThreadCallbacks,
+                preserveInactiveViewportAnchor
+            );
+            return;
+        }
+
         this._scheduleMainInteractionWindow(
             layoutRequestId,
             unitId,
@@ -874,6 +899,51 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             refreshMainSelection,
             preserveInactiveViewportAnchor
         );
+    }
+
+    /**
+     * Whether the window of an edit on the page would start more than FAR_EDIT_WINDOW_PAGES pages before the page of
+     * the edit: the block of the body that holds the edit (a table) begins that far before it. The pages are found by
+     * the offsets they keep, placeholders included.
+     */
+    private _startsFarFromEdit(skeleton: DocumentSkeleton, options: IDocLayoutScheduleOptions): boolean {
+        const invalidation = options.invalidation;
+        if (options.reason !== 'edit' || invalidation == null || this._context.unit.documentStyle.documentFlavor !== DocumentFlavor.TRADITIONAL) {
+            return false;
+        }
+        const offset = invalidation.oldStart;
+        let blockStart: number | null = null;
+        const sections = skeleton.getViewModel()?.getChildren?.();
+        if (!Array.isArray(sections)) {
+            return false;
+        }
+        for (const section of sections) {
+            if (offset < section.startIndex || offset > section.endIndex) {
+                continue;
+            }
+            const block = section.children.find((child) => child.startIndex <= offset && offset <= child.endIndex);
+            blockStart = block?.startIndex ?? null;
+            break;
+        }
+        const pages = skeleton.getSkeletonData()?.pages;
+        if (blockStart == null || pages == null) {
+            return false;
+        }
+        const pageOf = (at: number) => {
+            let found = -1;
+            for (let index = 0; index < pages.length; index++) {
+                const page = pages[index];
+                if (page.st >= 0 && page.st <= at) {
+                    found = index;
+                } else if (page.st > at) {
+                    break;
+                }
+            }
+            return found;
+        };
+        const editPage = pageOf(offset);
+        const startPage = pageOf(blockStart);
+        return editPage >= 0 && startPage >= 0 && editPage - startPage > FAR_EDIT_WINDOW_PAGES;
     }
 
     private _waitForConfiguredFonts(layoutRequestId: number): boolean {

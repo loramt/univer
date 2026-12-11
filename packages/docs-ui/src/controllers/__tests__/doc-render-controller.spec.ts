@@ -1868,6 +1868,61 @@ describe('doc render controller', () => {
         }
     });
 
+    it('hands an edit far from the start of its block to the Worker at once, and lays a near one out on the page', async () => {
+        vi.useFakeTimers();
+        try {
+            for (const [blockStart, far] of [[100, true], [1_900, false]] as const) {
+                // twelve pages of 1,000 characters; the edit at 5,500 is on page 6, in a block (a table) that starts at
+                // `blockStart`: on page 1, four pages before it, or on page 2... the same page for the second
+                const { commandCallbacks, controller, layoutExecutorService, skeletonManager } = createControllerFixture({
+                    useWorker: true,
+                    pages: Array.from({ length: 12 }, (_, index) => ({
+                        pageWidth: 640,
+                        pageHeight: 900,
+                        st: index * 1_000,
+                        ed: index * 1_000 + 999,
+                        skeDrawings: new Map(),
+                        skeTables: new Map(),
+                    })),
+                    layoutProgress: Array.from({ length: 3 }, () => ({
+                        complete: false,
+                        anchorReady: true,
+                        didPublishAnchor: true,
+                        interactionWindowComplete: true,
+                        elapsedTime: 1,
+                        pageCount: 12,
+                        publishedPageCount: 5,
+                    })),
+                });
+                const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+                const near = blockStart === 1_900 ? 5_100 : blockStart;
+                skeleton.getViewModel.mockReturnValue({
+                    getDataModel: vi.fn(() => ({ getSnapshot: vi.fn(() => ({ disabled: false })) })),
+                    getChildren: () => [{ startIndex: 0, endIndex: 11_999, children: [{ startIndex: near, endIndex: 9_000 }] }],
+                });
+                commandCallbacks[0]({
+                    id: RichTextEditingMutation.id,
+                    params: {
+                        unitId: 'doc-unit',
+                        textRanges: [{ startOffset: 5_501, endOffset: 5_501, collapsed: true, isActive: true }],
+                        actions: ['body', { et: 'text-x', e: [{ t: 'r', len: 5_500 }, { t: 'i', len: 1, body: { dataStream: 'x' } }] }],
+                    },
+                } satisfies ICommandInfo);
+                if (far) {
+                    // no window on the page, the Worker at once (no resume delay)
+                    expect(skeleton.startIncrementalLayout).not.toHaveBeenCalled();
+                    await vi.advanceTimersByTimeAsync(0);
+                    expect(layoutExecutorService.startLayout).toHaveBeenCalledTimes(1);
+                } else {
+                    expect(skeleton.startIncrementalLayout).toHaveBeenCalledWith(expect.objectContaining({ reason: 'edit' }));
+                }
+                controller.dispose();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('restarts the Worker handoff quiet window when the user keeps interacting', async () => {
         vi.useFakeTimers();
         try {
