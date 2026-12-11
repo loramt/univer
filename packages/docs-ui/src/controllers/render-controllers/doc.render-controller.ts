@@ -691,7 +691,8 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         priorityAnchor?: number,
         refreshMainSelection = true,
         preserveInactiveViewportAnchor = false,
-        deferForeground = false
+        deferForeground = false,
+        allowEcho = true
     ) {
         const docSkeletonManagerService = this._renderManagerService.getRenderUnitById(unitId)?.with(DocSkeletonManagerService);
         if (!docSkeletonManagerService) {
@@ -739,7 +740,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
 
         let echoed = false;
         let refused = false;
-        if (invalidation != null && !this._isImeComposing && !disabled) {
+        if (invalidation != null && allowEcho && !this._isImeComposing && !disabled) {
             // A character typed or deleted in a table cell is drawn in the next frame from the cell laid out again
             // (DocumentSkeleton.echoTextEdit), while the layout of the edit, which may start from far before it, runs.
             const echo = skeleton.echoTextEdit?.(invalidation);
@@ -2212,7 +2213,10 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                 priorityAnchor,
                 !hasPendingLocalSelectionUpdate,
                 isRemoteMutation,
-                Array.isArray(params.actions) && params.actions.length > 0 && bodyRanges.length === 0 && invalidation == null
+                Array.isArray(params.actions) && params.actions.length > 0 && bodyRanges.length === 0 && invalidation == null,
+                // the edits of a composition (IME, dead keys), its commit included, and the remote ones have no echo:
+                // the composition draws its text itself
+                params.isCompositionEnd === undefined && !isRemoteMutation
             );
         }));
     }

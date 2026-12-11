@@ -599,6 +599,35 @@ describe('doc render controller', () => {
         controller.dispose();
     });
 
+    it('gives no echo to the commit of a composition (a dead key on a Mac) nor to a remote edit, after the composition ends', () => {
+        const { commandCallbacks, compositionEnd$, compositionStart$, controller, skeletonManager } = createControllerFixture({ supportsIncrementalLayout: true });
+        const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+        skeleton.echoTextEdit = vi.fn(() => ({ applied: true, reason: '' }));
+        const edit = (at: number, extra: Record<string, unknown> = {}, options?: Record<string, unknown>) => (commandCallbacks[0] as (command: ICommandInfo, options?: unknown) => void)({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                textRanges: [{ startOffset: at + 1, endOffset: at + 1, collapsed: true, isActive: true }],
+                actions: ['body', { et: 'text-x', e: [{ t: 'r', len: at }, { t: 'i', len: 1, body: { dataStream: 'é' } }] }],
+                ...extra,
+            },
+        } as ICommandInfo, options);
+        // the dead key: its accent is marked text of the composition, then the composition ends and its commit (the
+        // accented letter, isCompositionEnd) arrives after the end
+        compositionStart$.next({});
+        edit(12, { isCompositionEnd: false });
+        compositionEnd$.next({});
+        edit(12, { isCompositionEnd: true });
+        expect(skeleton.echoTextEdit).not.toHaveBeenCalled();
+        // a remote edit
+        edit(20, { isSync: true });
+        expect(skeleton.echoTextEdit).not.toHaveBeenCalled();
+        // a key typed as such has its echo
+        edit(30);
+        expect(skeleton.echoTextEdit).toHaveBeenCalledTimes(1);
+        controller.dispose();
+    });
+
     it('lays the edit out to its anchor at once when the echo refuses it in a cell, not when it is outside a cell', () => {
         for (const [reason, eager] of [['lines 3 → 4', true], ['not in a cell of a table of the body laid out on the page', false]] as const) {
             const { controller, skeletonManager } = createControllerFixture({ supportsIncrementalLayout: true });
