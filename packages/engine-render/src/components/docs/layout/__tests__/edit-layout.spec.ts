@@ -389,6 +389,45 @@ describe('the layout of an edit', () => {
         });
     }
 
+    for (const [name, lines, edited, text] of [
+        ['begins after the rows of the page before it', (_row: number) => 15, 'r5l3', 'xyz '],
+        ['opens its page', (row: number) => (row === 4 ? 10 : 11), 'r5l3', 'xyz '],
+        ['begins after the rows of the page before it, with lines added', (_row: number) => 15, 'r5l3', `more${P}more${P}`],
+    ] as const) {
+        it(`starts the layout of an edit in a table at the page where the row of the edit ${name}`, () => {
+            // Rows of more lines than a page: no page of the table begins with a row, so the clean starts of the map
+            // are before the table; the layout starts at the page of the row, with the rows of that page before it as
+            // the layout before finished them.
+            const snapshot = withText(document(12, lines), 60);
+            const skeleton = skeletonOf(snapshot);
+            skeleton.calculate();
+            const before = skeleton.getSkeletonData()!.pages;
+            const offset = snapshot.body!.dataStream.indexOf(edited);
+            const rowPage = before.findIndex((page) => [...page.skeTables.values()].some((slice) => slice.rows.some((row) => !row.isRepeatRow && row.index === 5)));
+            expect(rowPage).toBeGreaterThan(1);
+            const { next, invalidation } = insert(snapshot, offset, text);
+            for (let index = 0; index < text.length; index++) {
+                if (text[index] === P) {
+                    next.body!.paragraphs!.push({ ...structuredClone(snapshot.body!.paragraphs![0]), startIndex: offset + index, paragraphId: `m-${index}` });
+                }
+            }
+            next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+            const kept = new Set(before);
+            edit(skeleton, next, invalidation);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            expect(normalize(pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            // the pages before the row's page are those of the layout before (the one just before it is copied when the
+            // layout finishes the pages after it)
+            expect(pages.slice(0, rowPage - 1).every((page) => kept.has(page))).toBe(true);
+            expect(kept.has(pages[rowPage])).toBe(false);
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
     it('ends as calculate() after a row inserted in a table of many pages', () => {
         const snapshot = withText(document(60, (row) => 1 + (row % 2)), 120);
         const skeleton = skeletonOf(snapshot);

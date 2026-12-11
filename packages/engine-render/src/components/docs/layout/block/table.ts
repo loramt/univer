@@ -438,6 +438,12 @@ function getRowMinimumHeight(table: ITable, index: number, traditional: boolean)
     return minimum + getRowVerticalInset(table, index, 'top') + getRowVerticalInset(table, index, 'bottom');
 }
 
+/**
+ * The rows a build started from a row takes, finished, from the layout before (startTableSkeletonsBuildFromRow): their
+ * place in the slice and their vertical alignment are those the layout before gave them.
+ */
+const finishedTableRows = new WeakSet<IDocumentSkeletonRow>();
+
 function applyTableOuterBorderSpacing(table: IDocumentSkeletonTable, config: ISectionBreakConfig, continuation = false, continues = false): void {
     const separated = hasTableCellSpacing(table.tableSource);
     if ((!isTraditionalDocumentCompatibility(config.documentCompatibilityPolicy) && !separated) || table.rows.length === 0) {
@@ -455,6 +461,9 @@ function applyTableOuterBorderSpacing(table: IDocumentSkeletonTable, config: ISe
         : (suppressTopSpacing ? 0 : spacing) + getRowBorderInset(firstRow, 'borderTop', true) * 2;
     const left = separated ? getCellBorderWidth(getTableOuterBorder(table.tableSource, 'left')) / 2 : 0;
     for (const row of table.rows) {
+        if (finishedTableRows.has(row)) {
+            continue;
+        }
         row.top += top;
         for (const cell of row.cells) {
             cell.left += left;
@@ -563,6 +572,8 @@ export interface ISlicedTableSkeletonBuildState {
     /** The rows of a build started from a row measured whole, as the whole table measured them, row by row. */
     resumedRows?: Map<number, IDocumentSkeletonRow>;
     resumedPrecomputed?: { precomputed: boolean; pageBreak: boolean };
+    /** The slice of the row's page holds the rows the layout before finished there, and is laid out (finishedTableRows). */
+    keepsResumedSlice?: boolean;
     pendingCellBuild: Nullable<ICellSkeletonBuildState>;
     complete: boolean;
     result: Nullable<ISlicedTableSkeletonParams>;
@@ -881,11 +892,12 @@ export function startTableSkeletonsBuildFromRow(
     tableNode: DataStreamTreeNode,
     sectionBreakConfig: ISectionBreakConfig,
     start: Omit<ITableRowStartState, 'opening' | 'keptWithParagraph'>,
-    rowPage: IDocumentSkeletonPage
+    rowPage: IDocumentSkeletonPage,
+    sliceRows?: IDocumentSkeletonRow[]
 ): Nullable<ISlicedTableSkeletonBuildState> {
     const { startIndex, endIndex, children: rowNodes } = tableNode;
     const tableSource = viewModel.getTableByStartIndex(startIndex)?.tableSource;
-    if (tableSource == null || start.row >= rowNodes.length) {
+    if (tableSource == null || start.row >= rowNodes.length || (sliceRows != null && sliceRows.length !== start.sliceRows)) {
         return null;
     }
     const table = resolveTableForLayout(ctx, curPage, viewModel, tableNode, sectionBreakConfig, tableSource);
@@ -894,7 +906,14 @@ export function startTableSkeletonsBuildFromRow(
         skeTables.push(getNullTableSkeleton(startIndex, endIndex, table));
     }
     const current = skeTables[skeTables.length - 1];
-    if (start.sliceFirstRow != null && start.sliceRows > 0) {
+    if (sliceRows != null) {
+        // the rows of the slice before the row, as the layout before finished them: the slice is laid out from them
+        for (const row of sliceRows) {
+            finishedTableRows.add(row);
+            row.parent = current;
+            current.rows.push(row);
+        }
+    } else if (start.sliceFirstRow != null && start.sliceRows > 0) {
         for (let index = 0; index < start.sliceRows; index++) {
             const stand = _getNullTableRowSkeleton(startIndex, endIndex, start.sliceFirstRow, table.tableRows[start.sliceFirstRow], false, current);
             stand.height = index === 0 ? start.sliceHeight : 0;
@@ -939,6 +958,7 @@ export function startTableSkeletonsBuildFromRow(
         resumedSliceIndex: start.sliceIndex,
         resumedRows: new Map(),
         resumedPrecomputed: { precomputed: start.precomputed, pageBreak: start.precomputedPageBreak },
+        keepsResumedSlice: sliceRows != null,
     };
 }
 
@@ -983,13 +1003,17 @@ function measureWholeTableRow(state: ISlicedTableSkeletonBuildState, row: number
     return rowSkeleton;
 }
 
-/** The end of a build started from a row: its slices from the one after the row's page. */
+/**
+ * The end of a build started from a row: its slices from the one after the row's page, or from the row's page when
+ * the build started from the rows the layout before finished on it (keepsResumedSlice).
+ */
 function _finishResumedTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): void {
-    const laid = state.skeTables.slice(state.resumedSliceIndex! + 1);
+    const first = state.resumedSliceIndex! + (state.keepsResumedSlice ? 0 : 1);
+    const laid = state.skeTables.slice(first);
     if (laid.length > 0) {
         updateTableSkeletonsPosition(state.createCache, state.curPage, laid, state.table, state.sectionBreakConfig);
         laid.forEach((slice, index) => {
-            slice.tableId = getTableSliceId(state.table.tableId, state.resumedSliceIndex! + 1 + index);
+            slice.tableId = getTableSliceId(state.table.tableId, first + index);
             applyTableOuterBorderSpacing(slice, state.sectionBreakConfig, true, index < laid.length - 1);
         });
     }
@@ -1328,7 +1352,9 @@ function updateTableSkeletonsPosition(
         // Pagination restores the visible merged height after aligning each row.
         // Re-align only merged masters; actual split-row content stays top-aligned.
         for (const row of tableSkeleton.rows) {
-            _verticalAlignInCell(row, table.tableRows[row.index], (rowFragments.get(row.index) ?? 0) > 1, true);
+            if (!finishedTableRows.has(row)) {
+                _verticalAlignInCell(row, table.tableRows[row.index], (rowFragments.get(row.index) ?? 0) > 1, true);
+            }
         }
 
         // Update table width and left.
