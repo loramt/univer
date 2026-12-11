@@ -599,6 +599,21 @@ describe('doc render controller', () => {
         controller.dispose();
     });
 
+    it('lays the edit out to its anchor at once when the echo refuses it in a cell, not when it is outside a cell', () => {
+        for (const [reason, eager] of [['lines 3 → 4', true], ['not in a cell of a table of the body laid out on the page', false]] as const) {
+            const { controller, skeletonManager } = createControllerFixture({ supportsIncrementalLayout: true });
+            const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+            skeleton.echoTextEdit = vi.fn(() => ({ applied: false, reason }));
+            const coordinator = Reflect.get(controller, '_layoutCoordinator') as { schedule: (...args: unknown[]) => unknown };
+            const schedule = vi.spyOn(coordinator, 'schedule');
+            controller.reRender('doc-unit', 12, { oldStart: 12, oldEnd: 12, newEnd: 13 });
+            expect(schedule).toHaveBeenCalled();
+            const options = schedule.mock.calls.at(-1)![1] as { eagerForeground?: boolean };
+            expect(options.eagerForeground === true).toBe(eager);
+            controller.dispose();
+        }
+    });
+
     it('asks the skeleton for the echo of an edit before laying it out, and draws it at once, outside a composition', () => {
         const { compositionEnd$, compositionStart$, controller, skeletonManager } = createControllerFixture({ supportsIncrementalLayout: true });
         const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;

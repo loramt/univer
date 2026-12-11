@@ -43,7 +43,11 @@ const MIN_EDIT_FOREGROUND_WINDOW_SIZE = 3;
 const MAX_EDIT_FOREGROUND_WINDOW_SIZE = 5;
 const EDIT_FOREGROUND_WINDOW_SIZE = MAX_EDIT_FOREGROUND_WINDOW_SIZE;
 const EDIT_FOREGROUND_BUDGET_MS = 28;
+/** A slice of the window of an edit without an echo, laid out one after the other (eagerForeground). */
+const EAGER_FOREGROUND_BUDGET_MS = 16;
 const MAX_SYNCHRONOUS_EDIT_STEPS = 4;
+/** The longest an edit without an echo lays out in the command turn before its anchor (eagerForeground). */
+const EAGER_SYNCHRONOUS_LIMIT_MS = 400;
 let docLayoutMountSequence = 0;
 
 interface IInputPendingSchedulingHost {
@@ -107,6 +111,7 @@ interface IScheduledMainThreadLayout extends IScheduledLayoutBase {
     foregroundTargetProgressCount: number | null;
     foregroundEndOffset: number | null;
     waitForAnimationFrame: boolean;
+    eager: boolean;
 }
 
 export type DocumentLayoutSchedulingSkeleton = Pick<
@@ -116,6 +121,7 @@ export type DocumentLayoutSchedulingSkeleton = Pick<
 
 type DocumentLayoutSchedulingOptions = NonNullable<Parameters<DocumentSkeleton['startIncrementalLayout']>[0]> & {
     deferForeground?: boolean;
+    eagerForeground?: boolean;
     reason: DocumentLayoutReason;
     foregroundWindowSize?: number;
     foregroundBudgetMs?: number;
@@ -163,6 +169,27 @@ function scheduleAnimationFrame(callback: () => void): () => void {
     return () => clearTimeout(timerId);
 }
 
+/** A task after the current one, without the minimum delay of nested timers (4 ms each); returns its cancel. */
+function scheduleMessage(callback: () => void): () => void {
+    if (typeof MessageChannel !== 'function') {
+        const timer = setTimeout(callback, 0);
+        return () => clearTimeout(timer);
+    }
+    const channel = new MessageChannel();
+    let cancelled = false;
+    channel.port1.onmessage = () => {
+        channel.port1.close();
+        if (!cancelled) {
+            callback();
+        }
+    };
+    channel.port2.postMessage(null);
+    return () => {
+        cancelled = true;
+        channel.port1.close();
+    };
+}
+
 interface IPendingWorkerPresentation {
     cancel: () => void;
     resume: () => void;
@@ -190,6 +217,8 @@ export class DocLayoutCoordinatorService extends Disposable {
     private _animationFrameId: number | null = null;
     private _idleCallbackId: number | null = null;
     private _fallbackTimerId: ReturnType<typeof setTimeout> | null = null;
+    /** The next slice of an edit without an echo (eagerForeground), as a message. */
+    private _cancelEagerSlice: (() => void) | null = null;
     private _pendingWorkerPresentation: IPendingWorkerPresentation | null = null;
     private _workerPresentationPaused = false;
 
@@ -223,6 +252,7 @@ export class DocLayoutCoordinatorService extends Disposable {
             foregroundTargetProgressCount: null,
             foregroundEndOffset: options.foregroundEndOffset ?? null,
             waitForAnimationFrame: options.reason !== 'edit' || options.deferForeground === true,
+            eager: options.reason === 'edit' && options.eagerForeground === true && options.deferForeground !== true,
         };
         // Rich-text mutations update their logical selection in a microtask after the
         // command has completed. Advance a small edited prefix in the command turn so
@@ -234,10 +264,13 @@ export class DocLayoutCoordinatorService extends Disposable {
         if (options.reason === 'edit' && options.deferForeground !== true) {
             this._scheduledLayout.foregroundStarted = true;
             let synchronousStepCount = 0;
+            // an edit without an echo lays out to its anchor in the command turn: the page shows it before the next key,
+            // whose echo needs the page to show the model (a page behind it refuses every echo until typing stops)
+            const eagerUntil = this._scheduledLayout.eager ? performance.now() + EAGER_SYNCHRONOUS_LIMIT_MS : 0;
             while (
                 this._scheduledLayout != null &&
                 !this._scheduledLayout.anchorReady &&
-                synchronousStepCount < MAX_SYNCHRONOUS_EDIT_STEPS
+                (synchronousStepCount < MAX_SYNCHRONOUS_EDIT_STEPS || performance.now() < eagerUntil)
             ) {
                 this._runSlice(0, false, false);
                 synchronousStepCount++;
@@ -270,7 +303,8 @@ export class DocLayoutCoordinatorService extends Disposable {
                     // table or another atomic block whose single step exceeds its
                     // nominal time budget.
                     scheduledLayout.foregroundStarted = false;
-                    scheduledLayout.waitForAnimationFrame = true;
+                    // without an echo there is nothing new to paint before the anchor: no frame to wait for
+                    scheduledLayout.waitForAnimationFrame = !scheduledLayout.eager;
                 }
                 if (!scheduledLayout.anchorReady || scheduledLayout.callbacks.onForegroundReady != null) {
                     this._scheduleForeground();
@@ -480,7 +514,8 @@ export class DocLayoutCoordinatorService extends Disposable {
         if (
             this._scheduledLayout == null ||
             this._animationFrameId != null ||
-            this._fallbackTimerId != null
+            this._fallbackTimerId != null ||
+            this._cancelEagerSlice != null
         ) {
             return;
         }
@@ -499,6 +534,18 @@ export class DocLayoutCoordinatorService extends Disposable {
         }
 
         const scheduledLayout = this._scheduledLayout;
+        if (scheduledLayout.eager && !scheduledLayout.anchorReady) {
+            // the slices one after the other: a message, not a timer (nested timers wait 4 ms each)
+            this._cancelEagerSlice = scheduleMessage(() => {
+                this._cancelEagerSlice = null;
+                if (this._scheduledLayout !== scheduledLayout) {
+                    return;
+                }
+                scheduledLayout.foregroundStarted = true;
+                this._runSlice(EAGER_FOREGROUND_BUDGET_MS, false);
+            });
+            return;
+        }
         if (scheduledLayout.foregroundStarted || !scheduledLayout.waitForAnimationFrame) {
             this._fallbackTimerId = setTimeout(() => {
                 this._fallbackTimerId = null;
@@ -534,7 +581,7 @@ export class DocLayoutCoordinatorService extends Disposable {
     }
 
     private _scheduleBackground(): void {
-        if (this._scheduledLayout == null || this._idleCallbackId != null || this._fallbackTimerId != null) {
+        if (this._scheduledLayout == null || this._idleCallbackId != null || this._fallbackTimerId != null || this._cancelEagerSlice != null) {
             return;
         }
 
@@ -1050,6 +1097,8 @@ export class DocLayoutCoordinatorService extends Disposable {
         if (this._fallbackTimerId != null) {
             clearTimeout(this._fallbackTimerId);
         }
+        this._cancelEagerSlice?.();
+        this._cancelEagerSlice = null;
         this._pendingWorkerPresentation?.cancel();
 
         this._animationFrameId = null;

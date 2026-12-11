@@ -346,6 +346,12 @@ export interface IDocLayoutScheduleOptions {
      * laid out on the page again, the Worker lays the edit out and publishes the page in its place.
      */
     echoed?: boolean;
+    /**
+     * The edit has no echo (DocumentSkeleton.echoTextEdit) to show: its window on the page is laid out in slices one
+     * after the other, yielding between them but not waiting for a frame, so that the page shows the edit (and the
+     * next keys can be echoed again) before the next key.
+     */
+    eagerForeground?: boolean;
     reuseMainBaseline?: boolean;
     allowMetadataOnlyStructuralTailReuse?: boolean;
     reason: 'initial' | 'edit';
@@ -366,6 +372,14 @@ export interface IDocLayoutScheduleOptions {
 function hasOwnStart(page: { st: number; ed: number }): boolean {
     return page.st >= 0 && page.ed >= 0;
 }
+
+/** The refusals of an echo (DocumentSkeleton.echoTextEdit) of an edit that is not a character in a cell of a table. */
+const ECHO_OUTSIDE_A_CELL = new Set([
+    'no paginated layout',
+    'not one character',
+    'not a character of text',
+    'not in a cell of a table of the body laid out on the page',
+]);
 
 /** A publication of pages that carries none, and no header, footer or reset of the resources. */
 function isEmptyPagePublication(publication: Parameters<DocumentSkeleton['applyLayoutPublication']>[0]): boolean {
@@ -724,10 +738,15 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         }
 
         let echoed = false;
+        let refused = false;
         if (invalidation != null && !this._isImeComposing && !disabled) {
             // A character typed or deleted in a table cell is drawn in the next frame from the cell laid out again
             // (DocumentSkeleton.echoTextEdit), while the layout of the edit, which may start from far before it, runs.
-            echoed = skeleton.echoTextEdit?.(invalidation).applied === true;
+            const echo = skeleton.echoTextEdit?.(invalidation);
+            echoed = echo?.applied === true;
+            // refused in a cell of a table (its lines changed, a wrap): the page has to show the edit before the next
+            // key, whose echo starts from the page
+            refused = echo != null && !echo.applied && !ECHO_OUTSIDE_A_CELL.has(echo.reason);
             if (echoed) {
                 this._markDocumentRenderDirty();
                 // now, not after the macrotask that gathers the dirty components: the slices of the layout of the edit
@@ -745,6 +764,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                 invalidation,
                 ...(deferForeground ? { deferForeground: true } : {}),
                 ...(echoed ? { echoed: true } : {}),
+                ...(refused ? { eagerForeground: true } : {}),
             };
         this._scheduleLayout(
             unitId,

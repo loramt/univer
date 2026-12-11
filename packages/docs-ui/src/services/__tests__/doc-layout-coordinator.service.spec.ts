@@ -401,6 +401,35 @@ describe('DocLayoutCoordinatorService', () => {
         coordinator.dispose();
     });
 
+    it('lays out the anchor of an edit without an echo in the command turn, past four atomic blocks', () => {
+        const requestAnimationFrameSpy = vi.fn((callback: FrameRequestCallback) =>
+            window.setTimeout(() => callback(performance.now()), 0));
+        vi.stubGlobal('requestAnimationFrame', requestAnimationFrameSpy);
+        const steps = [
+            ...Array.from({ length: 9 }, (_, index) => createProgress({
+                anchorReady: index === 8,
+                laidOutThrough: (index + 1) * 10,
+            })),
+            createProgress({ anchorReady: true, laidOutThrough: 100, complete: true }),
+        ];
+        const skeleton = {
+            startIncrementalLayout: vi.fn(() => 1),
+            stepIncrementalLayout: vi.fn(() => steps.shift()!),
+            cancelIncrementalLayout: vi.fn(),
+        } satisfies DocumentLayoutSchedulingSkeleton;
+        const coordinator = new DocLayoutCoordinatorService();
+
+        coordinator.schedule(skeleton, { reason: 'edit', anchor: 90, eagerForeground: true }, { onProgress: vi.fn() });
+
+        // the nine steps to the anchor before the next key: the page shows the edit, and the echo can follow it
+        expect(skeleton.stepIncrementalLayout).toHaveBeenCalledTimes(9);
+        expect(requestAnimationFrameSpy).not.toHaveBeenCalled();
+        vi.runAllTimers();
+        expect(skeleton.stepIncrementalLayout).toHaveBeenCalledTimes(10);
+        expect(requestAnimationFrameSpy).not.toHaveBeenCalled();
+        coordinator.dispose();
+    });
+
     it('defers metadata-only edit layout until the next visual frame', () => {
         const requestAnimationFrameSpy = vi.fn((callback: FrameRequestCallback) =>
             window.setTimeout(() => callback(performance.now()), 0));
