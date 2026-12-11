@@ -180,6 +180,18 @@ function withPageHeader(snapshot: IDocumentData, fieldType = 'PAGE'): IDocumentD
     };
 }
 
+/** The document with `count` paragraphs added before the text `before`, and the edit as the layout receives it. */
+function addLines(snapshot: IDocumentData, before: string, count: number) {
+    const offset = snapshot.body!.dataStream.indexOf(before);
+    const added = Array.from({ length: count }, (_, line) => `added ${line} with words${P}`).join('');
+    const { next, invalidation } = insert(snapshot, offset, added);
+    next.body!.paragraphs!.push(...Array.from(added).flatMap((token, index) => token === P
+        ? [{ startIndex: offset + index, paragraphId: `a-${index}`, paragraphStyle: next.body!.paragraphs![0].paragraphStyle }]
+        : []));
+    next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+    return { next, invalidation, offset };
+}
+
 describe('the layout of an edit', () => {
     let univer: Univer;
     let locale: LocaleService;
@@ -558,6 +570,28 @@ describe('the layout of an edit', () => {
                 snapshot = next;
             }
             skeleton.dispose();
+        });
+    }
+
+    for (const isolate of [false, true]) {
+        it(`publishes the page an edit moved the caret onto once it is laid out (isolated: ${isolate})`, () => {
+            // Lines added at the foot of a page move the caret onto the next page, still laid out: publishing it
+            // finalized it while lines still came onto it, and it ended after the lines it had.
+            const snapshot = withText(document(1, () => 1), 400);
+            const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale, { isolateIncrementalPublications: isolate });
+            skeleton.calculate();
+            const { next, invalidation, offset } = addLines(snapshot, 'line 40 of', 4);
+            skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+            const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: invalidation.newEnd, invalidation });
+            let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+            for (let slice = 0; slice < 100_000 && !progress.complete; slice++) {
+                progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+            }
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            skeleton.dispose();
+            fresh.dispose();
         });
     }
 
