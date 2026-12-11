@@ -651,6 +651,48 @@ describe('the layout of an edit', () => {
         });
     }
 
+    it('starts at the row of an edit with the counters of the lists that the rows laid out again for their notes left', () => {
+        // The Mosaico of Golden Group, a character at 1035842: a row before the row of the edit, laid out again for its
+        // notes, took the items of its cells and of the cells after it off the counters of the lists (rollbackListCache);
+        // the start at the row took the counters the whole measure of the table had before the row, and the map of the
+        // layout differed from calculate()'s. Rows after it laid out again for their notes count as in calculate() when
+        // the rows from the row of the edit are measured whole before the slices.
+        let tried = 0;
+        let checked = 0;
+        for (let noteRow = 1; noteRow < 6; noteRow++) {
+            for (const line of [9, 10, 11, 12, 13, 14]) {
+                const snapshot = withNotes(withText(document(12, () => 15, 0, false, true), 40), [`r${noteRow}l${line}`], 4);
+                const skeleton = skeletonOf(snapshot);
+                skeleton.calculate();
+                const tableStart = snapshot.body!.tables![0].startIndex;
+                const rollbacks = getBodyBlockStates(skeleton.getSkeletonData()!)!.tableListRollbacks.get(tableStart);
+                tried++;
+                if (rollbacks == null || rollbacks.size === 0) {
+                    skeleton.dispose();
+                    continue;
+                }
+                skeleton.dispose();
+                // an edit in a row after the rows laid out again (no start at the row), and in a row before them
+                for (const row of [Math.max(...rollbacks) + 2, Math.min(...rollbacks) - 1].filter((item) => item >= 1 && item < 12)) {
+                    const again = skeletonOf(snapshot);
+                    again.calculate();
+                    const offset = snapshot.body!.dataStream.indexOf(`r${row}l3`);
+                    const { next, invalidation } = insert(snapshot, offset, 'xyz ');
+                    edit(again, next, invalidation);
+                    const fresh = skeletonOf(next);
+                    fresh.calculate();
+                    expect(normalize(again.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+                    expect(again.getLayoutMap()).toEqual(fresh.getLayoutMap());
+                    checked++;
+                    again.dispose();
+                    fresh.dispose();
+                }
+            }
+        }
+        expect(tried).toBeGreaterThan(0);
+        expect(checked).toBeGreaterThan(0);
+    });
+
     it('ends as calculate() after a row inserted in a table of many pages', () => {
         const snapshot = withText(document(60, (row) => 1 + (row % 2)), 120);
         const skeleton = skeletonOf(snapshot);
