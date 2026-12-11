@@ -855,9 +855,17 @@ function clonePageFlowForPublish(source: IDocumentSkeletonPage): IDocumentSkelet
 
     cloneEmbeddedStructures(source, page);
 
-    // The notes and their decorations with their pages copied too: shared, they kept the page of the layout they came
-    // from as their parent, and through it that layout's whole skeleton, one for every edit published (on the
-    // Mosaico, which has a note on most pages, about 11 MB more after each edit, never released).
+    copyPageNotes(source, page);
+
+    return page;
+}
+
+/**
+ * The notes and their decorations of a copy of a page, with their pages copied too: shared, they kept the page they
+ * were copied from as their parent, and through it that layout's whole skeleton, one for every edit published (on the
+ * Mosaico, which has a note on most pages, about 11 MB more after each edit, never released).
+ */
+function copyPageNotes(source: IDocumentSkeletonPage, page: IDocumentSkeletonPage): void {
     if (source.notes != null) {
         page.notes = source.notes.map((sourceNote) => {
             const note = { ...sourceNote, parent: page };
@@ -875,8 +883,6 @@ function clonePageFlowForPublish(source: IDocumentSkeletonPage): IDocumentSkelet
             return decoration;
         });
     }
-
-    return page;
 }
 
 function copyPageBoundaryMetadata(
@@ -988,7 +994,8 @@ function releasePage(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
     return page;
 }
 
-function clonePageLayoutPlaceholderForPublish(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
+/** @internal */
+export function clonePageLayoutPlaceholderForPublish(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
     return {
         ...source,
         isLayoutPlaceholder: true,
@@ -998,6 +1005,9 @@ function clonePageLayoutPlaceholderForPublish(source: IDocumentSkeletonPage): ID
         skeDrawings: new Map(),
         skeTables: new Map(),
         skeColumnGroups: new Map(),
+        // a placeholder draws no notes; the source's kept the layout of the source alive (copyPageNotes)
+        notes: undefined,
+        noteDecorations: undefined,
         parent: undefined,
     };
 }
@@ -1021,7 +1031,8 @@ function clonePageLayoutPreviewForPublish(
     return preview;
 }
 
-function clonePageMaterializationPlaceholderForPublish(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
+/** @internal */
+export function clonePageMaterializationPlaceholderForPublish(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
     const placeholder = clonePageLayoutPlaceholderForPublish(source);
     delete placeholder.isLayoutPlaceholder;
     placeholder.isMaterializationPlaceholder = true;

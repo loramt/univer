@@ -18,7 +18,7 @@ import { CustomRangeType, DocumentFlavor } from '@univerjs/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IDocumentSkeletonCached, IDocumentSkeletonPage } from '../../../../basics/i-document-skeleton-cached';
 import { createParagraphLayoutTestBed } from '../block/paragraph/__tests__/create-paragraph-layout-test-bed';
-import { DocumentSkeleton } from '../doc-skeleton';
+import { clonePageLayoutPlaceholderForPublish, clonePageMaterializationPlaceholderForPublish, DocumentSkeleton } from '../doc-skeleton';
 import { FontCache } from '../shaping-engine/font-cache';
 
 const NOTE = `${Array.from({ length: 60 }, (_, i) => `Explanation ${i + 1} with enough text to wrap onto another line.\r`).join('')}\n`;
@@ -87,7 +87,7 @@ function comparable(page: IDocumentSkeletonPage): string {
     });
 }
 
-function layOutEdit(at: number, untilFirstPublication = false) {
+function layOutEdit(at: number, untilFirstPublication = false, priority = false) {
     const before = documentWith();
     const after = documentWith({ at, text: 'x' });
     const skeleton = DocumentSkeleton.create(before.viewModel, before.ctx.docsConfig.localeService);
@@ -96,7 +96,9 @@ function layOutEdit(at: number, untilFirstPublication = false) {
     expected.calculate();
     const previous = skeleton.getSkeletonData()!;
     before.viewModel.reset(after.dataModel);
-    const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: at, invalidation: { oldStart: at, oldEnd: at, newEnd: at + 1 } });
+    // with `priority`, the caret of the edit: the publications keep the pages of the layout before around it (retained
+    // pages, previews and placeholders)
+    const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: at, invalidation: { oldStart: at, oldEnd: at, newEnd: at + 1 }, ...(priority ? { priorityAnchor: at + 1 } : {}) });
     for (let step = 0; step < 10_000; step++) {
         // one block a slice: every page goes through a publication
         const progress = skeleton.stepIncrementalLayout(generation, 0, 1);
@@ -148,6 +150,54 @@ describe('the copies of a page with notes', () => {
                 expect(selfContained(note)).toBe(true);
             }
             expect(previous.pages.flatMap((page) => page.notes ?? []).some((note) => notes.includes(note))).toBe(false);
+        } finally {
+            dispose();
+        }
+    });
+
+    it.each([
+        ['layout', clonePageLayoutPlaceholderForPublish],
+        ['materialization', clonePageMaterializationPlaceholderForPublish],
+    ] as const)('make %s placeholders that keep nothing of the page they stand for, its notes included', (_kind, placeholderOf) => {
+        const bed = documentWith();
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
+        try {
+            skeleton.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            const withNotes = pages.filter((page) => (page.notes?.length ?? 0) > 0);
+            expect(withNotes.length).toBeGreaterThan(0);
+            for (const page of withNotes) {
+                const placeholder = placeholderOf(page);
+                // a placeholder draws nothing: a note of the page kept the page as its parent, and through it the
+                // skeleton the page came from, for as long as the placeholder stood in a layout
+                const reachesSource = (value: unknown, seen = new Set<unknown>()): boolean => {
+                    if (value == null || typeof value !== 'object' || seen.has(value)) {
+                        return false;
+                    }
+                    if (value === page || value === page.sections) {
+                        return true;
+                    }
+                    seen.add(value);
+                    const items = value instanceof Map ? [...value.values()] : Object.values(value as Record<string, unknown>);
+                    return items.some((item) => reachesSource(item, seen));
+                };
+                expect(reachesSource({ ...placeholder, parent: undefined })).toBe(false);
+            }
+        } finally {
+            skeleton.dispose();
+        }
+    });
+
+    it.each([3, 150, 600])('publish pages, placeholders and previews included, whose notes are their own, for an edit at %i', (at) => {
+        const { skeleton, dispose } = layOutEdit(at, true, true);
+        try {
+            const pages = (skeleton.getSkeletonData() as IDocumentSkeletonCached).pages;
+            for (const page of pages) {
+                for (const note of page.notes ?? []) {
+                    expect(note.parent).toBe(page);
+                    expect(selfContained(note)).toBe(true);
+                }
+            }
         } finally {
             dispose();
         }
