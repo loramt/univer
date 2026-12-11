@@ -2262,6 +2262,11 @@ export interface ILayoutContext {
     /** Preserve the local note segment when the paragraph/table pipeline opens a continuation page. */
     noteSegmentId?: string;
     footnoteFirstColumn?: { index: number; top: number };
+    /**
+     * The labels of list paragraphs (by the offset of their end) as a layout of the whole document numbered them: the
+     * echo of a key lays out one paragraph of a list without the paragraphs before it (DocumentSkeleton.echoTextEdit).
+     */
+    bulletSymbols?: ReadonlyMap<number, string>;
     // The view model of current layout document.
     viewModel: DocumentViewModel;
     // The data model of current layout document.

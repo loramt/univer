@@ -124,13 +124,14 @@ import { Lang } from './hyphenation/lang';
 import { LanguageDetector } from './hyphenation/language-detector';
 import { createMapPlaceholderPage, DOCUMENT_LAYOUT_MAP_VERSION, getBlockFlowStart, getBodyBlockStates, getPageGeometry, matchesMapPage, recordBodyBlockState, recordBodyBlockStates, serializeListState } from './layout-map';
 import { warnLayout } from './layout-warnings';
-import { createSkeletonPage, getNextSkeletonPageNumber, getStoryPageCreation, setStoryPageCreation } from './model/page';
+import { createSkeletonCellPages, createSkeletonPage, getNextSkeletonPageNumber, getStoryPageCreation, layoutCellParagraphAgain, setStoryPageCreation } from './model/page';
 import { createSkeletonSection } from './model/section';
 import { formatNoteNumber, resolveNoteReferences } from './note-numbering';
 import { layoutPagelessDocumentNotes } from './pageless-note-layout';
 import { projectDocumentReferenceLayout } from './reference-layout-projection';
 import { FontCache } from './shaping-engine/font-cache';
 import { layoutStoriesForFieldRetry, layoutStoriesOfMetPages, StoryRelayout } from './story-relayout';
+import { compareTextEchoCell, compareTextEchoParagraph, findTextEchoCell, findTextEchoGlyph, listLabels, paragraphLines, replaceTextEchoParagraph, shiftTextEchoOffsets } from './text-echo';
 import {
     getDrawingAnchorClearCount,
     getLastLine,
@@ -938,6 +939,11 @@ export function shiftPageCharacterOffsets(page: IDocumentSkeletonPage, delta: nu
 
     shiftFlow(page);
     shiftEmbeddedStructures(page);
+}
+
+/** A character the echo of a key lays out like any other: not a mark of the structure of the document. */
+function isEchoCharacter(char: string | undefined): boolean {
+    return char != null && char.length > 0 && !/[\r\n\t\v\f\0\b\x1A-\x1F]/.test(char);
 }
 
 const releasedPages = new WeakSet<IDocumentSkeletonPage>();
@@ -3486,7 +3492,271 @@ export class DocumentSkeleton extends Skeleton {
     }
 
     getSkeletonData() {
-        return this._skeletonData;
+        return this._getTextEchoView() ?? this._skeletonData;
+    }
+
+    /**
+     * The echo of a character typed or deleted in a table cell (text-echo.ts): the cell laid out again from the model
+     * after the edit and shown, with the caret, in place of the cell of the page until the layout of the edit publishes
+     * the page. Only a drawing: the layout and the publications keep the pages they had. Returns why there is none.
+     */
+    echoTextEdit(invalidation: IDocumentLayoutInvalidation): { applied: boolean; reason: string } {
+        const refuse = (reason: string) => ({ applied: false, reason });
+        const data = this._skeletonData;
+        if (data == null || this.getViewModel().getDataModel().documentStyle.documentFlavor === DocumentFlavor.MODERN) {
+            return refuse('no paginated layout');
+        }
+        const { oldStart, oldEnd, newEnd } = invalidation;
+        const inserted = oldStart === oldEnd && newEnd - oldStart === 1;
+        const deleted = newEnd === oldStart && oldEnd - oldStart === 1;
+        if (!inserted && !deleted) {
+            return refuse('not one character');
+        }
+        const delta = inserted ? 1 : -1;
+        const viewModel = this.getViewModel();
+        const dataStream = viewModel.getDataModel().getBody()?.dataStream ?? '';
+        if (inserted && !isEchoCharacter(dataStream[oldStart])) {
+            return refuse('not a character of text');
+        }
+        const echo = this._getTextEchoView() != null ? this._textEcho : null;
+        const shown = echo?.view.pages ?? data.pages;
+        const fragments = findTextEchoCell(shown, oldStart);
+        if (fragments == null) {
+            return refuse('not in a cell of a table of the body laid out on the page');
+        }
+        if (fragments.some((fragment) => fragment.cell.skeTables.size > 0 || fragment.cell.skeDrawings.size > 0 || fragment.cell.skeColumnGroups.size > 0)) {
+            return refuse('a cell with tables or drawings');
+        }
+        if (deleted) {
+            const found = fragments.map((fragment) => findTextEchoGlyph(fragment.cell, oldStart)).find((hit) => hit != null);
+            if (found == null || !isEchoCharacter(found.glyph.content) || found.glyph.count !== 1) {
+                return refuse('not a character of text');
+            }
+        }
+        const { table, row, column } = fragments[0];
+        const sections = viewModel.getChildren();
+        const sectionIndex = sections.findIndex((section) => section.startIndex <= table.st && table.st <= section.endIndex);
+        const tableNode = sections[sectionIndex]?.children
+            .map((block) => block.children[0])
+            .find((child) => child?.nodeType === DataStreamTreeNodeType.TABLE && child.startIndex <= oldStart && oldStart <= child.endIndex);
+        const cellNode = tableNode?.children[row.index]?.children[column];
+        const cellSection = cellNode?.children[0];
+        if (cellNode == null || cellSection == null || !(cellNode.startIndex <= oldStart && oldStart <= cellNode.endIndex)) {
+            return refuse('no cell in the model');
+        }
+        if (cellSection.children.some((block) => block.nodeType !== DataStreamTreeNodeType.PARAGRAPH ||
+            block.children.some((child) => child.nodeType === DataStreamTreeNodeType.TABLE))) {
+            return refuse('a cell with tables');
+        }
+        const paragraph = cellSection.children.find((block) => block.startIndex <= oldStart && oldStart <= block.endIndex);
+        if (paragraph == null || (deleted && paragraph.endIndex < oldStart)) {
+            return refuse('no paragraph');
+        }
+        const t0 = performance.now();
+        const ctx = this._prepareLayoutContext();
+        const sectionBreakConfig = prepareSectionBreakConfig(ctx, sectionIndex);
+        const t1 = performance.now();
+        const before = paragraph.endIndex - delta;
+        const position = cellSection.children.indexOf(paragraph);
+        const holding = fragments.map((fragment) => paragraphLines(fragment.cell, before).length > 0);
+        const part = holding.indexOf(true);
+        const alone = part >= 0 && part === holding.lastIndexOf(true) && position < cellSection.children.length - 1;
+        if (alone) {
+            // the paragraph alone, after the lines of the cell before it on its part, when it is on one part and is not
+            // the last of the cell (whose spacing the cell finishes)
+            const fragment = fragments[part];
+            const scratch = clonePageFlowForShift(fragment.cell);
+            if (part === fragments.length - 1) {
+                scratch.pageHeight = Number.POSITIVE_INFINITY;
+            }
+            rollbackSectionPages(before, [scratch]);
+            const label = paragraphLines(fragment.cell, before)[0]?.divides[0]?.glyphGroup.find((glyph) => glyph.glyphType === GlyphType.LIST);
+            if (label != null) {
+                // the label the list gave the paragraph where the page shows it: the paragraphs before it are not laid
+                // out again
+                ctx.bulletSymbols = new Map([[paragraph.endIndex, label.content]]);
+            }
+            let laid: IDocumentSkeletonPage[] | null = null;
+            try {
+                laid = layoutCellParagraphAgain(
+                    ctx,
+                    viewModel,
+                    cellNode,
+                    sectionBreakConfig,
+                    table.tableSource,
+                    row.index,
+                    column,
+                    scratch,
+                    position,
+                    part === 0 ? cellNode.startIndex : fragments[part - 1].cell.ed
+                );
+            } catch {
+                laid = null;
+            }
+            const t2p = performance.now();
+            // a paragraph that goes on another part is laid out with its cell (below)
+            const lines = laid != null && laid.length === 1 ? paragraphLines(laid[0], paragraph.endIndex) : null;
+            if (lines != null) {
+                const reason = compareTextEchoParagraph(paragraphLines(fragment.cell, before), lines);
+                if (reason != null) {
+                    return refuse(reason);
+                }
+                const t3p = performance.now();
+                const copy = clonePageFlowForShift(shown[fragment.pageIndex]);
+                shiftTextEchoOffsets(copy, oldStart, delta);
+                const copyCell = copy.skeTables.get(fragment.table.tableId)?.rows.find((candidate) => candidate.index === row.index)?.cells[column];
+                if (copyCell == null || !replaceTextEchoParagraph(copyCell, paragraph.endIndex, lines)) {
+                    return refuse('a page of the cell');
+                }
+                const next = new Map(echo?.pages ?? []);
+                next.set(fragment.pageIndex, { base: data.pages[fragment.pageIndex], echo: copy });
+                // the other parts of the cell keep the offsets of the page shown before the edit: those after it move
+                for (const other of fragments) {
+                    if (other.pageIndex === fragment.pageIndex || other.pageIndex < fragment.pageIndex) {
+                        continue;
+                    }
+                    const moved = clonePageFlowForShift(shown[other.pageIndex]);
+                    shiftTextEchoOffsets(moved, oldStart, delta);
+                    next.set(other.pageIndex, { base: data.pages[other.pageIndex], echo: moved });
+                }
+                this._setTextEcho(data, next);
+                this._lastTextEchoTiming = { context: t1 - t0, paragraph: t2p - t1, compare: t3p - t2p, pages: performance.now() - t3p };
+                return { applied: true, reason: '' };
+            }
+        }
+        // the room of each part but the last, as the table gave it; the last part ends where its lines end, and was
+        // laid out with the room of its page, which the lines do not reach (the edit keeps their room)
+        const heights = fragments.map((fragment, part) => (part === fragments.length - 1 ? Number.POSITIVE_INFINITY : fragment.cell.pageHeight));
+        // the context the paragraph alone wrote into is not the one of the cell
+        const cellContext = alone ? this._prepareLayoutContext() : ctx;
+        // the lists of the cell keep the labels the page shows: a list may begin before the cell
+        const shift = (offset: number) => (offset > oldStart || (deleted && offset === oldStart + 1) ? offset + delta : offset);
+        const symbols = new Map<number, string>();
+        for (const fragment of fragments) {
+            listLabels(fragment.cell, shift, symbols);
+        }
+        cellContext.bulletSymbols = symbols;
+        let pages: IDocumentSkeletonPage[];
+        try {
+            pages = createSkeletonCellPages(
+                cellContext,
+                viewModel,
+                cellNode,
+                alone ? prepareSectionBreakConfig(cellContext, sectionIndex) : sectionBreakConfig,
+                table.tableSource,
+                row.index,
+                column,
+                heights[0],
+                heights[heights.length - 1],
+                heights
+            );
+        } catch {
+            return refuse('the cell could not be laid out');
+        }
+        const t2 = performance.now();
+        const reason = compareTextEchoCell(
+            fragments.map((fragment) => fragment.cell),
+            pages,
+            { before: paragraph.endIndex - delta, after: paragraph.endIndex },
+            shift
+        );
+        const t3 = performance.now();
+        if (reason != null) {
+            return refuse(reason);
+        }
+        // the pages that show the cell, each a copy of the page shown with the cell laid out again in it
+        const next = new Map<number, { base: IDocumentSkeletonPage; echo: IDocumentSkeletonPage }>();
+        fragments.forEach((fragment, part) => {
+            const base = data.pages[fragment.pageIndex];
+            const copy = clonePageFlowForShift(shown[fragment.pageIndex]);
+            shiftTextEchoOffsets(copy, oldStart, delta);
+            const copyTable = copy.skeTables.get(fragment.table.tableId);
+            const copyRow = copyTable?.rows.find((candidate) => candidate.index === fragment.row.index);
+            const copyCell = copyRow?.cells[column];
+            if (copyCell == null) {
+                return;
+            }
+            const laid = pages[part];
+            // the columns keep whether the table found them full: the table, not the cell, decides it for a part
+            laid.sections.forEach((section, sectionIndex) => section.columns.forEach((laidColumn, columnIndex) => {
+                laidColumn.isFull = copyCell.sections[sectionIndex].columns[columnIndex].isFull;
+            }));
+            copyCell.sections = laid.sections;
+            for (const section of copyCell.sections) {
+                section.parent = copyCell;
+            }
+            copyCell.st = laid.st;
+            copyCell.ed = laid.ed;
+            next.set(fragment.pageIndex, { base, echo: copy });
+        });
+        if (next.size !== fragments.length) {
+            return refuse('a page of the cell');
+        }
+        for (const [index, page] of echo?.pages ?? []) {
+            if (!next.has(index)) {
+                next.set(index, page);
+            }
+        }
+        this._setTextEcho(data, next);
+        this._lastTextEchoTiming = { context: t1 - t0, cell: t2 - t1, compare: t3 - t2, pages: performance.now() - t3 };
+        return { applied: true, reason: '' };
+    }
+
+    /** Whether a page shows an echo (echoTextEdit) instead of the page of the layout. */
+    hasTextEcho(): boolean {
+        return this._getTextEchoView() != null;
+    }
+
+    /** How long the parts of the last echo took (ms): the context of the layout, the cell, the comparison, the pages. */
+    private _lastTextEchoTiming: Nullable<Record<string, number>> = null;
+
+    private _textEcho: Nullable<{
+        base: IDocumentSkeletonCached;
+        pages: Map<number, { base: IDocumentSkeletonPage; echo: IDocumentSkeletonPage }>;
+        view: IDocumentSkeletonCached;
+    }> = null;
+
+    private _setTextEcho(
+        base: IDocumentSkeletonCached,
+        pages: Map<number, { base: IDocumentSkeletonPage; echo: IDocumentSkeletonPage }>
+    ): void {
+        const view = new Proxy(base, {
+            get: (target, key) => (key === 'pages' ? viewPages : Reflect.get(target, key)),
+        });
+        const viewPages = new Proxy(base.pages, {
+            get: (target, key, receiver) => {
+                if (typeof key === 'string') {
+                    const index = Number(key);
+                    const page = Number.isInteger(index) ? pages.get(index) : undefined;
+                    if (page != null) {
+                        return page.echo;
+                    }
+                }
+                return Reflect.get(target, key, receiver);
+            },
+        });
+        this._textEcho = { base, pages, view };
+    }
+
+    /** The data of the pages with the echo, while every page it replaces is still the page of the layout. */
+    private _getTextEchoView(): Nullable<IDocumentSkeletonCached> {
+        const echo = this._textEcho;
+        if (echo == null) {
+            return null;
+        }
+        const data = this._skeletonData;
+        let valid = data === echo.base;
+        for (const [index, page] of echo.pages) {
+            if (!valid) {
+                break;
+            }
+            valid = data!.pages[index] === page.base;
+        }
+        if (!valid) {
+            this._textEcho = null;
+            return null;
+        }
+        return echo.view;
     }
 
     /** Invalidate measurements captured before the requested fonts finished loading. */

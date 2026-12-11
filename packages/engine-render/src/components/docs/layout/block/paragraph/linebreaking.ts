@@ -1477,6 +1477,10 @@ function _prepareLineBreaking(
 
         paragraphConfig.bulletSkeleton = bulletSkeleton;
     }
+    const symbol = ctx.bulletSymbols?.get(endIndex);
+    if (symbol != null && paragraphConfig.bulletSkeleton != null) {
+        paragraphConfig.bulletSkeleton = { ...paragraphConfig.bulletSkeleton, symbol };
+    }
 
     for (let i = 0, len = blocks.length; i < len; i++) {
         const charIndex = blocks[i];

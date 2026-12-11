@@ -692,6 +692,17 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             return;
         }
 
+        if (invalidation != null && !this._isImeComposing && !disabled) {
+            // A character typed or deleted in a table cell is drawn in the next frame from the cell laid out again
+            // (DocumentSkeleton.echoTextEdit), while the layout of the edit, which may start from far before it, runs.
+            if (skeleton.echoTextEdit?.(invalidation).applied) {
+                this._markDocumentRenderDirty();
+                // now, not after the macrotask that gathers the dirty components: the slices of the layout of the edit
+                // come first and the echo would wait for them
+                this._context.mainComponent?.layer?.makeDirty(true);
+            }
+        }
+
         const layoutOptions: IDocLayoutScheduleOptions = !skeleton.hasCompleteLayout() && !hasExplicitEditAnchor
             ? { reason: 'initial' }
             : {
