@@ -1882,6 +1882,10 @@ describe('doc render controller', () => {
                 // only the first and the last pages with a start: the edit at 9,500 is on a page without one, and is
                 // far by the characters (not near, as two offsets found on the same last known page would say)
                 [100, true, 'middle', false],
+                // the pages before the start of the last layout of an edit of the Worker: placeholders with a start of
+                // 0 and an end of -1, which is no start (the edit at 9,500 is far by the characters, not on the same
+                // page as its block)
+                [100, true, 'prefix', false],
             ] as const) {
                 const at = placeholders && !completed ? 9_500 : 5_500;
                 // twelve pages of 1,000 characters; the edit at 5,500 is on page 6, in a block (a table) that starts at
@@ -1893,8 +1897,8 @@ describe('doc render controller', () => {
                     pages: Array.from({ length: 12 }, (_, index) => ({
                         pageWidth: 640,
                         pageHeight: 900,
-                        st: placeholders === 'middle' ? (index === 0 || index === 11 ? index * 1_000 : -1) : placeholders ? -1 : index * 1_000,
-                        ed: placeholders === 'middle' ? (index === 0 || index === 11 ? index * 1_000 + 999 : -1) : placeholders ? -1 : index * 1_000 + 999,
+                        st: placeholders === 'prefix' ? (index < 10 ? 0 : index * 1_000) : placeholders === 'middle' ? (index === 0 || index === 11 ? index * 1_000 : -1) : placeholders ? -1 : index * 1_000,
+                        ed: placeholders === 'prefix' ? (index < 10 ? -1 : index * 1_000 + 999) : placeholders === 'middle' ? (index === 0 || index === 11 ? index * 1_000 + 999 : -1) : placeholders ? -1 : index * 1_000 + 999,
                         skeDrawings: new Map(),
                         skeTables: new Map(),
                     })),

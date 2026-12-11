@@ -354,6 +354,14 @@ export interface IDocLayoutScheduleOptions {
     layoutMapPageIndex?: number;
 }
 
+/**
+ * Whether a page knows where it starts: a placeholder of a layout has -1, and the pages of the Worker before the start of
+ * the layout of an edit arrive as placeholders with 0 and an end of -1.
+ */
+function hasOwnStart(page: { st: number; ed: number }): boolean {
+    return page.st >= 0 && page.ed >= 0;
+}
+
 /** A publication of pages that carries none, and no header, footer or reset of the resources. */
 function isEmptyPagePublication(publication: Parameters<DocumentSkeleton['applyLayoutPublication']>[0]): boolean {
     const candidate = publication as { kind?: string; pages?: unknown[]; resources?: { reset?: boolean; skeHeaders?: unknown[]; skeFooters?: unknown[] } };
@@ -937,7 +945,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         // the start of a page: its own, or, for a page a layout turned back into a placeholder, the one it had in the
         // last complete layout (the offsets before the edits since: a few characters off at most while one types)
         const completed = this._completedPageStarts;
-        const startOf = (index: number) => (pages[index].st >= 0 ? pages[index].st : completed?.[index] ?? -1);
+        const startOf = (index: number) => (hasOwnStart(pages[index]) ? pages[index].st : completed?.[index] ?? -1);
         // the page that holds an offset: the last page that starts at or before it, if the page after it starts after
         // it (or is the last); when the page after has no start, the offset may be on a page with none: unknown
         const pageOf = (at: number) => {
@@ -1334,7 +1342,7 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         // without offsets (_startsFarFromEdit)
         // (a page without its own start keeps the one it had)
         const previousStarts = this._completedPageStarts;
-        this._completedPageStarts = skeleton.getSkeletonData()?.pages.map((page, index) => (page.st >= 0 ? page.st : previousStarts?.[index] ?? -1)) ?? null;
+        this._completedPageStarts = skeleton.getSkeletonData()?.pages.map((page, index) => (hasOwnStart(page) ? page.st : previousStarts?.[index] ?? -1)) ?? null;
         if (refreshCompleteSelection || didReplaceProtectedPages || this._docSelectionRenderService.hasPendingSelection) {
             const isEditing = preserveEditingSelection ||
                 didReplaceProtectedPages ||
