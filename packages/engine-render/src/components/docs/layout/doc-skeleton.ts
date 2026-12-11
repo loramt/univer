@@ -395,6 +395,8 @@ interface ICleanEditStart {
     block: number;
     /** The last page whose start the layout compared with the layout before (_tryConvergeAtCleanStart). */
     checkedPageIndex?: number;
+    /** The last page under whose content a block was compared with the layout before (midPage). */
+    checkedMidPageIndex?: number;
     /** The pages of the layout before up to which the layout let them go (_releasePassedPreviousPages). */
     releasedThrough?: number;
     /** The pages the layout of the edit laid out again before it met the layout before. */
@@ -964,6 +966,70 @@ export function shiftPageCharacterOffsets(page: IDocumentSkeletonPage, delta: nu
 
     shiftFlow(page);
     shiftEmbeddedStructures(page);
+}
+
+/** Whether two values of a layout are the same, field by field, but for the links to their parents. */
+function isSameLayoutValue(left: unknown, right: unknown): boolean {
+    if (left === right) {
+        return true;
+    }
+    if (typeof left === 'number' && typeof right === 'number') {
+        return Number.isNaN(left) && Number.isNaN(right);
+    }
+    if (left == null || right == null || typeof left !== 'object' || typeof right !== 'object' || Array.isArray(left) !== Array.isArray(right)) {
+        return false;
+    }
+    if (left instanceof Map || right instanceof Map) {
+        if (!(left instanceof Map) || !(right instanceof Map) || left.size !== right.size) {
+            return false;
+        }
+        for (const [key, value] of left) {
+            if (!right.has(key) || !isSameLayoutValue(value, right.get(key))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    const leftKeys = Object.keys(left).filter((key) => key !== 'parent' && (left as Record<string, unknown>)[key] !== undefined);
+    const rightKeys = Object.keys(right).filter((key) => key !== 'parent' && (right as Record<string, unknown>)[key] !== undefined);
+    if (leftKeys.length !== rightKeys.length) {
+        return false;
+    }
+    return leftKeys.every((key) => isSameLayoutValue((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]));
+}
+
+/**
+ * Whether a page being laid out holds what a page of the layout before holds before the block at `oldBlockStart`, its
+ * offsets shifted by `delta`: the same lines and the same tables, both pages of one section and one column, without
+ * drawings and without notes of that content. The block and those after it are then laid out on it as on the page of the
+ * layout before. `pageStart` is the end of the page before the page being laid out, from which its offsets are counted.
+ */
+function hasSamePagePrefix(page: IDocumentSkeletonPage, pageStart: number, old: IDocumentSkeletonPage, delta: number, oldBlockStart: number): boolean {
+    const single = (target: IDocumentSkeletonPage) => target.sections.length === 1 && target.sections[0].columns.length === 1;
+    if (!single(page) || !single(old) || page.skeDrawings.size > 0 || old.skeDrawings.size > 0 ||
+        page.skeColumnGroups.size > 0 || old.skeColumnGroups.size > 0 ||
+        (page.notes?.length ?? 0) > 0 || (page.noteDecorations?.length ?? 0) > 0 ||
+        (old.notes ?? []).some((note) => note.referenceIndex < oldBlockStart)) {
+        return false;
+    }
+    const laid = clonePageFlowForPublish(page);
+    updateBlockIndex([laid], pageStart);
+    const before = clonePageFlowForShift(old);
+    shiftPageCharacterOffsets(before, delta);
+    const lines = laid.sections[0].columns[0].lines;
+    const oldLines = before.sections[0].columns[0].lines;
+    if (lines.length === 0 || oldLines.length < lines.length || oldLines[lines.length - 1].paragraphIndex >= oldBlockStart + delta) {
+        return false;
+    }
+    if (!lines.every((line, index) => isSameLayoutValue(line, oldLines[index]))) {
+        return false;
+    }
+    for (const [id, table] of laid.skeTables) {
+        if (!isSameLayoutValue(table, before.skeTables.get(id))) {
+            return false;
+        }
+    }
+    return [...before.skeTables.values()].every((table) => laid.skeTables.has(table.tableId) || table.st >= oldBlockStart + delta);
 }
 
 const releasedPages = new WeakSet<IDocumentSkeletonPage>();
@@ -5995,6 +6061,13 @@ export class DocumentSkeleton extends Skeleton {
             return;
         }
 
+        // the block the layout lays out next, under what its page holds already: the page of the layout before that
+        // holds it under the same content is this page (_tryConvergeAtCleanStart, midPage)
+        const nextBlock = result.complete ? null : sectionNode.children[state.paragraphIndex];
+        if (state.cleanStart != null && nextBlock != null && state.mode === 'paginated' && this._tryConvergeAtCleanStart(state, nextBlock)) {
+            return;
+        }
+
         if (result.complete) {
             ctx.endnoteLayout?.finishSection(ctx.skeleton.pages, state.sectionIndex, sectionBreakConfig);
             const nextColumnProperties = state.sectionIndex + 1 < sections.length
@@ -6316,7 +6389,7 @@ export class DocumentSkeleton extends Skeleton {
      * going on from it, no line moved across their boundary. From there the pages of the layout before are the
      * pages of this one: they are taken with their offsets shifted, and the layout ends.
      */
-    private _tryConvergeAtCleanStart(state: IIncrementalLayoutState): boolean {
+    private _tryConvergeAtCleanStart(state: IIncrementalLayoutState, midPage?: DataStreamTreeNode): boolean {
         const clean = state.cleanStart!;
         const invalidation = state.fieldPassInvalidation ?? state.invalidation;
         const previous = state.fieldPassBase ?? state.publicationBaseSkeleton;
@@ -6326,22 +6399,32 @@ export class DocumentSkeleton extends Skeleton {
             return false;
         }
         const index = pages.length - 1;
-        if ((clean.checkedPageIndex ?? clean.pageIndex) >= index) {
+        if (midPage == null ? (clean.checkedPageIndex ?? clean.pageIndex) >= index : (clean.checkedMidPageIndex ?? clean.pageIndex - 1) >= index) {
             return false;
         }
         // The pages before the open one are complete: their offsets are those of the document.
         this._finalizePaginatedPagesForPublication(state, index);
         const before = pages[index - 1];
         const page = pages[index];
-        const start = before.ed + 1;
-        if (state.laidOutThrough < start) {
+        // At the start of the page, or (midPage) at the start of the block the layout lays out next, under what the page
+        // holds already.
+        const start = midPage == null ? before.ed + 1 : getBlockFlowStart(midPage);
+        if (midPage == null && state.laidOutThrough < start) {
             // the first block of the page is not laid out yet: lines can still move onto it
             return false;
         }
-        clean.checkedPageIndex = index;
+        if (midPage == null) {
+            clean.checkedPageIndex = index;
+        } else if (state.laidOutThrough !== start - 1 || start <= before.ed + 1) {
+            return false;
+        } else {
+            clean.checkedMidPageIndex = index;
+        }
         const delta = invalidation.newEnd - invalidation.oldEnd;
         // the pages of the layout before that end before this page cannot meet it any more
-        this._releasePassedPreviousPages(state, (offset) => (offset >= invalidation.oldEnd ? offset + delta : offset) < start);
+        if (midPage == null) {
+            this._releasePassedPreviousPages(state, (offset) => (offset >= invalidation.oldEnd ? offset + delta : offset) < start);
+        }
         if (start <= invalidation.newEnd) {
             return false;
         }
@@ -6352,9 +6435,9 @@ export class DocumentSkeleton extends Skeleton {
         while (low <= high) {
             const middle = (low + high) >> 1;
             const candidate = previous.pages[middle];
-            if (candidate.st < oldStart) {
+            if (midPage == null ? candidate.st < oldStart : candidate.ed < oldStart) {
                 low = middle + 1;
-            } else if (candidate.st > oldStart) {
+            } else if (midPage == null ? candidate.st > oldStart : candidate.st >= oldStart && middle > 0 && previous.pages[middle - 1].ed >= oldStart) {
                 high = middle - 1;
             } else {
                 match = middle;
@@ -6372,6 +6455,16 @@ export class DocumentSkeleton extends Skeleton {
         const oldStates = getBodyBlockStates(previous);
         if (block == null || newStates == null || oldStates == null) {
             return false;
+        }
+        if (midPage != null) {
+            // The page of the layout before holds the block under the same content, and nothing of it depends on the
+            // page before the edit: it begins after the edit, its content before the block is that of this page.
+            if (old.st <= invalidation.oldEnd || old.st >= oldStart || old.isLayoutPlaceholder ||
+                !hasSamePagePrefix(page, before.ed, old, delta, oldStart)) {
+                return false;
+            }
+            // the state before the block, written down as its layout writes it
+            recordBodyBlockState(ctx, block.block);
         }
         const newState = newStates.blocks.get(block.block.startIndex);
         const oldState = oldStates.blocks.get(block.block.startIndex - delta);
@@ -6400,7 +6493,7 @@ export class DocumentSkeleton extends Skeleton {
             next.sections.length === 1 &&
             !(next.notes ?? []).some((note) => note.continued) &&
             !(next.noteDecorations ?? []).some((decoration) => decoration.kind !== 'separator') &&
-            next.sections[0].columns[0]?.lines[0]?.paragraphBorders == null;
+            (midPage != null || next.sections[0].columns[0]?.lines[0]?.paragraphBorders == null);
         // The pages after the edit can be as many more or fewer as the edit added or removed: their numbers shift by
         // as many (shown by the fields of their stories, which the end of the layout lays out again), when nothing
         // else on them depends on the number (the parity of the page, a section that restarts the numbering).
@@ -6411,7 +6504,7 @@ export class DocumentSkeleton extends Skeleton {
         if (
             newState == null || oldState == null ||
             newState.anchorClears == null || oldState.anchorClears == null ||
-            oldBefore.ed >= old.st ||
+            (midPage == null && oldBefore.ed >= old.st) ||
             page.pageNumberStart !== old.pageNumberStart ||
             page.breakType !== old.breakType ||
             (page.isExplicitPageBreak ?? null) !== (old.isExplicitPageBreak ?? null) ||

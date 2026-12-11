@@ -530,6 +530,39 @@ describe('the layout of an edit', () => {
         });
     }
 
+    for (const [name, text] of [['a character', 'xyz ']] as const) {
+        it(`meets the layout before under the table of an edit, at the block after it on its last page (${name})`, () => {
+            // The table ends on a page with the paragraph after it: the paragraph, under the same content as before the
+            // edit, starts the pages of the layout before, that page among them.
+            const snapshot = withText(document(12, (row) => (row === 11 ? 4 : 15)), 60);
+            const skeleton = skeletonOf(snapshot);
+            skeleton.calculate();
+            const offset = snapshot.body!.dataStream.indexOf('r10l2');
+            const after = snapshot.body!.dataStream.indexOf('After');
+            const kept = new Set(skeleton.getSkeletonData()!.pages);
+            const afterPage = skeleton.getSkeletonData()!.pages.findIndex((page) => page.st <= after && after <= page.ed);
+            const { next, invalidation } = insert(snapshot, offset, text);
+            for (let index = 0; index < text.length; index++) {
+                if (text[index] === P) {
+                    next.body!.paragraphs!.push({ ...structuredClone(snapshot.body!.paragraphs![0]), startIndex: offset + index, paragraphId: `m-${index}` });
+                }
+            }
+            next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+            edit(skeleton, next, invalidation);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            expect(normalize(pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            const tableEnd = pages.findIndex((page) => page.st <= after + text.length && after + text.length <= page.ed);
+            expect(tableEnd).toBe(afterPage);
+            // the page that holds the end of the table and the paragraph after it is the page of the layout before
+            expect(kept.has(pages[tableEnd])).toBe(true);
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
     it('ends as calculate() after a row inserted in a table of many pages', () => {
         const snapshot = withText(document(60, (row) => 1 + (row % 2)), 120);
         const skeleton = skeletonOf(snapshot);
