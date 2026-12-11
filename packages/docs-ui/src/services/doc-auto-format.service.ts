@@ -18,6 +18,7 @@ import type { DocumentDataModel, ICommandInfo, ICustomRange, IDisposable, IParag
 import type { ITextRangeWithStyle } from '@univerjs/engine-render';
 import { BuildTextUtils, Disposable, Inject, IUniverInstanceService, toDisposable, UniverInstanceType } from '@univerjs/core';
 import { DocSelectionManagerService } from '@univerjs/docs';
+import { getParagraphsInRangeFast } from '../commands/commands/util';
 
 export interface IAutoFormatContext {
     unit: DocumentDataModel;
@@ -90,7 +91,8 @@ export class DocAutoFormatService extends Disposable {
                 unit: documentDataModel,
                 selection,
                 isBody: !selection.segmentId,
-                paragraphs: BuildTextUtils.range.getParagraphsInRange(selection, documentDataModel.getBody()?.paragraphs ?? [], documentDataModel.getBody()?.dataStream ?? ''),
+                // only the paragraphs around the selection: the whole list is read for every key (Backspace, Enter, Tab)
+                paragraphs: getParagraphsInRangeFast(selection, documentDataModel.getBody()?.paragraphs ?? [], documentDataModel.getBody()?.dataStream ?? ''),
                 customRanges: BuildTextUtils.customRange.getCustomRangesInterestsWithSelection(selection, documentDataModel.getBody()?.customRanges ?? []),
                 commandId: id,
                 commandParams: params,
