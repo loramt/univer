@@ -20,6 +20,7 @@ import type { DataStreamTreeNode } from '../view-model/data-stream-tree-node';
 import type { IPageReference } from './header-footer-field';
 import type { IHeaderFooterFieldPageNumber, ILayoutContext } from './tools';
 import { DocumentSkeletonPageType } from '../../../basics/i-document-skeleton-cached';
+import { getDrawingAnchorClearCount } from './tools';
 
 /**
  * The layout map of a paginated document: plain JSON, written after a complete layout, from which a page can be shown
@@ -105,6 +106,8 @@ export interface IDocumentLayoutMap {
 /** The layout state recorded before each top-level block of the body (DocumentSkeleton keeps it per skeleton). */
 export interface IBodyBlockState {
     lists: Map<string, IParagraphList[][]>;
+    /** How many times the layout had cleared the anchors of the drawings before the block (resetContext). */
+    anchorClears?: number;
 }
 
 /** The states recorded by the layout of a body, by the offset of the block they precede. */
@@ -174,7 +177,7 @@ export function recordBodyBlockState(ctx: ILayoutContext, block: DataStreamTreeN
     for (const [listId, items] of levels) {
         lists.set(listId, items.map((level) => (level?.length ? [level[level.length - 1]] : [])));
     }
-    states.blocks.set(block.startIndex, { lists });
+    states.blocks.set(block.startIndex, { lists, anchorClears: getDrawingAnchorClearCount(ctx.skeleton.drawingAnchor) });
 }
 
 /** Where a top-level block begins in the flow of the body: a table at its first row. */

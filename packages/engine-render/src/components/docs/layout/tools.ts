@@ -2570,6 +2570,16 @@ export function getDrawingAnchorClearCount(drawingAnchor: object | undefined): n
     return drawingAnchor == null ? 0 : drawingAnchorClears.get(drawingAnchor) ?? 0;
 }
 
+/**
+ * Sets how many times the anchors of the drawings of a skeleton count as cleared (the layout of an edit goes on from
+ * the clears of the layout before: DocumentSkeleton._tryConvergeAtCleanStart).
+ */
+export function setDrawingAnchorClearCount(drawingAnchor: object | undefined, count: number): void {
+    if (drawingAnchor != null) {
+        drawingAnchorClears.set(drawingAnchor, count);
+    }
+}
+
 export function resetContext(ctx: ILayoutContext) {
     ctx.isDirty = false;
     const drawingAnchor = ctx.skeleton.drawingAnchor;

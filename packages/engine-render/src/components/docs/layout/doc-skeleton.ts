@@ -140,6 +140,7 @@ import {
     getPageFromPath,
     prepareSectionBreakConfig,
     resetContext,
+    setDrawingAnchorClearCount,
     setPageParent,
     updateBlockIndex,
     updateInlineDrawingCoords,
@@ -6076,6 +6077,7 @@ export class DocumentSkeleton extends Skeleton {
         }
         if (
             newState == null || oldState == null ||
+            newState.anchorClears == null || oldState.anchorClears == null ||
             oldBefore.ed >= old.st ||
             page.pageNumberStart !== old.pageNumberStart ||
             page.breakType !== old.breakType ||
@@ -6117,7 +6119,10 @@ export class DocumentSkeleton extends Skeleton {
         }))]));
         for (const [offset, value] of oldStates.blocks) {
             if (offset >= block.block.startIndex - delta) {
-                newStates.blocks.set(offset + delta, { lists: shiftLists(value.lists) });
+                newStates.blocks.set(offset + delta, {
+                    lists: shiftLists(value.lists),
+                    anchorClears: value.anchorClears == null ? undefined : value.anchorClears - oldState.anchorClears! + newState.anchorClears!,
+                });
             }
         }
         for (const [offset, rows] of oldStates.tableRows) {
@@ -6132,18 +6137,29 @@ export class DocumentSkeleton extends Skeleton {
                 ctx.skeletonResourceReference.skeListLevel.set(key, levels);
             }
         }
+        // calculate() ends with the anchors of the drawings recorded since the last layout of a cell cleared them
+        // (resetContext): when the layout before cleared them after this page, those it ends with are all of them.
+        const anchorsNow = ctx.skeletonResourceReference.drawingAnchor;
+        const finalClears = getDrawingAnchorClearCount(previous.drawingAnchor);
+        const clearedAfter = finalClears > oldState.anchorClears!;
+        if (clearedAfter) {
+            anchorsNow?.clear();
+        }
         for (const [segmentId, anchors] of previous.drawingAnchor ?? []) {
-            if (segmentId !== '') {
+            if (segmentId !== '' && !clearedAfter) {
                 continue;
             }
-            const target = ctx.skeletonResourceReference.drawingAnchor?.get(segmentId) ?? new Map();
+            const target = anchorsNow?.get(segmentId) ?? new Map();
             for (const [paragraphIndex, anchor] of anchors) {
-                if (paragraphIndex >= start - delta) {
+                if (segmentId !== '') {
+                    target.set(paragraphIndex, { ...anchor, elements: [...anchor.elements] });
+                } else if (paragraphIndex >= start - delta) {
                     target.set(paragraphIndex + delta, { ...anchor, elements: [...anchor.elements] });
                 }
             }
-            ctx.skeletonResourceReference.drawingAnchor?.set(segmentId, target);
+            anchorsNow?.set(segmentId, target);
         }
+        setDrawingAnchorClearCount(anchorsNow, newState.anchorClears! + finalClears - oldState.anchorClears!);
         clean.convergedAt = { pageIndex: index, previousPageIndex: match };
         state.laidOutThrough = Math.max(state.laidOutThrough, ...tail.map((target) => target.ed));
         state.sectionIndex = ctx.viewModel.getChildren().length;
@@ -6171,6 +6187,11 @@ export class DocumentSkeleton extends Skeleton {
             }
         }
         ctx.bodyBlockStates.references = previousStates.references;
+        // the clears of the anchors of the drawings go on from those of the layout before, as its states count them
+        setDrawingAnchorClearCount(ctx.skeleton.drawingAnchor, Math.max(
+            getDrawingAnchorClearCount(ctx.skeleton.drawingAnchor),
+            getDrawingAnchorClearCount(previous.drawingAnchor)
+        ));
     }
 
     /**

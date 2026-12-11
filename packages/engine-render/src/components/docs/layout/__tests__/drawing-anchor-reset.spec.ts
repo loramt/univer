@@ -154,20 +154,26 @@ describe('the anchors of the drawings a layout of a cell clears', () => {
         vi.restoreAllMocks();
     });
 
-    it('places the inline drawings before the table as calculate() does, with the anchors cleared', () => {
+    /** The document of 40 rows with a picture in line in an indented paragraph before the table, after `lead`. */
+    function withPicture(lead = '', fillers = 0): IDocumentData {
         const base = document(40, () => 1);
-        // a picture in line in an indented paragraph before the table
-        const picture = `Pic ${T.CUSTOM_BLOCK} after${P}`;
+        const picture = `${lead}Pic ${T.CUSTOM_BLOCK} after${P}${Array.from({ length: fillers }, (_, n) => `f${n}${P}`).join('')}`;
         const dataStream = `${picture}${base.body!.dataStream}`;
         const shift = picture.length;
-        const snapshot: IDocumentData = {
+        return {
             ...base,
             body: {
                 ...base.body!,
                 dataStream,
-                customBlocks: [{ startIndex: 4, blockId: 'picture' }],
+                customBlocks: [{ startIndex: lead.length + 4, blockId: 'picture' }],
                 paragraphs: [
-                    { startIndex: picture.length - 1, paragraphId: 'pic', paragraphStyle: { ...base.body!.paragraphs![0].paragraphStyle, indentStart: { v: 24 } } },
+                    ...Array.from(picture).flatMap((token, startIndex) => token === P
+                        ? [{
+                            startIndex,
+                            paragraphId: `pic-${startIndex}`,
+                            paragraphStyle: { ...base.body!.paragraphs![0].paragraphStyle, ...(startIndex === picture.indexOf(P) ? { indentStart: { v: 24 } } : {}) },
+                        }]
+                        : []),
                     ...base.body!.paragraphs!.map((paragraph) => ({ ...paragraph, startIndex: paragraph.startIndex + shift })),
                 ],
                 sectionBreaks: base.body!.sectionBreaks!.map((item) => ({ ...item, startIndex: item.startIndex + shift })),
@@ -195,6 +201,10 @@ describe('the anchors of the drawings a layout of a cell clears', () => {
             },
             drawingsOrder: ['picture'],
         } as unknown as IDocumentData;
+    }
+
+    it('places the inline drawings before the table as calculate() does, with the anchors cleared', () => {
+        const snapshot = withPicture();
         const skeletonOf = () => DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale, { isolateIncrementalPublications: false });
         const whole = skeletonOf();
         whole.calculate();
@@ -210,5 +220,30 @@ describe('the anchors of the drawings a layout of a cell clears', () => {
         expect(normalize(steps.getSkeletonData()!.pages)).toEqual(normalize(whole.getSkeletonData()!.pages));
         whole.dispose();
         steps.dispose();
+    });
+
+    it('clears the anchors when an edit meets the layout before, which cleared them after the page it meets', () => {
+        // The layout of an edit before the table meets the layout before on a page before the table: calculate() ends
+        // with the anchors the layout of the cell left, none of the paragraphs before it.
+        const snapshot = withPicture('', 30);
+        const next = withPicture('xx', 30);
+        const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale, { isolateIncrementalPublications: false });
+        skeleton.calculate();
+        skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+        const invalidation = { oldStart: 0, oldEnd: 0, newEnd: 2 };
+        const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: 0, priorityAnchor: 2, invalidation });
+        let slices = 0;
+        for (; slices < 10_000 && !skeleton.stepIncrementalLayout(generation, 0, 1).complete; slices++) {
+            // one block a slice
+        }
+        // it met the layout before: it did not lay the table out again
+        expect(slices).toBeLessThan(20);
+        const whole = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(next))), locale, { isolateIncrementalPublications: false });
+        whole.calculate();
+        const drawing = (target: DocumentSkeleton) => target.getSkeletonData()!.pages[0].skeDrawings.get('picture')!;
+        expect([drawing(skeleton).blockAnchorLeft, drawing(skeleton).blockAnchorTop]).toEqual([drawing(whole).blockAnchorLeft, drawing(whole).blockAnchorTop]);
+        expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(whole.getSkeletonData()!.pages));
+        whole.dispose();
+        skeleton.dispose();
     });
 });
