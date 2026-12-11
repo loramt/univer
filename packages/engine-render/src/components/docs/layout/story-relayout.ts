@@ -15,8 +15,9 @@
  */
 
 import { resolveDocumentParagraphBullet } from '@univerjs/core';
+import type { IDocumentSkeletonCached, IDocumentSkeletonPage } from '../../../basics/i-document-skeleton-cached';
 import type { ILayoutContext, IStoryPageCreation } from './tools';
-import { createSkeletonPage } from './model/page';
+import { createSkeletonPage, getStoryPageCreation, setStoryPageCreation } from './model/page';
 import { updateInlineDrawingCoordsAndBorder } from './tools';
 
 /**
@@ -152,4 +153,134 @@ export function layoutStoriesForFieldRetry(ctx: ILayoutContext, retry: ILayoutCo
     };
     retry.paginationMetrics = ctx.paginationMetrics;
     return StoryRelayout.REUSED;
+}
+
+/**
+ * The stories of `pages`, pages of the pass before that a pass laid out again for its fields meets
+ * (DocumentSkeleton._tryConvergeAtCleanStart), laid out as `ctx` lays them out: with its fields, and with numbers
+ * shifted by `numberShift`. The pages take them when every page keeps its frame, as the body of the pass before needs
+ * (StoryRelayout.REUSED); otherwise nothing changes and the result is false.
+ */
+export function layoutStoriesOfMetPages(
+    ctx: ILayoutContext,
+    previous: IDocumentSkeletonCached,
+    pages: IDocumentSkeletonPage[],
+    numberShift: number
+): boolean {
+    const storied = pages.filter((page) => page.headerId || page.footerId);
+    if (storied.length === 0) {
+        return true;
+    }
+    if (ctx.headerFooterReferenceResolver != null || (ctx.headerFooterReferenceBodies?.size ?? 0) > 0) {
+        return false;
+    }
+    const stories = [[ctx.skeleton.skeHeaders, previous.skeHeaders, 'headerId', 'headerLayoutKey'], [ctx.skeleton.skeFooters, previous.skeFooters, 'footerId', 'footerLayoutKey']] as const;
+    const creations = ctx.storyPageCreations;
+    if (creations == null) {
+        // Stories without fields of the pages: the same in every pass, laid out as the pass before laid them out.
+        if (storied.some((page) => typeof page.headerLayoutKey === 'string' || typeof page.footerLayoutKey === 'string')) {
+            return false;
+        }
+        for (const page of storied) {
+            for (const [target, source, idKey, layoutKey] of stories) {
+                const id = page[idKey];
+                const key = page[layoutKey] ?? page.pageWidth;
+                const story = id ? source.get(id)?.get(key) : undefined;
+                if (!id || target.get(id)?.has(key)) {
+                    continue;
+                }
+                if (story == null) {
+                    return false;
+                }
+                const byKey = target.get(id) ?? new Map();
+                byKey.set(key, story);
+                target.set(id, byKey);
+            }
+        }
+        return true;
+    }
+    if (storiesHaveLists(ctx)) {
+        return false;
+    }
+    const recorded = storied.map((page) => getStoryPageCreation(page));
+    if (recorded.some((creation) => creation == null)) {
+        return false;
+    }
+    const known = stories.map(([target]) => new Map([...target].map(([id, byKey]) => [id, new Set(byKey.keys())])));
+    const minimumMargins = ctx.headerFooterMinimumMargins == null ? null : new Map(ctx.headerFooterMinimumMargins);
+    // the anchors of the drawings of the stories, which a story laid out adds its lines to
+    const anchors = ctx.skeletonResourceReference.drawingAnchor;
+    const storyAnchors = new Map([...anchors ?? []].filter(([segmentId]) => segmentId !== '').map(([segmentId, byParagraph]) =>
+        [segmentId, new Map([...byParagraph].map(([index, anchor]) => [index, { ...anchor, elements: [...anchor.elements] }]))]));
+    const probes: IStoryPageCreation[] = [];
+    ctx.storyPageCreations = probes;
+    let same = true;
+    try {
+        for (const creation of recorded as IStoryPageCreation[]) {
+            const count = probes.length;
+            createSkeletonPage(
+                ctx,
+                creation.sectionBreakConfig,
+                ctx.skeletonResourceReference,
+                creation.pageNumber + numberShift,
+                creation.breakType,
+                creation.pageContext
+            );
+            if (probes.length !== count + 1 || probes[count].frame !== creation.frame) {
+                same = false;
+                break;
+            }
+        }
+    } finally {
+        ctx.storyPageCreations = creations;
+    }
+    if (!same) {
+        // the stories laid out for nothing go, and the margins they reserved
+        stories.forEach(([target], index) => {
+            for (const [id, byKey] of target) {
+                const before = known[index].get(id);
+                for (const key of [...byKey.keys()]) {
+                    if (!before?.has(key)) {
+                        byKey.delete(key);
+                    }
+                }
+                if (byKey.size === 0 && before == null) {
+                    target.delete(id);
+                }
+            }
+        });
+        if (minimumMargins != null && ctx.headerFooterMinimumMargins != null) {
+            ctx.headerFooterMinimumMargins.clear();
+            for (const [key, value] of minimumMargins) {
+                ctx.headerFooterMinimumMargins.set(key, value);
+            }
+        }
+        for (const segmentId of [...anchors?.keys() ?? []]) {
+            if (segmentId !== '') {
+                const kept = storyAnchors.get(segmentId);
+                if (kept == null) {
+                    anchors!.delete(segmentId);
+                } else {
+                    const target = anchors!.get(segmentId)!;
+                    target.clear();
+                    for (const [index, anchor] of kept) {
+                        target.set(index, anchor);
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    storied.forEach((page, index) => {
+        const probe = probes[index];
+        if (probe.page.headerLayoutKey !== undefined || page.headerLayoutKey !== undefined) {
+            page.headerLayoutKey = probe.page.headerLayoutKey;
+        }
+        if (probe.page.footerLayoutKey !== undefined || page.footerLayoutKey !== undefined) {
+            page.footerLayoutKey = probe.page.footerLayoutKey;
+        }
+        // recorded with the number before the shift, which the meeting adds (_pushStoryPageCreations)
+        setStoryPageCreation(page, { ...probe, page, pageNumber: recorded[index]!.pageNumber });
+    });
+    return true;
 }

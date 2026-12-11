@@ -130,7 +130,7 @@ import { formatNoteNumber, resolveNoteReferences } from './note-numbering';
 import { layoutPagelessDocumentNotes } from './pageless-note-layout';
 import { projectDocumentReferenceLayout } from './reference-layout-projection';
 import { FontCache } from './shaping-engine/font-cache';
-import { layoutStoriesForFieldRetry, StoryRelayout } from './story-relayout';
+import { layoutStoriesForFieldRetry, layoutStoriesOfMetPages, StoryRelayout } from './story-relayout';
 import {
     getDrawingAnchorClearCount,
     getLastLine,
@@ -488,6 +488,12 @@ interface IIncrementalLayoutState {
      * the pages before are those of that layout.
      */
     cleanStart?: ICleanEditStart;
+    /**
+     * The pass before of a layout laid out again for its fields, and the offsets of the body whose fields it may show
+     * otherwise: the pass meets it after them, as a layout of an edit meets the layout before (_tryConvergeAtCleanStart).
+     */
+    fieldPassBase?: IDocumentSkeletonCached;
+    fieldPassInvalidation?: IDocumentLayoutInvalidation;
     pendingHyphenation: Promise<void> | null;
     hyphenationError: Error | null;
     waitForHyphenationPatterns: boolean;
@@ -5988,8 +5994,8 @@ export class DocumentSkeleton extends Skeleton {
      */
     private _tryConvergeAtCleanStart(state: IIncrementalLayoutState): boolean {
         const clean = state.cleanStart!;
-        const invalidation = state.invalidation;
-        const previous = state.publicationBaseSkeleton;
+        const invalidation = state.fieldPassInvalidation ?? state.invalidation;
+        const previous = state.fieldPassBase ?? state.publicationBaseSkeleton;
         const { ctx } = state;
         const pages = ctx.skeleton.pages;
         if (invalidation == null || previous == null || previous === ctx.skeleton || pages.length < 2) {
@@ -6081,6 +6087,14 @@ export class DocumentSkeleton extends Skeleton {
         ) {
             return false;
         }
+        // A pass laid out again for its fields shows the stories of its own fields: the pages of the pass before take
+        // them, when they take the same frame.
+        if (state.fieldPassBase != null && !layoutStoriesOfMetPages(ctx, previous, previous.pages.slice(match), numberShift)) {
+            // the frames of its pages depend on the fields: the pass lays the document out to its end
+            this._releaseFieldPassBase(state);
+            state.cleanStart = undefined;
+            return false;
+        }
         // The pages of the layout before, from that page: offsets shifted by the edit.
         const tail = previous.pages.slice(match);
         for (const target of tail) {
@@ -6168,9 +6182,13 @@ export class DocumentSkeleton extends Skeleton {
      * it keeps them.
      */
     private _releasePassedPreviousPages(state: IIncrementalLayoutState, passed: (offset: number) => boolean): void {
-        const previous = state.publicationBaseSkeleton;
+        const previous = state.fieldPassBase ?? state.publicationBaseSkeleton;
         const clean = state.cleanStart;
-        if (this._isolateIncrementalPublications || previous == null || clean == null || (state.priorityAnchor != null && !state.anchorPublished)) {
+        // nothing publishes the pages of the pass before of a layout laid out again for its fields
+        if (
+            previous == null || clean == null ||
+            (state.fieldPassBase == null && (this._isolateIncrementalPublications || (state.priorityAnchor != null && !state.anchorPublished)))
+        ) {
             return;
         }
         let index = Math.max(clean.releasedThrough ?? clean.pageIndex, clean.pageIndex);
@@ -6208,9 +6226,6 @@ export class DocumentSkeleton extends Skeleton {
      * the pass before this one, which the page has copied (isolated publications keep theirs: the page shows them).
      */
     private _releaseLayoutsBefore(state: IIncrementalLayoutState): void {
-        if (this._isolateIncrementalPublications) {
-            return;
-        }
         // in place: whatever holds the list of the pages holds their placeholders now
         const release = (pages: IDocumentSkeletonPage[]) => {
             for (let index = 0; index < pages.length; index++) {
@@ -6219,6 +6234,10 @@ export class DocumentSkeleton extends Skeleton {
                 }
             }
         };
+        this._releaseFieldPassBase(state);
+        if (this._isolateIncrementalPublications) {
+            return;
+        }
         const previous = state.publicationBaseSkeleton;
         if (previous != null) {
             release(previous.pages);
@@ -6235,6 +6254,52 @@ export class DocumentSkeleton extends Skeleton {
         }
         // the pages of the pass before are published again: their signatures are not needed
         state.publishedSignatures = undefined;
+    }
+
+    /**
+     * What a pass laid out again for its fields can meet of the pass that ends: its pages after the last field of the
+     * body that shows a page (PAGEREF, and PAGE and NUMPAGES in a Word document), which the next pass may show
+     * otherwise. From there the next pass lays the body out as the one that ends did, when a page starts as it
+     * started there and takes the same frame (_tryConvergeAtCleanStart). Null when the stories show what the body holds
+     * (a resolver of their fields): the frames of the pages could then depend on it.
+     */
+    private _prepareFieldPassMeeting(
+        state: IIncrementalLayoutState,
+        retry: ILayoutContext
+    ): { base: IDocumentSkeletonCached; invalidation: IDocumentLayoutInvalidation } | null {
+        const { ctx } = state;
+        if (
+            state.mode !== 'paginated' ||
+            ctx.headerFooterReferenceResolver != null ||
+            retry.headerFooterReferenceResolver != null ||
+            getBodyBlockStates(ctx.skeleton) == null ||
+            ctx.skeleton.pages.length < 2
+        ) {
+            return null;
+        }
+        let end = 0;
+        for (const range of ctx.viewModel.getBody()?.customRanges ?? []) {
+            if (range.rangeType === CustomRangeType.FIELD && getBodyPageFieldKey(range) != null) {
+                end = Math.max(end, range.endIndex + 1);
+            }
+        }
+        return { base: ctx.skeleton, invalidation: { oldStart: end, oldEnd: end, newEnd: end } };
+    }
+
+    /** The pass before a pass laid out again for its fields, which nothing publishes: let go, in place. */
+    private _releaseFieldPassBase(state: IIncrementalLayoutState): void {
+        const base = state.fieldPassBase;
+        if (base == null) {
+            return;
+        }
+        for (let index = 0; index < base.pages.length; index++) {
+            if (!isReleasedPage(base.pages[index])) {
+                base.pages[index] = releasePage(base.pages[index]);
+            }
+        }
+        base.drawingAnchor?.clear();
+        state.fieldPassBase = undefined;
+        state.fieldPassInvalidation = undefined;
     }
 
     /** Lays the document out again from its start, as a first layout (an edit whose clean start does not hold). */
@@ -6437,15 +6502,20 @@ export class DocumentSkeleton extends Skeleton {
             ctx.fieldReferencePages = fields.fieldReferencePages;
         }
         if (retry != null) {
+            // The pass that ends is the pass before of the next one: the next one meets it after the fields of the body
+            // that may show other pages (_prepareFieldPassMeeting).
+            const meeting = this._prepareFieldPassMeeting(state, retry);
             this._releaseLayoutsBefore(state);
+            state.fieldPassBase = meeting?.base;
+            state.fieldPassInvalidation = meeting?.invalidation;
             recordStoryPageCreations(retry);
             state.fieldRestartShownPageCount = Math.max(state.fieldRestartShownPageCount, state.lastPublishedPageCount);
             state.paginationRevision++;
             state.ctx = retry;
             // the context whose fields the pass kept is that of the pass before
             state.fieldContext = undefined;
-            // the pass lays the whole document out: no page of the layout before is kept
-            state.cleanStart = undefined;
+            // the pass lays the whole document out: it can meet the pass before only
+            state.cleanStart = meeting == null ? undefined : { pageIndex: 0, section: 0, block: 0, pendingRowBuild: null };
             state.sectionIndex = 0;
             state.paragraphIndex = 0;
             state.sectionInitialized = false;
