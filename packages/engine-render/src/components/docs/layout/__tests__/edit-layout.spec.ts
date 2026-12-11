@@ -417,19 +417,26 @@ describe('the layout of an edit', () => {
         });
     }
 
-    for (const [name, lines, edited, text, bullets, notes] of [
+    for (const [name, lines, edited, text, bullets, notes, header, keepNext] of [
         ['begins after the rows of the page before it', (_row: number) => 15, 'r5l3', 'xyz ', false],
         ['opens its page', (row: number) => (row === 4 ? 10 : 11), 'r5l3', 'xyz ', false],
         ['begins after the rows of the page before it, with lines added', (_row: number) => 15, 'r5l3', `more${P}more${P}`, false],
         ['begins after the rows of the page before it, lists in the cells', (_row: number) => 15, 'r5l3', `more${P}more${P}`, true],
         ['opens its page, lists in the cells', (row: number) => (row === 4 ? 10 : 11), 'r5l3', 'xyz ', true],
         ['begins after the rows of the page before it, notes on its page', (_row: number) => 15, 'r5l3', `more${P}more${P}`, false, ['r4l13', 'r5l1', 'r5l9']],
+        ['begins after the rows of the page before it, under heading rows repeated on every page', (row: number) => (row < 2 ? 1 : 15), 'r5l3', `more${P}more${P}`, false, [], 2],
+        ['begins after the rows of the page before it, rows kept with the next (the start of the map)', (_row: number) => 15, 'r5l3', `more${P}more${P}`, false, [], 0, true],
     ] as const) {
         it(`starts the layout of an edit in a table at the page where the row of the edit ${name}`, () => {
             // Rows of more lines than a page: no page of the table begins with a row, so the clean starts of the map
             // are before the table; the layout starts at the page of the row, with the rows of that page before it as
             // the layout before finished them.
-            const snapshot = withNotes(withText(document(12, lines, 0, false, bullets), 60), notes ?? []);
+            const snapshot = withNotes(withText(document(12, lines, header ?? 0, false, bullets), 60), notes ?? []);
+            if (keepNext) {
+                // the first paragraph of the cell of row 7 keeps with the next: its row keeps with the row after it
+                const keeping = snapshot.body!.paragraphs!.find((paragraph) => paragraph.startIndex === snapshot.body!.dataStream.indexOf(P, snapshot.body!.dataStream.indexOf('r7l0')))!;
+                keeping.paragraphStyle = { ...keeping.paragraphStyle, keepNext: BooleanNumber.TRUE };
+            }
             const skeleton = skeletonOf(snapshot);
             skeleton.calculate();
             const before = skeleton.getSkeletonData()!.pages;
@@ -457,8 +464,16 @@ describe('the layout of an edit', () => {
             expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
             // the pages before the row's page are those of the layout before (the one just before it is copied when the
             // layout finishes the pages after it)
-            expect(pages.slice(0, rowPage - 1).every((page) => kept.has(page))).toBe(true);
+            if (!keepNext) {
+                expect(pages.slice(0, rowPage - 1).every((page) => kept.has(page))).toBe(true);
+            }
             expect(kept.has(pages[rowPage])).toBe(false);
+            if (keepNext) {
+                // a table with rows kept with the next starts at the start of the map, before the table: the page of
+                // the table's first row is laid out again
+                const firstRowPage = before.findIndex((page) => page.skeTables.size > 0);
+                expect(kept.has(pages[firstRowPage])).toBe(false);
+            }
             skeleton.dispose();
             fresh.dispose();
         });
