@@ -415,11 +415,18 @@ interface ICleanEditStart {
 /** A table laid out from the row of an edit on its first page (ICleanEditStart.tablePlan). */
 interface IEditTablePlan {
     tableStart: number;
+    listTruncations?: Map<string, Map<number, IParagraphList[]>>;
+    wholeRowsAhead?: boolean;
     tableRow: Omit<ITableRowStart, 'opening' | 'keptWithParagraph'>;
     sliceRows: IDocumentSkeletonRow[];
     lists: DocumentLayoutMapLists;
     /** What the layout before wrote down of the rows of the table, which the rows before the row of the edit keep. */
-    rows: { starts?: Map<number, ITableRowStart>; lists?: Map<number, Map<string, IParagraphList[][]>>; measures?: Map<number, { height: number; pageBreak: boolean }> };
+    rows: {
+        starts?: Map<number, ITableRowStart>;
+        lists?: Map<number, Map<string, IParagraphList[][]>>;
+        measures?: Map<number, { height: number; pageBreak: boolean }>;
+        rollbacks?: Set<number>;
+    };
 }
 
 /** What a layout started from a map did (stepLayoutFromMap). */
@@ -2392,6 +2399,9 @@ export class DocumentSkeleton extends Skeleton {
             // the table is laid out in slices when its rows measured whole pass the room of a page
             pendingRowBuild.wholeHeightAbove = page.pageHeight - page.marginTop - page.marginBottom;
         }
+        if (pendingRowBuild != null && fromRow?.wholeRowsAhead) {
+            this._measureWholeRowsAhead(ctx, pendingRowBuild, fromRow.listTruncations);
+        }
         const blocks = this._getTopLevelBlocks(sections);
         return {
             incrementalStart: {
@@ -2430,6 +2440,10 @@ export class DocumentSkeleton extends Skeleton {
         plan?: IEditTablePlan;
         /** A start on the first page of the table: the lines before the table there, finished. */
         prefixLines?: IDocumentSkeletonLine[];
+        /** The levels of the lists a row before the row took off (rollbackListCache), set after the rows measured whole. */
+        listTruncations?: Map<string, Map<number, IParagraphList[]>>;
+        /** The rows from the row are measured whole before the slices: the table has lists in its cells. */
+        wholeRowsAhead?: boolean;
     } | null {
         const refuse = (reason: string) => {
             this._editStartRefusal = reason;
@@ -2464,7 +2478,8 @@ export class DocumentSkeleton extends Skeleton {
         if (tableSource.tableRows.some((item) => item.tableCells.some((cell) => (cell.rowSpan ?? 1) > 1))) {
             return refuse('merged rows');
         }
-        if (rowLists == null && paragraphs.some((paragraph) => paragraph.startIndex > tableNode.startIndex && paragraph.startIndex < tableNode.endIndex && paragraph.bullet != null)) {
+        const cellLists = paragraphs.some((paragraph) => paragraph.startIndex > tableNode.startIndex && paragraph.startIndex < tableNode.endIndex && paragraph.bullet != null);
+        if (rowLists == null && cellLists) {
             return refuse('lists without counters');
         }
         if (tableNode.children.some((rowNode) => {
@@ -2543,7 +2558,15 @@ export class DocumentSkeleton extends Skeleton {
             sliceRows = [...holder.skeTables.values()][0].rows;
         }
         const { opening: _opening, keptWithParagraph: _kept, ...tableRow } = recorded;
-        const lists = serializeListState(rowLists ?? blockState.lists);
+        // A row before the row of the edit that the slices laid out again for its notes took the items of its cells,
+        // and of the cells after it, off the counters of the lists (rollbackListCache): the counters before the row are
+        // not those the whole measure wrote down, and the start is not taken.
+        const listTruncations: Map<string, Map<number, IParagraphList[]>> | undefined = undefined;
+        if (cellLists && [...states.tableListRollbacks.get(tableNode.startIndex) ?? []].some((rolled) => rolled < row)) {
+            return refuse('lists of rows laid out again for their notes');
+        }
+        const counters = rowLists;
+        const lists = serializeListState(counters ?? blockState.lists);
         // On the first page of the table, the lines of the blocks before it, as the layout before finished them: the
         // start without a clean start of the map there takes them (prefixLines). Notes they refer to would be notes of
         // the page the table's notes do not see.
@@ -2582,15 +2605,20 @@ export class DocumentSkeleton extends Skeleton {
                 sliceRows,
                 lists,
                 measureNumber: page.pageNumber,
+                listTruncations,
+                wholeRowsAhead: cellLists,
                 plan: {
                     tableStart: tableNode.startIndex,
                     tableRow,
                     sliceRows: sliceRows!,
                     lists,
+                    listTruncations,
+                    wholeRowsAhead: cellLists,
                     rows: {
                         starts: states.tableRows.get(tableNode.startIndex),
                         lists: states.tableRowLists.get(tableNode.startIndex),
                         measures: states.tableRowMeasures.get(tableNode.startIndex),
+                        rollbacks: states.tableListRollbacks.get(tableNode.startIndex),
                     },
                 },
             };
@@ -2618,6 +2646,8 @@ export class DocumentSkeleton extends Skeleton {
             lists,
             measureNumber: opensPage ? before.pageNumber : page.pageNumber,
             sliceRows,
+            listTruncations,
+            wholeRowsAhead: cellLists,
         };
     }
 
@@ -6092,6 +6122,9 @@ export class DocumentSkeleton extends Skeleton {
             ctx.recordedBodyBlock = paragraphNode.startIndex;
             const states = ctx.bodyBlockStates;
             if (states != null) {
+                if (plan.rows.rollbacks != null) {
+                    states.tableListRollbacks.set(plan.tableStart, new Set(plan.rows.rollbacks));
+                }
                 for (const [map, rows] of [[states.tableRows, plan.rows.starts], [states.tableRowLists, plan.rows.lists], [states.tableRowMeasures, plan.rows.measures]] as const) {
                     if (rows != null) {
                         (map as Map<number, Map<number, unknown>>).set(plan.tableStart, new Map(rows as Map<number, unknown>));
@@ -6113,6 +6146,9 @@ export class DocumentSkeleton extends Skeleton {
             }
             // the table is laid out in slices when its rows measured whole pass the room of a page
             build.wholeHeightAbove = curSkeletonPage.pageHeight - curSkeletonPage.marginTop - curSkeletonPage.marginBottom;
+            if (plan.wholeRowsAhead) {
+                this._measureWholeRowsAhead(ctx, build, plan.listTruncations);
+            }
             state.cleanStart!.pendingRowBuild = build;
             return;
         }
@@ -6741,6 +6777,11 @@ export class DocumentSkeleton extends Skeleton {
                 newStates.tableRowMeasures.set(offset + delta, new Map(rows));
             }
         }
+        for (const [offset, rows] of oldStates.tableListRollbacks) {
+            if (offset >= start - delta) {
+                newStates.tableListRollbacks.set(offset + delta, new Set(rows));
+            }
+        }
         for (const [offset, rows] of oldStates.tableRowLists) {
             if (offset >= start - delta) {
                 newStates.tableRowLists.set(offset + delta, new Map([...rows].map(([row, lists]) => [row, withDeadLists(shiftLists(lists), newState.lists)])));
@@ -6900,6 +6941,33 @@ export class DocumentSkeleton extends Skeleton {
     }
 
     /**
+     * A build started from a row of a table with lists in its cells counts their items as the whole measure of the table
+     * does, before the slices: its rows from that row measured whole first; then the levels that a row before it, laid
+     * out again by the slices for its notes, took off the counters (rollbackListCache) keep the items before that row.
+     */
+    private _measureWholeRowsAhead(
+        ctx: ILayoutContext,
+        build: ISlicedTableSkeletonBuildState,
+        truncations: Map<string, Map<number, IParagraphList[]>> | undefined
+    ): void {
+        build.wholeRowsAhead = build.rowIndex;
+        build.afterWholeRows = () => {
+            const levels = ctx.skeletonResourceReference.skeListLevel;
+            for (const [listId, depths] of truncations ?? []) {
+                const counters = levels?.get(listId);
+                if (counters == null) {
+                    continue;
+                }
+                const next = [...counters];
+                for (const [depth, items] of depths) {
+                    next[depth] = [...items];
+                }
+                levels!.set(listId, next);
+            }
+        };
+    }
+
+    /**
      * Whether a build started from a row (startTableSkeletonsBuildFromRow) gives the slices of the table as its layout
      * from the first row would: its first slice decided as the layout before decided it, the rows measured whole with a
      * page break where the layout before had one (the whole table's hasPageBreak), and, for a build of the first slice,
@@ -6998,6 +7066,11 @@ export class DocumentSkeleton extends Skeleton {
         for (const [offset, rows] of previousStates.tableRowMeasures) {
             if (offset < end || offset === tableStart) {
                 ctx.bodyBlockStates.tableRowMeasures.set(offset, new Map(rows));
+            }
+        }
+        for (const [offset, rows] of previousStates.tableListRollbacks) {
+            if (offset < end || offset === tableStart) {
+                ctx.bodyBlockStates.tableListRollbacks.set(offset, new Set(rows));
             }
         }
         for (const [offset, rows] of previousStates.tableRowLists) {

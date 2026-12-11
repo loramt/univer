@@ -48,7 +48,7 @@ import {
     shouldAllowImportedTableMarginOverflow,
 } from '../../document-compatibility';
 import { DataStreamTreeNode } from '../../view-model/data-stream-tree-node';
-import { recordTableRowLists, recordTableRowMeasure, recordTableRowStart } from '../layout-map';
+import { recordTableListRollback, recordTableRowLists, recordTableRowMeasure, recordTableRowStart } from '../layout-map';
 import { warnLayout } from '../layout-warnings';
 import {
     createNullCellPage,
@@ -587,6 +587,13 @@ export interface ISlicedTableSkeletonBuildState {
     /** A build started from a row of the first slice decided its first slice otherwise than the layout before. */
     resumedMismatch?: boolean;
     /**
+     * A build started from a row of a table with lists in its cells measures its rows whole from that row to the end
+     * before its slices, as the whole measure of the table counts their items before the slices (the next row to
+     * measure), then calls `afterWholeRows`.
+     */
+    wholeRowsAhead?: number;
+    afterWholeRows?: () => void;
+    /**
      * For a build that lays out the first slice of the table without measuring it whole: the height the rows measured
      * whole must pass for the table to be laid out in slices (the room of the page), checked at the end.
      */
@@ -718,6 +725,18 @@ function _startTableSlices(state: ISlicedTableSkeletonBuildState, room: number, 
 export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): boolean {
     if (state.complete) {
         return true;
+    }
+    if (state.wholeRowsAhead != null) {
+        // the rows from the row of the start measured whole first, one a step, as the whole measure of the table does
+        if (state.wholeRowsAhead < state.tableNode.children.length && state.resumedRows != null && state.resumedPrecomputed?.precomputed) {
+            if (!state.resumedRows.has(state.wholeRowsAhead)) {
+                state.resumedRows.set(state.wholeRowsAhead, measureWholeTableRow(state, state.wholeRowsAhead));
+            }
+            state.wholeRowsAhead++;
+            return false;
+        }
+        state.wholeRowsAhead = undefined;
+        state.afterWholeRows?.();
     }
 
     const rowNode = state.tableNode.children[state.rowIndex];
@@ -1968,6 +1987,9 @@ function dealWithTableRow(
             const lists = ctx.skeletonResourceReference.skeListLevel;
             if (lists) {
                 rollbackListCache(lists, rowNode);
+                if (curPage.type === DocumentSkeletonPageType.BODY && curPage.segmentId === '' && rowNode.parent != null) {
+                    recordTableListRollback(ctx, rowNode.parent.startIndex, row);
+                }
             }
             return nextHeights;
         }
