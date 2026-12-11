@@ -180,6 +180,51 @@ function withPageHeader(snapshot: IDocumentData, fieldType = 'PAGE'): IDocumentD
     };
 }
 
+/** The document with `count` paragraphs added before the text `before`, and the edit as the layout receives it. */
+function addLines(snapshot: IDocumentData, before: string, count: number) {
+    const offset = snapshot.body!.dataStream.indexOf(before);
+    const added = Array.from({ length: count }, (_, line) => `added ${line} with words${P}`).join('');
+    const { next, invalidation } = insert(snapshot, offset, added);
+    next.body!.paragraphs!.push(...Array.from(added).flatMap((token, index) => token === P
+        ? [{ startIndex: offset + index, paragraphId: `a-${index}`, paragraphStyle: next.body!.paragraphs![0].paragraphStyle }]
+        : []));
+    next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+    return { next, invalidation, offset };
+}
+
+/** A table of contents of `entries` PAGEREF fields to the headings that follow, each after `filler` lines. */
+function tableOfContents(entries: number, filler: number) {
+    let dataStream = '';
+    const customRanges: NonNullable<IDocumentData['body']>['customRanges'] = [];
+    for (let n = 1; n <= entries; n++) {
+        dataStream += `Capitolo ${n} `;
+        const start = dataStream.length;
+        dataStream += `${T.CUSTOM_RANGE_START}9${T.CUSTOM_RANGE_END}`;
+        customRanges.push({ rangeId: `field-${n}`, rangeType: CustomRangeType.FIELD, startIndex: start, endIndex: dataStream.length - 1, properties: { fieldType: 'PAGEREF', instruction: `PAGEREF _Toc${n} \\h` } });
+        dataStream += P;
+    }
+    for (let n = 1; n <= entries; n++) {
+        dataStream += Array.from({ length: filler }, (_, k) => `R${n}.${k}${P}`).join('');
+        customRanges.push({ rangeId: `bookmark-${n}`, rangeType: CustomRangeType.BOOKMARK, startIndex: dataStream.length, endIndex: dataStream.length, properties: { name: `_Toc${n}` } });
+        dataStream += `Titolo ${n}${P}`;
+    }
+    dataStream += T.SECTION_BREAK;
+    const base = document(1, () => 1);
+    const snapshot: IDocumentData = {
+        ...base,
+        body: {
+            dataStream,
+            paragraphs: Array.from(dataStream).flatMap((token, startIndex) => token === P
+                ? [{ startIndex, paragraphId: `p-${startIndex}`, paragraphStyle: base.body!.paragraphs![0].paragraphStyle }]
+                : []),
+            sectionBreaks: [{ startIndex: dataStream.length - 1, sectionId: 's' }],
+            customRanges,
+        },
+        tableSource: {},
+    };
+    return { snapshot, dataStream };
+}
+
 describe('the layout of an edit', () => {
     let univer: Univer;
     let locale: LocaleService;
@@ -560,6 +605,85 @@ describe('the layout of an edit', () => {
             skeleton.dispose();
         });
     }
+
+    for (const isolate of [false, true]) {
+        it(`publishes the page an edit moved the caret onto once it is laid out (isolated: ${isolate})`, () => {
+            // Lines added at the foot of a page move the caret onto the next page, still laid out: publishing it
+            // finalized it while lines still came onto it, and it ended after the lines it had.
+            const snapshot = withText(document(1, () => 1), 400);
+            const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale, { isolateIncrementalPublications: isolate });
+            skeleton.calculate();
+            const { next, invalidation, offset } = addLines(snapshot, 'line 40 of', 4);
+            skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+            const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: invalidation.newEnd, invalidation });
+            let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+            for (let slice = 0; slice < 100_000 && !progress.complete; slice++) {
+                progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+            }
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
+    it('keeps one layout of the document while the Worker lays an edit out', () => {
+        // The layout Worker (shared publications) lets the pages of the layout before go once the new layout has gone
+        // past them: their placeholders keep only their size and offsets. The pages ahead stay for the meeting with the
+        // layout before.
+        const snapshot = withText(document(1, () => 1), 400);
+        const skeleton = skeletonOf(snapshot);
+        skeleton.calculate();
+        const previous = skeleton.getSkeletonData()!;
+        const pages = [...previous.pages];
+        const { next, invalidation, offset } = addLines(snapshot, 'line 40 of', 4);
+        skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+        const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: invalidation.newEnd, invalidation });
+        let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+        let released = 0;
+        for (let slice = 0; slice < 100_000 && !progress.complete; slice++) {
+            progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+            released = Math.max(released, previous.pages.filter((page, index) => page !== pages[index] && page.isLayoutPlaceholder && page.sections.length === 0).length);
+        }
+        expect(released).toBeGreaterThan(0);
+        const fresh = skeletonOf(next);
+        fresh.calculate();
+        expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+        expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+        skeleton.dispose();
+        fresh.dispose();
+    });
+
+    it('lets the layout before and the pass before go when the Worker lays the whole document out again', () => {
+        // A table of contents whose pages change: the layout of the edit lays the document out again for its fields.
+        // From then on nothing of the layout before nor of the pass before stays: their pages are placeholders, and
+        // the anchors of the drawings of the pass before, which hold the lines of its paragraphs, are gone.
+        const { snapshot, dataStream } = tableOfContents(4, 300);
+        const skeleton = skeletonOf(snapshot);
+        skeleton.calculate();
+        const offset = dataStream.indexOf('R3.0');
+        const { next, invalidation } = addLines(snapshot, 'R3.0', 300);
+        skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+        const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: invalidation.newEnd, invalidation });
+        let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+        let checked = false;
+        for (let slice = 0; slice < 100_000 && !progress.complete; slice++) {
+            progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+            if (!checked && (progress.paginationRevision ?? 0) > 0) {
+                checked = true;
+                const shown = skeleton.getSkeletonData()!;
+                expect(shown.pages.every((page) => page.isLayoutPlaceholder && page.sections.length === 0)).toBe(true);
+                expect(shown.drawingAnchor?.size ?? 0).toBe(0);
+            }
+        }
+        expect(checked).toBe(true);
+        const fresh = skeletonOf(next);
+        fresh.calculate();
+        expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+        skeleton.dispose();
+        fresh.dispose();
+    });
 
     it('ends as calculate() after edits one after the other, each started before the last one ended', () => {
         const snapshot = document(60, () => 1);
