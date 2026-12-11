@@ -762,6 +762,31 @@ function getPageContentSignature(page: IDocumentSkeletonPage): string {
  * What a publication shows of a page of the active layout, as one comparable value: its offsets, margins, notes, the
  * places of its drawings and tables, and the place and offsets of each of its lines.
  */
+/**
+ * The page whose lines the borders of the paragraphs of page `index` join (updateParagraphBorders): the page before it,
+ * or, over pages that hold no line of the body, as those of a table that fills them, the last page before them that holds
+ * one. The paragraph after such a table forms one box with the paragraph before it when their borders are the same.
+ */
+function getParagraphBorderNeighbourIndex(pages: IDocumentSkeletonPage[], index: number): number {
+    let neighbour = index - 1;
+    while (neighbour > 0 && !pages[neighbour].sections.some((section) => section.columns.some((column) => column.lines.length > 0))) {
+        neighbour--;
+    }
+    return neighbour;
+}
+
+/** Whether the lines of the body of two copies of a page have the same borders. */
+function hasSameLineBorders(first: IDocumentSkeletonPage, second: IDocumentSkeletonPage): boolean {
+    const lines = (page: IDocumentSkeletonPage) => page.sections.flatMap((section) => section.columns.flatMap((column) => column.lines));
+    const firstLines = lines(first);
+    const secondLines = lines(second);
+    return firstLines.length === secondLines.length && firstLines.every((line, index) => {
+        const other = secondLines[index];
+        const borders = (value: typeof line) => JSON.stringify([value.borderTop, value.borderBottom, value.borderBetween, value.borderLeft, value.borderRight]);
+        return borders(line) === borders(other);
+    });
+}
+
 function getPublishedPageSignature(page: IDocumentSkeletonPage): string {
     const parts: unknown[] = [
         page.st,
@@ -3772,10 +3797,11 @@ export class DocumentSkeleton extends Skeleton {
             const startIndex = ctx.skeleton.pages[state.finalizedPageCount - 1]?.ed ?? -1;
             updateBlockIndex(pages, startIndex, ctx.docsConfig.documentCompatibilityPolicy);
             updateInlineDrawingCoordsAndBorder(ctx, pages);
-            const previousPageIndex = state.finalizedPageCount - 1;
-            if (previousPageIndex >= 0 && previousPageIndex < state.stablePageCount) {
-                const sourcePage = ctx.skeleton.pages[previousPageIndex];
-                const previousPage = clonePageFlowForPublish(sourcePage);
+            // the borders join those of the last line before the pages, over pages of a table that hold no line
+            const previousPageIndex = state.finalizedPageCount > 0
+                ? getParagraphBorderNeighbourIndex(ctx.skeleton.pages, state.finalizedPageCount)
+                : -1;
+            const installCopy = (sourcePage: IDocumentSkeletonPage, previousPage: IDocumentSkeletonPage) => {
                 previousPage.parent = ctx.skeleton;
                 ctx.skeleton.pages[previousPageIndex] = previousPage;
                 // the copy is the page of the document: the stories it was created with are its own
@@ -3784,15 +3810,28 @@ export class DocumentSkeleton extends Skeleton {
                     creation.page = previousPage;
                     setStoryPageCreation(previousPage, creation);
                 }
+            };
+            const borderPages = (previousPage: IDocumentSkeletonPage | null) => [
+                ...(previousPage == null ? [] : [previousPage]),
+                ...ctx.skeleton.pages.slice(Math.max(0, previousPageIndex + 1), Math.min(ctx.skeleton.pages.length, endPageIndex + 1)),
+            ];
+            const sourcePage = previousPageIndex >= 0 ? ctx.skeleton.pages[previousPageIndex] : null;
+            if (sourcePage != null && previousPageIndex < state.stablePageCount && previousPageIndex < state.finalizedPageCount - 1) {
+                // a page of the layout before, pages before: kept unless the borders of its lines change, as the last
+                // line before the pages takes those of the box it ends
+                const previousPage = clonePageFlowForPublish(sourcePage);
+                updateParagraphBorders(ctx, borderPages(previousPage), pages);
+                if (!hasSameLineBorders(sourcePage, previousPage)) {
+                    installCopy(sourcePage, previousPage);
+                }
+            } else {
+                let previousPage = sourcePage;
+                if (sourcePage != null && previousPageIndex < state.stablePageCount) {
+                    previousPage = clonePageFlowForPublish(sourcePage);
+                    installCopy(sourcePage, previousPage);
+                }
+                updateParagraphBorders(ctx, borderPages(previousPage), pages);
             }
-            updateParagraphBorders(
-                ctx,
-                ctx.skeleton.pages.slice(
-                    Math.max(0, state.finalizedPageCount - 1),
-                    Math.min(ctx.skeleton.pages.length, endPageIndex + 1)
-                ),
-                pages
-            );
         }
         if (state.complete && publishedPageCount >= ctx.skeleton.pages.length) {
             updateParagraphBorders(ctx, ctx.skeleton.pages);
@@ -6918,6 +6957,10 @@ export class DocumentSkeleton extends Skeleton {
         const caretIndex = checkpoint.pageIndex + caretSlice;
         const laid = pages.slice(0, caretSlice + 1);
         const before = ctx.skeleton.pages[checkpoint.pageIndex - 1];
+        // the page of the last line before the copies, over pages of the table that hold no line
+        const borderNeighbour = checkpoint.pageIndex > 0
+            ? ctx.skeleton.pages[getParagraphBorderNeighbourIndex(ctx.skeleton.pages, checkpoint.pageIndex)]
+            : null;
         this._restoreIncrementalParagraphCheckpoint(ctx, checkpoint);
         if (dirty || laid.length !== caretSlice + 1 || pages.length < caretSlice + 2 || before == null) {
             return;
@@ -6926,7 +6969,7 @@ export class DocumentSkeleton extends Skeleton {
         const copies = laid.map(clonePageFlowForPublish);
         updateBlockIndex(copies, before.ed, ctx.docsConfig.documentCompatibilityPolicy);
         updateInlineDrawingCoordsAndBorder(ctx, copies);
-        updateParagraphBorders(ctx, [clonePageFlowForPublish(before), ...copies], copies);
+        updateParagraphBorders(ctx, [clonePageFlowForPublish(borderNeighbour ?? before), ...copies], copies);
         if (!copies[caretSlice].sections.some((section) => section.columns.some((column) => holds(column.lines))) &&
             ![...copies[caretSlice].skeTables.values()].some((table) => table.rows.some((row) => row.cells.some(cellHolds)))) {
             return;
