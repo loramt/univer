@@ -855,6 +855,27 @@ function clonePageFlowForPublish(source: IDocumentSkeletonPage): IDocumentSkelet
 
     cloneEmbeddedStructures(source, page);
 
+    // The notes and their decorations with their pages copied too: shared, they kept the page of the layout they came
+    // from as their parent, and through it that layout's whole skeleton, one for every edit published (on the
+    // Mosaico, which has a note on most pages, about 11 MB more after each edit, never released).
+    if (source.notes != null) {
+        page.notes = source.notes.map((sourceNote) => {
+            const note = { ...sourceNote, parent: page };
+            note.page = clonePageFlowForPublish(sourceNote.page);
+            note.page.parent = note;
+            return note;
+        });
+    }
+    if (source.noteDecorations != null) {
+        page.noteDecorations = source.noteDecorations.map((sourceDecoration) => {
+            const decoration = { ...sourceDecoration };
+            if (sourceDecoration.page != null) {
+                decoration.page = clonePageFlowForPublish(sourceDecoration.page);
+            }
+            return decoration;
+        });
+    }
+
     return page;
 }
 
@@ -986,11 +1007,8 @@ function clonePageLayoutPlaceholderForPublish(source: IDocumentSkeletonPage): ID
  * does not shift those of the page it copies (each publication of the page shifted them again).
  */
 function clonePageFlowForShift(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
-    const page = clonePageFlowForPublish(source);
-    if (source.notes != null) {
-        page.notes = source.notes.map((note) => ({ ...note }));
-    }
-    return page;
+    // its notes are its own (clonePageFlowForPublish), so shifting their references leaves the page it copies alone
+    return clonePageFlowForPublish(source);
 }
 
 function clonePageLayoutPreviewForPublish(
