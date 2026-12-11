@@ -2183,15 +2183,15 @@ export class DocumentSkeleton extends Skeleton {
             rowStart.pageIndex >= startPageIndex
             ? rowStart.plan
             : null;
-        if (rowStart?.entry != null && rowStart.pageIndex > startPageIndex) {
-            startPageIndex = rowStart.pageIndex;
-        } else if (plan != null) {
+        if (plan != null) {
             startPageIndex = rowStart!.pageIndex;
+        } else if (rowStart?.entry != null && rowStart.pageIndex > startPageIndex) {
+            startPageIndex = rowStart.pageIndex;
         }
         if (startPageIndex < 0) {
             return null;
         }
-        const fromRow = rowStart?.entry != null && rowStart.pageIndex === startPageIndex ? rowStart : null;
+        const fromRow = plan == null && rowStart?.entry != null && rowStart.pageIndex === startPageIndex ? rowStart : null;
         const entry = fromRow?.entry ?? map.pages[startPageIndex];
         const start = fromRow?.entry?.start ?? entry.start!;
         const viewModel = this.getViewModel();
@@ -2231,6 +2231,16 @@ export class DocumentSkeleton extends Skeleton {
         } as IDocumentSkeletonPage);
         page.parent = ctx.skeleton;
         ctx.skeleton.pages.push(page);
+        if (fromRow?.prefixLines != null) {
+            // the lines before the table on its first page, as the layout before finished them
+            const column = page.sections[0].columns[0];
+            for (const line of fromRow.prefixLines) {
+                line.parent = column;
+                column.lines.push(line);
+            }
+            const source = previous.pages[startPageIndex];
+            copyMovedLinesMark(source, page);
+        }
         let pendingRowBuild: ReturnType<typeof startTableSkeletonsBuildFromRow> = null;
         if (start.tableRow != null && tableNode != null) {
             // the page the table measures its rows on stands for the page before: it is not a page of the document
@@ -2253,6 +2263,10 @@ export class DocumentSkeleton extends Skeleton {
         if (start.tableRow != null && pendingRowBuild == null) {
             return null;
         }
+        if (pendingRowBuild != null && start.tableRow?.sliceIndex === 0) {
+            // the table is laid out in slices when its rows measured whole pass the room of a page
+            pendingRowBuild.wholeHeightAbove = page.pageHeight - page.marginTop - page.marginBottom;
+        }
         const blocks = this._getTopLevelBlocks(sections);
         return {
             incrementalStart: {
@@ -2260,7 +2274,7 @@ export class DocumentSkeleton extends Skeleton {
                 sectionIndex: start.section,
                 paragraphIndex: start.block,
                 layoutAnchor: null,
-                laidOutThrough: (start.tableRow == null ? blockStart : entry.st) - 1,
+                laidOutThrough: (start.tableRow == null || fromRow?.prefixLines != null ? blockStart : entry.st) - 1,
                 processedBlockCount: blocks.findIndex((block) => block.block === blockNode),
                 interactionPageTail: null,
             },
@@ -2289,6 +2303,8 @@ export class DocumentSkeleton extends Skeleton {
         measureNumber: number;
         sliceRows?: IDocumentSkeletonRow[];
         plan?: IEditTablePlan;
+        /** A start on the first page of the table: the lines before the table there, finished. */
+        prefixLines?: IDocumentSkeletonLine[];
     } | null {
         const states = getBodyBlockStates(previous);
         if (states == null || !this._allowsCleanStarts(previous)) {
@@ -2383,10 +2399,42 @@ export class DocumentSkeleton extends Skeleton {
         }
         const { opening: _opening, keptWithParagraph: _kept, ...tableRow } = recorded;
         const lists = serializeListState(rowLists ?? blockState.lists);
+        // On the first page of the table, the lines of the blocks before it, as the layout before finished them: the
+        // start without a clean start of the map there takes them (prefixLines). Notes they refer to would be notes of
+        // the page the table's notes do not see.
+        let prefixLines: IDocumentSkeletonLine[] | undefined;
+        const column = page.sections[0]?.columns[0];
+        if (firstPage && page.sections[0].columns.length === 1 && column != null) {
+            const before = column.lines.filter((line) => line.paragraphIndex < tableNode.startIndex);
+            if ((page.notes ?? []).every((note) => note.referenceIndex >= tableNode.startIndex) &&
+                before.length > 0 && before.every((line, index) => column.lines[index] === line)) {
+                const holder = clonePageFlowForPublish({ ...page, skeTables: new Map(), skeDrawings: new Map(), skeColumnGroups: new Map() });
+                prefixLines = holder.sections[0].columns[0].lines.slice(0, before.length);
+            }
+        }
         if (firstPage) {
             return {
                 pageIndex,
-                entry: null,
+                entry: prefixLines == null
+                    ? null
+                    : {
+                        st: page.st,
+                        ed: page.ed,
+                        number: page.pageNumber,
+                        geometry: -1,
+                        start: {
+                            tableRow: { ...tableRow, tablePage },
+                            section: entry.sectionIndex,
+                            block: entry.paragraphIndex,
+                            pageNumberStart: page.pageNumberStart ?? 1,
+                            breakType: page.breakType,
+                            lists: -1,
+                            ...(page.isExplicitPageBreak == null ? {} : { explicitPageBreak: page.isExplicitPageBreak }),
+                            ...(page.isNaturalPageOverflow == null ? {} : { naturalPageOverflow: page.isNaturalPageOverflow }),
+                        },
+                    },
+                prefixLines,
+                sliceRows,
                 lists,
                 measureNumber: page.pageNumber,
                 plan: {
@@ -7282,6 +7330,10 @@ export class DocumentSkeleton extends Skeleton {
             );
         if (start.tableRow != null && pendingRowBuild == null) {
             return null;
+        }
+        if (pendingRowBuild != null && start.tableRow?.sliceIndex === 0) {
+            // the table is laid out in slices when its rows measured whole pass the room of a page
+            pendingRowBuild.wholeHeightAbove = page.pageHeight - page.marginTop - page.marginBottom;
         }
 
         const generation = ++this._layoutGeneration;

@@ -464,10 +464,12 @@ describe('the layout of an edit', () => {
         });
     }
 
-    for (const [name, text, bullets] of [
-        ['a character', 'xyz ', false],
-        ['lines added', `more${P}more${P}`, false],
-        ['lines added, lists in the cells', `more${P}more${P}`, true],
+    for (const [name, text, bullets, bordered] of [
+        ['a character', 'xyz ', false, false],
+        ['lines added', `more${P}more${P}`, false, false],
+        ['lines added, lists in the cells', `more${P}more${P}`, true, false],
+        ['a character, the page not a clean start', 'xyz ', false, true],
+        ['lines added, lists in the cells, the page not a clean start', `more${P}more${P}`, true, true],
     ] as const) {
         it(`lays out the table of an edit from its row on the page where the table starts under a paragraph (${name})`, () => {
             // The page opens with a paragraph, the table starts under it, and its second row, the row of the edit, begins
@@ -476,8 +478,16 @@ describe('the layout of an edit', () => {
             const { next: snapshot } = addLines(base, 'Before', 30);
             const opening = snapshot.body!.paragraphs!.find((paragraph) => paragraph.startIndex === snapshot.body!.dataStream.indexOf(P, snapshot.body!.dataStream.indexOf('Before')))!;
             opening.paragraphStyle = { ...opening.paragraphStyle, pageBreakBefore: BooleanNumber.TRUE };
+            if (bordered) {
+                // a paragraph with borders, which join those of the line before it: its page is no clean start of the
+                // map, and the layout starts with its lines as the layout before finished them
+                const border = { color: { rgb: '#000000' }, width: { v: 1 }, dashStyle: 1, padding: { v: 1 } };
+                opening.paragraphStyle = { ...opening.paragraphStyle, borderTop: border, borderBottom: border } as typeof opening.paragraphStyle;
+            }
             const skeleton = skeletonOf(snapshot);
             skeleton.calculate();
+            const tablePage = skeleton.getSkeletonData()!.pages.findIndex((page) => page.skeTables.size > 0);
+            expect(skeleton.getLayoutMap()!.pages[tablePage].start == null).toBe(bordered);
             const tableStart = snapshot.body!.tables![0].startIndex;
             const firstRow = getBodyBlockStates(skeleton.getSkeletonData()!)!.tableRowMeasures.get(tableStart)!.get(0);
             const offset = snapshot.body!.dataStream.indexOf('r1l3');
