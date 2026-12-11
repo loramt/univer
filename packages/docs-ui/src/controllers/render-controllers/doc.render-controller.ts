@@ -293,6 +293,8 @@ const EDIT_WORKER_RESUME_DELAY_MS = 150;
  * megabytes of short-lived objects.
  */
 const FAR_EDIT_WINDOW_PAGES = 2;
+/** The characters of a page of text, for the distance of an edit from the start of its block when pages are not known. */
+const FAR_EDIT_PAGE_CHARACTERS = 3_000;
 const MATERIALIZED_PAGE_WINDOW_SIZE = 5;
 
 function resolveMaterializedPageAxis(
@@ -943,7 +945,12 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         };
         const editPage = pageOf(offset);
         const startPage = pageOf(blockStart);
-        return editPage >= 0 && startPage >= 0 && editPage - startPage > FAR_EDIT_WINDOW_PAGES;
+        if (editPage >= 0 && startPage >= 0) {
+            return editPage - startPage > FAR_EDIT_WINDOW_PAGES;
+        }
+        // A page that a layout of the Worker has turned back into a placeholder keeps no offsets: the distance in
+        // characters from the start of the block, as many as FAR_EDIT_WINDOW_PAGES pages of text hold
+        return offset - blockStart > FAR_EDIT_WINDOW_PAGES * FAR_EDIT_PAGE_CHARACTERS;
     }
 
     private _waitForConfiguredFonts(layoutRequestId: number): boolean {

@@ -1871,16 +1871,19 @@ describe('doc render controller', () => {
     it('hands an edit far from the start of its block to the Worker at once, and lays a near one out on the page', async () => {
         vi.useFakeTimers();
         try {
-            for (const [blockStart, far] of [[100, true], [1_900, false]] as const) {
+            for (const [blockStart, far, placeholders] of [[100, true, false], [1_900, false, false], [100, true, true], [8_500, false, true]] as const) {
+                const at = placeholders ? 9_500 : 5_500;
                 // twelve pages of 1,000 characters; the edit at 5,500 is on page 6, in a block (a table) that starts at
                 // `blockStart`: on page 1, four pages before it, or on page 2... the same page for the second
                 const { commandCallbacks, controller, layoutExecutorService, skeletonManager } = createControllerFixture({
                     useWorker: true,
+                    // with `placeholders`, pages a layout of the Worker turned back into placeholders: no offsets, and the
+                    // distance in characters decides (an edit at 9,500 is far from a block at 100, near one at 8,500)
                     pages: Array.from({ length: 12 }, (_, index) => ({
                         pageWidth: 640,
                         pageHeight: 900,
-                        st: index * 1_000,
-                        ed: index * 1_000 + 999,
+                        st: placeholders ? -1 : index * 1_000,
+                        ed: placeholders ? -1 : index * 1_000 + 999,
                         skeDrawings: new Map(),
                         skeTables: new Map(),
                     })),
@@ -1895,17 +1898,17 @@ describe('doc render controller', () => {
                     })),
                 });
                 const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
-                const near = blockStart === 1_900 ? 5_100 : blockStart;
+                expect(far).toBe(blockStart === 100);
                 skeleton.getViewModel.mockReturnValue({
                     getDataModel: vi.fn(() => ({ getSnapshot: vi.fn(() => ({ disabled: false })) })),
-                    getChildren: () => [{ startIndex: 0, endIndex: 11_999, children: [{ startIndex: near, endIndex: 9_000 }] }],
+                    getChildren: () => [{ startIndex: 0, endIndex: 11_999, children: [{ startIndex: blockStart === 1_900 ? 5_100 : blockStart, endIndex: 11_000 }] }],
                 });
                 commandCallbacks[0]({
                     id: RichTextEditingMutation.id,
                     params: {
                         unitId: 'doc-unit',
-                        textRanges: [{ startOffset: 5_501, endOffset: 5_501, collapsed: true, isActive: true }],
-                        actions: ['body', { et: 'text-x', e: [{ t: 'r', len: 5_500 }, { t: 'i', len: 1, body: { dataStream: 'x' } }] }],
+                        textRanges: [{ startOffset: at + 1, endOffset: at + 1, collapsed: true, isActive: true }],
+                        actions: ['body', { et: 'text-x', e: [{ t: 'r', len: at }, { t: 'i', len: 1, body: { dataStream: 'x' } }] }],
                     },
                 } satisfies ICommandInfo);
                 if (far) {
