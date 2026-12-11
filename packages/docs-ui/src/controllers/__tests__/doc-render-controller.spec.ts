@@ -764,6 +764,47 @@ describe('doc render controller', () => {
         controller.dispose();
     });
 
+    it('draws again for a Worker step that publishes pages, and not for one that publishes none', () => {
+        const { controller, skeletonManager } = createControllerFixture({ useWorker: true });
+        const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+        skeleton.reportLayoutStepProgress = vi.fn();
+        skeleton.applyLayoutPublication = vi.fn(() => ({}));
+        const mainComponent = (controller as unknown as { _context: { mainComponent: { makeDirty: (state?: boolean) => unknown } } })._context.mainComponent;
+        const draws = vi.spyOn(mainComponent, 'makeDirty');
+        const step = (publication: unknown, progress: Record<string, unknown>) =>
+            (controller as unknown as { _handleLayoutProgress: (...args: unknown[]) => void })._handleLayoutProgress(
+                'doc-unit',
+                skeleton,
+                { reason: 'edit', anchor: 0 },
+                { didPublish: true, complete: false, reason: 'edit', processedBlockCount: 10, totalBlockCount: 100, ...progress },
+                publication,
+                false,
+                false,
+                false,
+                false,
+                undefined,
+                false
+            );
+        const empty = { kind: 'page', left: 0, top: 0, st: 0, pages: [], resources: { reset: false, skeHeaders: [], skeFooters: [] } };
+
+        // a step of the second pass far from the view: its progress is applied (the indicator moves), nothing is drawn
+        step(empty, {});
+        expect(skeleton.applyLayoutPublication).toHaveBeenCalledTimes(1);
+        expect(skeleton.reportLayoutStepProgress).toHaveBeenCalledTimes(1);
+        expect(draws).not.toHaveBeenCalled();
+
+        // pages, a header, the anchor or the end of the layout are drawn
+        step({ ...empty, pages: [{ pageIndex: 3 }] }, {});
+        expect(draws).toHaveBeenCalledTimes(1);
+        step({ ...empty, resources: { reset: false, skeHeaders: [{}], skeFooters: [] } }, {});
+        expect(draws).toHaveBeenCalledTimes(2);
+        step(empty, { didPublishAnchor: true });
+        expect(draws).toHaveBeenCalledTimes(3);
+        step(empty, { complete: true });
+        expect(draws.mock.calls.length).toBeGreaterThanOrEqual(4);
+        controller.dispose();
+    });
+
     it('refreshes page layout and selection after rich text mutations resize the document', async () => {
         const { commandCallbacks, pageLayoutService, selectionManager } = createControllerFixture();
 

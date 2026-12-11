@@ -346,6 +346,16 @@ export interface IDocLayoutScheduleOptions {
     layoutMapPageIndex?: number;
 }
 
+/** A publication of pages that carries none, and no header, footer or reset of the resources. */
+function isEmptyPagePublication(publication: Parameters<DocumentSkeleton['applyLayoutPublication']>[0]): boolean {
+    const candidate = publication as { kind?: string; pages?: unknown[]; resources?: { reset?: boolean; skeHeaders?: unknown[]; skeFooters?: unknown[] } };
+    return candidate.kind === 'page' &&
+        (candidate.pages?.length ?? 0) === 0 &&
+        candidate.resources?.reset !== true &&
+        (candidate.resources?.skeHeaders?.length ?? 0) === 0 &&
+        (candidate.resources?.skeFooters?.length ?? 0) === 0;
+}
+
 function mapPreviousOffsetToCurrent(
     offset: number,
     invalidation: IDocumentLayoutInvalidation | undefined
@@ -1150,7 +1160,19 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             publication != null && progress.complete && !isInitialLayout,
             preserveInactiveViewportAnchor
         );
+        const pagesBefore = skeleton.getSkeletonData()?.pages.length;
         const applyResult = this._applyLayoutPublication(unitId, skeleton, publication, progress);
+        // A step of the Worker that brings no page, no header or footer and does not end the layout (a pass that
+        // goes on far from the view, or the fields' pass): nothing to draw again. Drawing the pages in view for each
+        // of them (one a frame for seconds after an edit) allocated hundreds of megabytes on the page.
+        const publishesNothing = publication != null &&
+            !progress.complete &&
+            !progress.didPublishAnchor &&
+            isEmptyPagePublication(publication) &&
+            skeleton.getSkeletonData()?.pages.length === pagesBefore;
+        if (publishesNothing) {
+            return;
+        }
 
         const editorRenderConfig = this._editorService.getEditorRenderConfig(unitId);
         if (editorRenderConfig && !editorRenderConfig.scrollBar) {
