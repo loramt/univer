@@ -389,16 +389,18 @@ describe('the layout of an edit', () => {
         });
     }
 
-    for (const [name, lines, edited, text] of [
-        ['begins after the rows of the page before it', (_row: number) => 15, 'r5l3', 'xyz '],
-        ['opens its page', (row: number) => (row === 4 ? 10 : 11), 'r5l3', 'xyz '],
-        ['begins after the rows of the page before it, with lines added', (_row: number) => 15, 'r5l3', `more${P}more${P}`],
+    for (const [name, lines, edited, text, bullets] of [
+        ['begins after the rows of the page before it', (_row: number) => 15, 'r5l3', 'xyz ', false],
+        ['opens its page', (row: number) => (row === 4 ? 10 : 11), 'r5l3', 'xyz ', false],
+        ['begins after the rows of the page before it, with lines added', (_row: number) => 15, 'r5l3', `more${P}more${P}`, false],
+        ['begins after the rows of the page before it, lists in the cells', (_row: number) => 15, 'r5l3', `more${P}more${P}`, true],
+        ['opens its page, lists in the cells', (row: number) => (row === 4 ? 10 : 11), 'r5l3', 'xyz ', true],
     ] as const) {
         it(`starts the layout of an edit in a table at the page where the row of the edit ${name}`, () => {
             // Rows of more lines than a page: no page of the table begins with a row, so the clean starts of the map
             // are before the table; the layout starts at the page of the row, with the rows of that page before it as
             // the layout before finished them.
-            const snapshot = withText(document(12, lines), 60);
+            const snapshot = withText(document(12, lines, 0, false, bullets), 60);
             const skeleton = skeletonOf(snapshot);
             skeleton.calculate();
             const before = skeleton.getSkeletonData()!.pages;
@@ -408,7 +410,12 @@ describe('the layout of an edit', () => {
             const { next, invalidation } = insert(snapshot, offset, text);
             for (let index = 0; index < text.length; index++) {
                 if (text[index] === P) {
-                    next.body!.paragraphs!.push({ ...structuredClone(snapshot.body!.paragraphs![0]), startIndex: offset + index, paragraphId: `m-${index}` });
+                    next.body!.paragraphs!.push({
+                        ...structuredClone(snapshot.body!.paragraphs![0]),
+                        startIndex: offset + index,
+                        paragraphId: `m-${index}`,
+                        ...(bullets ? { bullet: { listType: PresetListType.ORDER_LIST, listId: 'cells', nestingLevel: 0 } } : {}),
+                    });
                 }
             }
             next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);

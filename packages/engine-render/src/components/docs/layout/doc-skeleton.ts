@@ -2289,8 +2289,9 @@ export class DocumentSkeleton extends Skeleton {
         // Merged rows, lists in the cells and rows kept with the next one carry state across rows that the start does
         // not write down.
         const paragraphs = viewModel.getBody()?.paragraphs ?? [];
+        const rowLists = states.tableRowLists.get(tableNode.startIndex)?.get(row);
         if (tableSource.tableRows.some((item) => item.tableCells.some((cell) => (cell.rowSpan ?? 1) > 1)) ||
-            paragraphs.some((paragraph) => paragraph.startIndex > tableNode.startIndex && paragraph.startIndex < tableNode.endIndex && paragraph.bullet != null) ||
+            (rowLists == null && paragraphs.some((paragraph) => paragraph.startIndex > tableNode.startIndex && paragraph.startIndex < tableNode.endIndex && paragraph.bullet != null)) ||
             tableNode.children.some((rowNode) => {
                 const first = rowNode.children[0]?.children[0]?.children[0];
                 return first?.nodeType === DataStreamTreeNodeType.PARAGRAPH &&
@@ -2364,7 +2365,9 @@ export class DocumentSkeleton extends Skeleton {
                     ...(page.isNaturalPageOverflow == null ? {} : { naturalPageOverflow: page.isNaturalPageOverflow }),
                 },
             },
-            lists: serializeListState(blockState.lists),
+            // the counters before the row: where its items are counted (tableRowLists), or before the table when its
+            // cells have no items
+            lists: serializeListState(rowLists ?? blockState.lists),
             measureNumber: opensPage ? before.pageNumber : page.pageNumber,
             sliceRows,
         };
@@ -6286,6 +6289,11 @@ export class DocumentSkeleton extends Skeleton {
                 newStates.tableRows.set(offset + delta, new Map(rows));
             }
         }
+        for (const [offset, rows] of oldStates.tableRowLists) {
+            if (offset >= start - delta) {
+                newStates.tableRowLists.set(offset + delta, new Map([...rows].map(([row, lists]) => [row, withDeadLists(shiftLists(lists), newState.lists)])));
+            }
+        }
         if (previous.skeListLevel != null && ctx.skeletonResourceReference.skeListLevel != null) {
             // the block met has no item of the dead lists: their counters now are those before it
             const current = new Map(ctx.skeletonResourceReference.skeListLevel);
@@ -6381,6 +6389,11 @@ export class DocumentSkeleton extends Skeleton {
         for (const [offset, rows] of previousStates.tableRows) {
             if (offset < end || offset === tableStart) {
                 ctx.bodyBlockStates.tableRows.set(offset, new Map(rows));
+            }
+        }
+        for (const [offset, rows] of previousStates.tableRowLists) {
+            if (offset < end || offset === tableStart) {
+                ctx.bodyBlockStates.tableRowLists.set(offset, new Map(rows));
             }
         }
         ctx.bodyBlockStates.references = previousStates.references;

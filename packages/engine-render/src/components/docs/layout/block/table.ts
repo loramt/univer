@@ -48,7 +48,7 @@ import {
     shouldAllowImportedTableMarginOverflow,
 } from '../../document-compatibility';
 import { DataStreamTreeNode } from '../../view-model/data-stream-tree-node';
-import { recordTableRowStart } from '../layout-map';
+import { recordTableRowLists, recordTableRowStart } from '../layout-map';
 import { warnLayout } from '../layout-warnings';
 import {
     createNullCellPage,
@@ -203,6 +203,9 @@ function _startUnslicedTableRow(state: ITableSkeletonBuildState, rowNode: DataSt
     const { table, tableSkeleton } = state;
     const { startIndex, endIndex } = rowNode;
     const row = state.rowIndex;
+    if (state.curPage.type === DocumentSkeletonPageType.BODY && state.curPage.segmentId === '') {
+        recordTableRowLists(state.ctx, state.tableNode.startIndex, row);
+    }
     const rowSource = table.tableRows[row];
     const rowSkeleton = _getNullTableRowSkeleton(startIndex, endIndex, row, rowSource, false, tableSkeleton);
     tableSkeleton.rows.push(rowSkeleton);
