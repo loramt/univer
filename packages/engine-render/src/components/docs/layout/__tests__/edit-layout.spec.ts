@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { IDocumentData, ITable } from '@univerjs/core';
+import type { IDocumentData, IDocumentNote, ITable } from '@univerjs/core';
 import {
     BooleanNumber,
     CustomRangeType,
@@ -158,6 +158,33 @@ function withText(snapshot: IDocumentData, lines: number): IDocumentData {
     ];
     long.body.sectionBreaks = [{ startIndex: long.body.dataStream.length - 1, sectionId: 's' }];
     return long;
+}
+
+/** The document with a reference to a note of two lines after each of the texts `at`. */
+function withNotes(snapshot: IDocumentData, at: string[]): IDocumentData {
+    let next = snapshot;
+    for (const [index, text] of at.entries()) {
+        const offset = next.body!.dataStream.indexOf(text) + text.length;
+        next = insert(next, offset, '\uFFFC').next;
+        next.body!.customRanges = [
+            ...(next.body!.customRanges ?? []),
+            { rangeId: `reference-${index}`, rangeType: CustomRangeType.FOOTNOTE, startIndex: offset, endIndex: offset, wholeEntity: true, properties: { noteId: `note-${index}` } },
+        ];
+        const noteStream = `Nota ${index}${P}seconda riga${P}${T.SECTION_BREAK}`;
+        next.notes = {
+            ...next.notes,
+            [`note-${index}`]: {
+                type: 'footnote',
+                noteId: `note-${index}`,
+                body: {
+                    dataStream: noteStream,
+                    paragraphs: [...noteStream.matchAll(/\r/g)].map((match, k) => ({ paragraphId: `n-${index}-${k}`, startIndex: match.index!, paragraphStyle: snapshot.body!.paragraphs![0].paragraphStyle })),
+                    sectionBreaks: [{ sectionId: `note-section-${index}`, startIndex: noteStream.length - 1 }],
+                },
+            } as IDocumentNote,
+        };
+    }
+    return next;
 }
 
 /** The document with a header that shows the page number in a field (its saved value: 9). */
@@ -389,18 +416,19 @@ describe('the layout of an edit', () => {
         });
     }
 
-    for (const [name, lines, edited, text, bullets] of [
+    for (const [name, lines, edited, text, bullets, notes] of [
         ['begins after the rows of the page before it', (_row: number) => 15, 'r5l3', 'xyz ', false],
         ['opens its page', (row: number) => (row === 4 ? 10 : 11), 'r5l3', 'xyz ', false],
         ['begins after the rows of the page before it, with lines added', (_row: number) => 15, 'r5l3', `more${P}more${P}`, false],
         ['begins after the rows of the page before it, lists in the cells', (_row: number) => 15, 'r5l3', `more${P}more${P}`, true],
         ['opens its page, lists in the cells', (row: number) => (row === 4 ? 10 : 11), 'r5l3', 'xyz ', true],
+        ['begins after the rows of the page before it, notes on its page', (_row: number) => 15, 'r5l3', `more${P}more${P}`, false, ['r4l13', 'r5l1', 'r5l9']],
     ] as const) {
         it(`starts the layout of an edit in a table at the page where the row of the edit ${name}`, () => {
             // Rows of more lines than a page: no page of the table begins with a row, so the clean starts of the map
             // are before the table; the layout starts at the page of the row, with the rows of that page before it as
             // the layout before finished them.
-            const snapshot = withText(document(12, lines, 0, false, bullets), 60);
+            const snapshot = withNotes(withText(document(12, lines, 0, false, bullets), 60), notes ?? []);
             const skeleton = skeletonOf(snapshot);
             skeleton.calculate();
             const before = skeleton.getSkeletonData()!.pages;

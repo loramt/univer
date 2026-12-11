@@ -2320,12 +2320,16 @@ export class DocumentSkeleton extends Skeleton {
         if (!opensPage && sliceIndex !== recorded.sliceIndex) {
             return null;
         }
-        // The page holds nothing before the table, one section, no drawing of the body and no notes; nothing goes on to
-        // it from the page before but the table.
+        // The page holds nothing before the table, one section and no drawing of the body; nothing goes on to it from
+        // the page before but the table, no note either. Its notes are those of the rows it holds: of the rows before the
+        // row of the edit, the slice has the copies, whose references the notes of the page see. A page the row opens
+        // is measured as the page before, which then holds no notes.
         const noNotes = (target: IDocumentSkeletonPage) => (target.notes?.length ?? 0) === 0 && (target.noteDecorations?.length ?? 0) === 0;
+        const ownNotes = (target: IDocumentSkeletonPage) => !(target.notes ?? []).some((note) => note.continued) &&
+            (target.noteDecorations ?? []).every((decoration) => decoration.kind === 'separator');
         if (
             slice.top > 0.001 || page.sections.length !== 1 || page.skeDrawings.size > 0 || page.isLayoutPlaceholder ||
-            hasMovedLines(page) || hasMovedLines(before) || !noNotes(page) || (opensPage && !noNotes(before)) ||
+            hasMovedLines(page) || hasMovedLines(before) || (opensPage ? !noNotes(page) || !noNotes(before) : !ownNotes(page)) ||
             page.sections.some((section) => section.columns.some((column) => column.lines.some((line) => line.top < slice.top + slice.height - 0.001 && line.st < tableNode.startIndex)))
         ) {
             return null;
