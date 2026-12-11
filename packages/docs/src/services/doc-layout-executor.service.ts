@@ -425,6 +425,11 @@ export class DocLayoutExecutorService extends Disposable {
     private readonly _hydrationSamples = new Map<string, number[]>();
     /** Whether an executor was registered: its documents stay laid out incrementally if it fails (hasIncrementalLayout). */
     private _incrementalLayout = false;
+    /**
+     * The documents an edit moved to the whole layout of the page after the executor failed (useWholeLayout): laid out
+     * in slices on the page an edit kept two layouts of a long document in memory and could exceed the heap.
+     */
+    private readonly _wholeLayoutUnits = new Set<string>();
     /** The layout maps given for the next initial layout of a document (setLayoutMap), by unit. */
     private readonly _layoutMaps = new Map<string, IDocumentLayoutMap>();
     private readonly _customRangePresentationProviders = new Set<DocLayoutCustomRangePresentationProvider>();
@@ -528,6 +533,7 @@ export class DocLayoutExecutorService extends Disposable {
         return toDisposable(() => {
             // unregistered, not failed: the documents go back to the layout of the page without an executor
             this._incrementalLayout = false;
+            this._wholeLayoutUnits.clear();
             if (this._executor === executor) {
                 this._executor = null;
                 this._executorReady = null;
@@ -551,8 +557,24 @@ export class DocLayoutExecutorService extends Disposable {
      * Whether documents are laid out incrementally: an executor is registered, or was and failed. Then the page lays
      * them out in slices itself (DocLayoutCoordinatorService), never whole in one task.
      */
-    hasIncrementalLayout(): boolean {
-        return this._executor != null || this._incrementalLayout;
+    hasIncrementalLayout(unitId?: string): boolean {
+        if (this._executor != null) {
+            return true;
+        }
+        return this._incrementalLayout && (unitId == null || !this._wholeLayoutUnits.has(unitId));
+    }
+
+    /** Whether the executor failed (at its start or in a recovery): the documents stay in slices on the page. */
+    hasFailed(): boolean {
+        return this._executor == null && this._incrementalLayout;
+    }
+
+    /**
+     * Without an executor (it failed), from now on lays this document out whole on the page (recalculate), as without
+     * an executor at all: its first layout stayed in slices, an edit makes the switch (DocRenderController.reRender).
+     */
+    useWholeLayout(unitId: string): void {
+        this._wholeLayoutUnits.add(unitId);
     }
 
     getExecutorStatus(): IDocLayoutExecutorStatus {

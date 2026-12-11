@@ -398,6 +398,7 @@ function createControllerFixture(options?: {
     const layoutInteractionService = new DocLayoutInteractionService();
     const layoutExecutorService = {
         getExecutor: vi.fn(() => options?.useWorker ? {} : null),
+        useWholeLayout: vi.fn(),
         getExecutorStatus: vi.fn(() => ({ state: 'active' })),
         recoverExecutor: vi.fn(() => Promise.resolve()),
         completeRecovery: vi.fn(),
@@ -577,6 +578,24 @@ describe('doc render controller', () => {
             reason: 'edit',
         }));
 
+        controller.dispose();
+    });
+
+    it('lays a document out whole from its first edit once the executor failed, its slices released first', () => {
+        // no executor, documents still incremental: the executor failed (DocLayoutExecutorService.hasIncrementalLayout)
+        const { controller, layoutExecutorService, skeletonManager } = createControllerFixture({ supportsIncrementalLayout: true });
+        (layoutExecutorService as unknown as { hasFailed: () => boolean }).hasFailed = () => true;
+        const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+        const order: string[] = [];
+        skeleton.releaseLayout = vi.fn(() => order.push('release'));
+        skeletonManager.recalculate.mockImplementation(() => {
+            order.push('recalculate');
+            return skeleton;
+        });
+        controller.reRender('doc-unit', 12, { oldStart: 12, oldEnd: 12, newEnd: 13 });
+        expect(layoutExecutorService.useWholeLayout).toHaveBeenCalledWith('doc-unit');
+        expect(order).toEqual(['release', 'recalculate']);
+        expect(skeleton.startIncrementalLayout).not.toHaveBeenCalled();
         controller.dispose();
     });
 

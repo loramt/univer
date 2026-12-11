@@ -1973,6 +1973,40 @@ describe('doc skeleton', () => {
         }
     });
 
+    it('lays a document out whole after releasing its layout as calculate() lays it out fresh', () => {
+        // the page road a document takes after its executor failed: the slices dropped, then calculate()
+        const univer = new Univer();
+        const localeService = univer.__getInjector().get(LocaleService);
+        const content = 'Paragraph text that fills a line or two of a small page.\r'.repeat(80);
+        const sized = (text: string) => {
+            const model = createDocumentModelWithStyle(text, {});
+            model.updateDocumentDataPageSize(240, 260);
+            return model;
+        };
+        const viewModel = new DocumentViewModel(sized(content));
+        const skeleton = DocumentSkeleton.create(viewModel, localeService);
+        const expected = DocumentSkeleton.create(new DocumentViewModel(sized(`X${content}`)), localeService);
+        try {
+            const generation = skeleton.startIncrementalLayout({ reason: 'initial' });
+            for (let step = 0; step < 10_000 && !skeleton.stepIncrementalLayout(generation, 0, 1).complete; step++) {
+                // one block a slice
+            }
+            viewModel.reset(sized(`X${content}`));
+            skeleton.releaseLayout();
+            expect(skeleton.getSkeletonData()).toBeNull();
+            expect(skeleton.hasCompleteLayout()).toBe(false);
+            skeleton.calculate();
+            expected.calculate();
+            const page = (data: ReturnType<typeof skeleton.getSkeletonData>) =>
+                normalizeSkeleton({ ...data!, pages: data!.pages.map((one) => ({ ...one, sectionId: '' })) });
+            expect(page(skeleton.getSkeletonData())).toEqual(page(expected.getSkeletonData()));
+        } finally {
+            expected.dispose();
+            skeleton.dispose();
+            univer.dispose();
+        }
+    });
+
     it('does not resolve publication geometry while a distant edit anchor is still pending', () => {
         const univer = new Univer();
         const model = createDocumentModelWithStyle('Paragraph text.\r'.repeat(80), {});
