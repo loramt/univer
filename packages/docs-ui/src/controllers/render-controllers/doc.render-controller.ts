@@ -667,12 +667,31 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             return;
         }
 
+        const hasExplicitEditAnchor = anchor != null || priorityAnchor != null || invalidation != null;
+        if (
+            this._docLayoutExecutorService.hasFailed?.() === true &&
+            docSkeletonManagerService.supportsIncrementalLayout() &&
+            hasExplicitEditAnchor
+        ) {
+            // The executor failed and the document was laid out in slices on the page: an edit laid out that way keeps
+            // the old layout and the new one of a long document in memory together, up to the heap's limit (the
+            // Mosaico crashed the tab). From its first edit the document is laid out whole on the page, as without an
+            // executor, the slices it held released first.
+            this._docLayoutExecutorService.useWholeLayout(unitId);
+            this._layoutRequestId++;
+            this._cancelWorkerHandoff();
+            this._pendingWorkerEditBatch = null;
+            this._layoutCoordinator.cancel();
+            skeleton.releaseLayout();
+            docSkeletonManagerService.recalculate();
+            return;
+        }
+
         if (!docSkeletonManagerService.supportsIncrementalLayout()) {
             docSkeletonManagerService.recalculate();
             return;
         }
 
-        const hasExplicitEditAnchor = anchor != null || priorityAnchor != null || invalidation != null;
         const layoutOptions: IDocLayoutScheduleOptions = !skeleton.hasCompleteLayout() && !hasExplicitEditAnchor
             ? { reason: 'initial' }
             : {

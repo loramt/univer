@@ -3415,6 +3415,25 @@ export class DocumentSkeleton extends Skeleton {
      * Whether this skeleton owns a fully finalized layout that can be used as
      * stable geometry while a later incremental generation is still running.
      */
+    /**
+     * Drops every layout the skeleton holds (what it shows, the last complete layout, what its incremental or external
+     * layout kept), before a calculate() that lays the document out again whole: the old layout and the new one are
+     * then never in memory together. Nothing may draw it before that calculate().
+     */
+    releaseLayout(): void {
+        this.cancelIncrementalLayout();
+        this._mapLayout = null;
+        this._mapExtent = null;
+        this._externalLayoutProgress = null;
+        this._externalProtectedPages = null;
+        this._externalProtectedContinuousLayout = null;
+        this._skeletonData = null;
+        this._lastCompleteSkeletonData = null;
+        this._completedReferencePages = undefined;
+        this._completedFieldState = undefined;
+        this.makeDirty(true);
+    }
+
     hasCompleteLayout(): boolean {
         return this._lastCompleteSkeletonData != null;
     }

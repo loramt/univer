@@ -94,7 +94,7 @@ export class DocSkeletonManagerService extends RxDisposable implements IRenderMo
 
         // An executor that failed leaves the layout incremental, on the page: an edit then lays out its interaction
         // window and the rest in slices, never the whole document in one task (recalculate).
-        return this._docLayoutExecutorService.hasIncrementalLayout() &&
+        return this._docLayoutExecutorService.hasIncrementalLayout(this._context.unitId) &&
             !isInternalEditorID(this._context.unitId) &&
             !getDocumentLayoutPresentation(this._context.unit) &&
             !hasDocumentHeaderFooterReferenceLayout(this._context.unit) &&
