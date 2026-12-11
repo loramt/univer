@@ -667,6 +667,22 @@ describe('doc render controller', () => {
         controller.dispose();
     });
 
+    it('says a layout runs while the handoff to the Worker waits, not only while one is scheduled', () => {
+        const { controller } = createControllerFixture({ useWorker: true });
+        const internals = controller as unknown as {
+            _layoutCoordinator: { hasScheduledLayout: () => boolean };
+            _workerHandoffTimer: unknown;
+            isLayingOut: () => boolean;
+        };
+        internals._layoutCoordinator = { ...internals._layoutCoordinator, hasScheduledLayout: () => false };
+        internals._workerHandoffTimer = null;
+        expect(internals.isLayingOut()).toBe(false);
+        internals._workerHandoffTimer = 1;
+        expect(internals.isLayingOut()).toBe(true);
+        internals._workerHandoffTimer = null;
+        controller.dispose();
+    });
+
     it('tells the skeleton how far the Worker is also for a step that published nothing', () => {
         const { controller, skeletonManager } = createControllerFixture({ useWorker: true });
         const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;

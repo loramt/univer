@@ -716,6 +716,17 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
      * The map of the pages of the complete layout of the document as it is now (IDocumentLayoutMap), to keep with it:
      * the Worker's, or the page's without a Worker; null while a layout runs or an edit has not been laid out.
      */
+    /**
+     * Whether a layout of the document runs or waits to run: its window on the page, the handoff to the Worker, the
+     * Worker's, a layout asked for by changes not scheduled yet. False once the document is laid out as it is now.
+     */
+    isLayingOut(): boolean {
+        return this._layoutCoordinator.hasScheduledLayout() ||
+            this._workerHandoffTimer != null ||
+            this._pendingWorkerHandoff != null ||
+            this._pendingChangesetLayoutRequest != null;
+    }
+
     async getLayoutMap(): Promise<IDocumentLayoutMap | null> {
         if (this._layoutCoordinator.hasScheduledLayout()) {
             return null;
