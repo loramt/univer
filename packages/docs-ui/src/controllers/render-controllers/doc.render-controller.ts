@@ -908,6 +908,9 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
      * the edit: the block of the body that holds the edit (a table) begins that far before it. The pages are found by
      * the offsets they keep, placeholders included.
      */
+    /** Where each page started in the last complete layout (_completeLayoutPresentation), for _startsFarFromEdit. */
+    private _completedPageStarts: number[] | null = null;
+
     private _startsFarFromEdit(skeleton: DocumentSkeleton, options: IDocLayoutScheduleOptions): boolean {
         const invalidation = options.invalidation;
         if (options.reason !== 'edit' || invalidation == null || this._context.unit.documentStyle.documentFlavor !== DocumentFlavor.TRADITIONAL) {
@@ -931,13 +934,17 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         if (blockStart == null || pages == null) {
             return false;
         }
+        // the start of a page: its own, or, for a page a layout turned back into a placeholder, the one it had in the
+        // last complete layout (the offsets before the edits since: a few characters off at most while one types)
+        const completed = this._completedPageStarts;
+        const startOf = (index: number) => (pages[index].st >= 0 ? pages[index].st : completed?.[index] ?? -1);
         const pageOf = (at: number) => {
             let found = -1;
             for (let index = 0; index < pages.length; index++) {
-                const page = pages[index];
-                if (page.st >= 0 && page.st <= at) {
+                const start = startOf(index);
+                if (start >= 0 && start <= at) {
                     found = index;
-                } else if (page.st > at) {
+                } else if (start > at) {
                     break;
                 }
             }
@@ -1317,6 +1324,9 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         didReplaceProtectedPages: boolean
     ): void {
         this._docLayoutExecutorService.completeRecovery(unitId);
+        // where each page starts, as the complete layout has it: a later layout turns pages back into placeholders
+        // without offsets (_startsFarFromEdit)
+        this._completedPageStarts = skeleton.getSkeletonData()?.pages.map((page) => page.st) ?? null;
         if (refreshCompleteSelection || didReplaceProtectedPages || this._docSelectionRenderService.hasPendingSelection) {
             const isEditing = preserveEditingSelection ||
                 didReplaceProtectedPages ||

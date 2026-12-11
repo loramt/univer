@@ -1871,8 +1871,16 @@ describe('doc render controller', () => {
     it('hands an edit far from the start of its block to the Worker at once, and lays a near one out on the page', async () => {
         vi.useFakeTimers();
         try {
-            for (const [blockStart, far, placeholders] of [[100, true, false], [1_900, false, false], [100, true, true], [8_500, false, true]] as const) {
-                const at = placeholders ? 9_500 : 5_500;
+            for (const [blockStart, far, placeholders, completed] of [
+                [100, true, false, false],
+                [1_900, false, false, false],
+                [100, true, true, false],
+                [8_500, false, true, false],
+                // placeholders, and the page starts of the last complete layout: the pages decide again (an edit 5,400
+                // characters from its block, near by the characters, is on the sixth page after it)
+                [100, true, true, true],
+            ] as const) {
+                const at = placeholders && !completed ? 9_500 : 5_500;
                 // twelve pages of 1,000 characters; the edit at 5,500 is on page 6, in a block (a table) that starts at
                 // `blockStart`: on page 1, four pages before it, or on page 2... the same page for the second
                 const { commandCallbacks, controller, layoutExecutorService, skeletonManager } = createControllerFixture({
@@ -1899,6 +1907,9 @@ describe('doc render controller', () => {
                 });
                 const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
                 expect(far).toBe(blockStart === 100);
+                if (completed) {
+                    Reflect.set(controller, '_completedPageStarts', Array.from({ length: 12 }, (_, index) => index * 1_000));
+                }
                 skeleton.getViewModel.mockReturnValue({
                     getDataModel: vi.fn(() => ({ getSnapshot: vi.fn(() => ({ disabled: false })) })),
                     getChildren: () => [{ startIndex: 0, endIndex: 11_999, children: [{ startIndex: blockStart === 1_900 ? 5_100 : blockStart, endIndex: 11_000 }] }],
