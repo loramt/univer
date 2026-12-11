@@ -3441,6 +3441,7 @@ export class DocumentSkeleton extends Skeleton {
         this._lastCompleteSkeletonData = null;
         this._completedReferencePages = undefined;
         this._completedFieldState = undefined;
+        this._pendingRevisionChecks = null;
         this.makeDirty(true);
     }
 
