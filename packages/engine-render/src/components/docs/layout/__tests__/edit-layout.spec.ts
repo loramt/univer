@@ -685,6 +685,45 @@ describe('the layout of an edit', () => {
         fresh.dispose();
     });
 
+    for (const [isolate, header] of [[false, null], [true, null], [false, 'PAGE'], [false, 'NUMPAGES'], [true, 'NUMPAGES']] as const) {
+        it(`meets the pass before after the fields when it lays the document out again for them (isolated: ${isolate}, header: ${header})`, () => {
+            // A table of contents whose pages change: the pass laid out again for its PAGEREF fields lays the body
+            // out as the pass before did once it is past the last field, and meets it there as the layout of an edit
+            // meets the layout before.
+            // (the stories show the page and the page count of the pass: the pages it meets take its stories)
+            const contents = tableOfContents(4, 300);
+            const { dataStream } = contents;
+            const snapshot = header == null ? contents.snapshot : withPageHeader(contents.snapshot, header);
+            const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale, { isolateIncrementalPublications: isolate });
+            skeleton.calculate();
+            const offset = dataStream.indexOf('R3.0');
+            const { next, invalidation } = addLines(snapshot, 'R3.0', 300);
+            skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+            const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: invalidation.newEnd, invalidation });
+            let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+            let passSteps = -1;
+            for (let slice = 0; slice < 100_000 && !progress.complete; slice++) {
+                progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+                if (passSteps >= 0 || (progress.paginationRevision ?? 0) > 0) {
+                    passSteps++;
+                }
+            }
+            expect(progress.complete).toBe(true);
+            // the pass lays out the pages of the table of contents and the next one, not the 1.500 blocks after them
+            expect(passSteps).toBeGreaterThanOrEqual(0);
+            expect(passSteps).toBeLessThan(50);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            const stories = (data: ReturnType<DocumentSkeleton['getSkeletonData']>) => normalize(data!.pages.map((page) =>
+                data!.skeHeaders.get(page.headerId)?.get(page.headerLayoutKey ?? page.pageWidth)));
+            expect(stories(skeleton.getSkeletonData())).toEqual(stories(fresh.getSkeletonData()));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
     it('ends as calculate() after edits one after the other, each started before the last one ended', () => {
         const snapshot = document(60, () => 1);
         let current = snapshot;
