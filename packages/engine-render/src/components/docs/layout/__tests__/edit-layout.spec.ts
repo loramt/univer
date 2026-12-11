@@ -162,7 +162,7 @@ function withText(snapshot: IDocumentData, lines: number): IDocumentData {
 }
 
 /** The document with a reference to a note of two lines after each of the texts `at`. */
-function withNotes(snapshot: IDocumentData, at: string[]): IDocumentData {
+function withNotes(snapshot: IDocumentData, at: string[], noteLines = 2): IDocumentData {
     let next = snapshot;
     for (const [index, text] of at.entries()) {
         const offset = next.body!.dataStream.indexOf(text) + text.length;
@@ -171,7 +171,7 @@ function withNotes(snapshot: IDocumentData, at: string[]): IDocumentData {
             ...(next.body!.customRanges ?? []),
             { rangeId: `reference-${index}`, rangeType: CustomRangeType.FOOTNOTE, startIndex: offset, endIndex: offset, wholeEntity: true, properties: { noteId: `note-${index}` } },
         ];
-        const noteStream = `Nota ${index}${P}seconda riga${P}${T.SECTION_BREAK}`;
+        const noteStream = `Nota ${index}${P}${Array.from({ length: noteLines - 1 }, (_, line) => `riga ${line}${P}`).join('')}${T.SECTION_BREAK}`;
         next.notes = {
             ...next.notes,
             [`note-${index}`]: {
@@ -592,6 +592,62 @@ describe('the layout of an edit', () => {
             expect(kept.has(pages[tableEnd])).toBe(!bordered);
             skeleton.dispose();
             fresh.dispose();
+        });
+    }
+
+    for (const text of ['x', `more${P}more${P}`]) {
+        it(`ends as calculate() after an edit in a row that begins under a row with a note on its page (${text === 'x' ? 'a character' : 'lines added'})`, () => {
+            // The Mosaico of Golden Group, page 300: the row of the edit, with notes of its own, begins under the end of
+            // the row before it, whose note is on that page and goes on to the next one. A start at the row, whose notes
+            // know nothing of the rows before it, gave there a page more; the layout starts at the start of the map.
+            let found = 0;
+            let different = 0;
+            let fromRow = 0;
+            for (const noteLines of [2, 4, 8, 12]) {
+                for (let row = 3; row < 10; row++) {
+                    for (let line = 14; line >= 6; line--) {
+                        const snapshot = withNotes(withText(document(12, () => 15), 60), [`r${row - 1}l${line}`, `r${row}l0`, `r${row}l1`], noteLines);
+                        const skeleton = skeletonOf(snapshot);
+                        skeleton.calculate();
+                        const pages = skeleton.getSkeletonData()!.pages;
+                        const rowPage = pages.findIndex((page) => [...page.skeTables.values()].some((slice) => slice.rows.some((item) => !item.isRepeatRow && item.index === row)));
+                        const page = pages[rowPage];
+                        const slice = [...page.skeTables.values()][0];
+                        const before = snapshot.body!.dataStream.indexOf(`r${row - 1}l${line}`);
+                        if (!(page.notes?.some((note) => note.referenceIndex > before && note.referenceIndex < before + 12) && !page.notes.some((note) => note.continued) &&
+                        (pages[rowPage + 1]?.notes ?? []).some((note) => note.continued) &&
+                        slice.rows[0]?.index === row - 1)) {
+                            skeleton.dispose();
+                            continue;
+                        }
+                        found++;
+                        const keptPages = new Set(pages);
+                        const offset = snapshot.body!.dataStream.indexOf(`r${row}l1`);
+                        const { next, invalidation } = insert(snapshot, offset, text);
+                        for (let index = 0; index < text.length; index++) {
+                            if (text[index] === P) {
+                                next.body!.paragraphs!.push({ ...structuredClone(snapshot.body!.paragraphs![0]), startIndex: offset + index, paragraphId: `m-${index}` });
+                            }
+                        }
+                        next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+                        edit(skeleton, next, invalidation);
+                        const fresh = skeletonOf(next);
+                        fresh.calculate();
+                        if (JSON.stringify(normalize(skeleton.getSkeletonData()!.pages)) !== JSON.stringify(normalize(fresh.getSkeletonData()!.pages))) {
+                            different++;
+                        }
+                        if (keptPages.has(skeleton.getSkeletonData()!.pages[rowPage - 2])) {
+                            fromRow++;
+                        }
+                        skeleton.dispose();
+                        fresh.dispose();
+                    }
+                }
+            }
+            expect(found).toBeGreaterThan(0);
+            expect(different).toBe(0);
+            // a note of the rows before the row of the edit on its page: no start at the row
+            expect(fromRow).toBe(0);
         });
     }
 

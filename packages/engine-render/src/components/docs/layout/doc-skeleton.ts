@@ -2448,11 +2448,13 @@ export class DocumentSkeleton extends Skeleton {
             return null;
         }
         // The page holds nothing before the table, one section and no drawing of the body; nothing goes on to it from
-        // the page before but the table, no note either. Its notes are those of the rows it holds: of the rows before the
-        // row of the edit, the slice has the copies, whose references the notes of the page see. A page the row opens
-        // is measured as the page before, which then holds no notes.
+        // the page before but the table, no note either. Its notes are those of the row of the edit and of the rows after
+        // it: the notes of the table start on the page with nothing of the rows before the row, and a note of those rows
+        // takes room on the page that the start does not give it (the Mosaico of Golden Group, page 300: the note of the
+        // row before, which the page cut to give room to the row of the edit, came whole, and the row went to the next
+        // page, a page more). A page the row opens is measured as the page before, which then holds no notes.
         const noNotes = (target: IDocumentSkeletonPage) => (target.notes?.length ?? 0) === 0 && (target.noteDecorations?.length ?? 0) === 0;
-        const ownNotes = (target: IDocumentSkeletonPage) => !(target.notes ?? []).some((note) => note.continued) &&
+        const ownNotes = (target: IDocumentSkeletonPage) => !(target.notes ?? []).some((note) => note.continued || note.referenceIndex < tableNode.children[row].startIndex) &&
             (target.noteDecorations ?? []).every((decoration) => decoration.kind === 'separator');
         // On the first page of the table, the blocks before it are laid out from the start of the page (tablePlan): the
         // page must be a clean start of the map, which _prepareCleanEditStart checks.
