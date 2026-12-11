@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { ColumnSeparatorType, ICustomRange, IDocumentBody, IDocumentData, IDrawings, ISectionColumnProperties, LocaleService, Nullable } from '@univerjs/core';
+import type { ColumnSeparatorType, ICustomRange, IDocumentBody, IDocumentData, IDrawings, IParagraph, ISectionColumnProperties, LocaleService, Nullable } from '@univerjs/core';
 import {
     BaselineOffset,
     BooleanNumber,
@@ -6057,11 +6057,21 @@ export class DocumentSkeleton extends Skeleton {
         const currentParagraphs = new Set(ctx.viewModel.getBody()?.paragraphs ?? []);
         const offsetOf = (paragraph: IParagraphList['paragraph']) =>
             currentParagraphs.has(paragraph as never) ? paragraph.startIndex : shiftOffset(paragraph.startIndex);
-        const listsOf = (lists: Map<string, IParagraphList[][]>, shift: boolean) => JSON.stringify([...lists].map(([key, levels]) =>
-            [key, levels.map((level) => {
-                const last = level?.[level.length - 1];
-                return last == null ? null : [shift ? offsetOf(last.paragraph) : last.paragraph.startIndex, last.bullet];
-            })]));
+        const listOf = (levels: IParagraphList[][] | undefined, shift: boolean) => JSON.stringify(levels?.map((level) => {
+            const last = level?.[level.length - 1];
+            return last == null ? null : [shift ? offsetOf(last.paragraph) : last.paragraph.startIndex, last.bullet];
+        }) ?? null);
+        // The lists whose counters differ: the meeting holds when none of them has an item from the meeting on, as no
+        // glyph after it reads them (the states after it take the new counters, below).
+        const changedLists = (newLists: Map<string, IParagraphList[][]>, oldLists: Map<string, IParagraphList[][]>) => {
+            const changed = new Set<string>();
+            for (const key of new Set([...newLists.keys(), ...oldLists.keys()])) {
+                if (listOf(newLists.get(key), false) !== listOf(oldLists.get(key), true)) {
+                    changed.add(key);
+                }
+            }
+            return changed;
+        };
         const noCrossing = (target: IDocumentSkeletonPage, next: IDocumentSkeletonPage) =>
             !hasMovedLines(target) && !hasMovedLines(next) &&
             next.sections.length === 1 &&
@@ -6084,9 +6094,12 @@ export class DocumentSkeleton extends Skeleton {
             (page.isExplicitPageBreak ?? null) !== (old.isExplicitPageBreak ?? null) ||
             (page.isNaturalPageOverflow ?? null) !== (old.isNaturalPageOverflow ?? null) ||
             page.sectionId !== old.sectionId ||
-            !noCrossing(before, page) || !noCrossing(oldBefore, old) ||
-            listsOf(newState.lists, false) !== listsOf(oldState.lists, true)
+            !noCrossing(before, page) || !noCrossing(oldBefore, old)
         ) {
+            return false;
+        }
+        const deadLists = changedLists(newState.lists, oldState.lists);
+        if (deadLists.size > 0 && this._hasListItemsFrom(start, deadLists)) {
             return false;
         }
         // A pass laid out again for its fields shows the stories of its own fields: the pages of the pass before take
@@ -6113,6 +6126,18 @@ export class DocumentSkeleton extends Skeleton {
         this._pushStoryPageCreations(ctx, tail, numberShift);
         // What the layout before wrote down for the blocks and the rows after: the map of the edited document.
         const paragraphs = new Map((ctx.viewModel.getBody()?.paragraphs ?? []).map((paragraph) => [paragraph.startIndex, paragraph]));
+        // the lists without items from the meeting on keep, to the end, the counters they have at the meeting
+        const withDeadLists = (lists: Map<string, IParagraphList[][]>, dead: Map<string, IParagraphList[][]>) => {
+            for (const key of deadLists) {
+                const levels = dead.get(key);
+                if (levels == null) {
+                    lists.delete(key);
+                } else {
+                    lists.set(key, levels);
+                }
+            }
+            return lists;
+        };
         const shiftLists = (lists: Map<string, IParagraphList[][]>) => new Map([...lists].map(([key, levels]) => [key, levels.map((level) => (level ?? []).map((item) => {
             const offset = offsetOf(item.paragraph);
             return { bullet: item.bullet, paragraph: (paragraphs.get(offset) ?? { ...item.paragraph, startIndex: offset }) as IParagraphList['paragraph'] };
@@ -6120,7 +6145,7 @@ export class DocumentSkeleton extends Skeleton {
         for (const [offset, value] of oldStates.blocks) {
             if (offset >= block.block.startIndex - delta) {
                 newStates.blocks.set(offset + delta, {
-                    lists: shiftLists(value.lists),
+                    lists: withDeadLists(shiftLists(value.lists), newState.lists),
                     anchorClears: value.anchorClears == null ? undefined : value.anchorClears - oldState.anchorClears! + newState.anchorClears!,
                 });
             }
@@ -6131,7 +6156,9 @@ export class DocumentSkeleton extends Skeleton {
             }
         }
         if (previous.skeListLevel != null && ctx.skeletonResourceReference.skeListLevel != null) {
-            const lists = shiftLists(previous.skeListLevel);
+            // the block met has no item of the dead lists: their counters now are those before it
+            const current = new Map(ctx.skeletonResourceReference.skeListLevel);
+            const lists = withDeadLists(shiftLists(previous.skeListLevel), current);
             ctx.skeletonResourceReference.skeListLevel.clear();
             for (const [key, levels] of lists) {
                 ctx.skeletonResourceReference.skeListLevel.set(key, levels);
@@ -6165,6 +6192,45 @@ export class DocumentSkeleton extends Skeleton {
         state.sectionIndex = ctx.viewModel.getChildren().length;
         this._finishIncrementalLayout(state);
         return true;
+    }
+
+    /**
+     * Whether a paragraph from `start` on in the body, or any paragraph of a story or a note, is an item that counts
+     * in one of `lists` (the counters of the layout, keyed as linebreaking keys them: the first of the counter ids
+     * a list shares, or its own id).
+     */
+    private _hasListItemsFrom(start: number, lists: ReadonlySet<string>): boolean {
+        const snapshot = this.getViewModel().getSnapshot();
+        const counted = (bullet: IParagraph['bullet']) => {
+            if (bullet == null) {
+                return false;
+            }
+            const listId = bullet.listId ?? '';
+            const ids = bullet.listType == null ? undefined : snapshot.lists?.[bullet.listType]?.counterIds;
+            return lists.has(ids?.includes(listId) ? ids[0] : listId);
+        };
+        const paragraphs = snapshot.body?.paragraphs ?? [];
+        let low = 0;
+        let high = paragraphs.length;
+        while (low < high) {
+            const middle = (low + high) >> 1;
+            if (paragraphs[middle].startIndex < start) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        for (let index = low; index < paragraphs.length; index++) {
+            if (counted(paragraphs[index].bullet)) {
+                return true;
+            }
+        }
+        const stories = [
+            ...Object.values(snapshot.headers ?? {}),
+            ...Object.values(snapshot.footers ?? {}),
+            ...Object.values(snapshot.notes ?? {}),
+        ] as Array<{ body?: { paragraphs?: IParagraph[] } }>;
+        return stories.some((story) => story?.body?.paragraphs?.some((paragraph) => counted(paragraph.bullet)) === true);
     }
 
     /**

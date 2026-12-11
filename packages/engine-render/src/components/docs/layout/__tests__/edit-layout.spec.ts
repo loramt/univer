@@ -344,6 +344,51 @@ describe('the layout of an edit', () => {
         fresh.dispose();
     });
 
+    for (const itemAfter of [false, true]) {
+        it(`meets the layout before past the last item of a list whose counters the edit changed${itemAfter ? ', not before it' : ''}`, () => {
+            // An item added to the list of the cells counts every item after it again. Where the text after the table
+            // has no item of that list, the pages there are those of the layout before, and its state there is the
+            // new one; an item of it in that text shows the new count, so the layout does not meet before it. A
+            // paragraph that opens its page brings the pages after it back to those of the layout before.
+            const snapshot = withText(document(40, (row) => 1 + (row % 2), 0, false, true), 120);
+            const stream = snapshot.body!.dataStream;
+            const paragraphOf = (text: string) => snapshot.body!.paragraphs!.find((paragraph) => paragraph.startIndex === stream.indexOf(P, stream.indexOf(text)))!;
+            const opening = paragraphOf('line 5 of');
+            opening.paragraphStyle = { ...opening.paragraphStyle, pageBreakBefore: BooleanNumber.TRUE };
+            if (itemAfter) {
+                paragraphOf('line 80 of').bullet = { listType: PresetListType.ORDER_LIST, listId: 'cells', nestingLevel: 0 };
+            }
+            const skeleton = skeletonOf(snapshot);
+            skeleton.calculate();
+            const before = new Set(skeleton.getSkeletonData()!.pages);
+            const offset = stream.indexOf('r10l0');
+            const { next, invalidation } = insert(snapshot, offset, `new item${P}`);
+            next.body!.paragraphs!.push({
+                ...structuredClone(snapshot.body!.paragraphs!.find((paragraph) => paragraph.bullet != null)!),
+                startIndex: offset + 8,
+                paragraphId: 'new-item',
+                bullet: { listType: PresetListType.ORDER_LIST, listId: 'cells', nestingLevel: 0 },
+            });
+            next.body!.paragraphs!.sort((a, b) => a.startIndex - b.startIndex);
+            const relaid = edit(skeleton, next, invalidation);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            expect(normalize(pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            const item = next.body!.dataStream.indexOf('line 80 of');
+            const itemPage = pages.find((page) => page.st <= item && item <= page.ed)!;
+            if (itemAfter) {
+                expect(before.has(itemPage)).toBe(false);
+            } else {
+                expect(relaid).toBeLessThan(pages.length / 2);
+                expect(before.has(itemPage)).toBe(true);
+            }
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
     it('ends as calculate() after a row inserted in a table of many pages', () => {
         const snapshot = withText(document(60, (row) => 1 + (row % 2)), 120);
         const skeleton = skeletonOf(snapshot);
