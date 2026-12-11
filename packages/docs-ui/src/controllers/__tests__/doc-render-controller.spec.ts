@@ -599,6 +599,40 @@ describe('doc render controller', () => {
         controller.dispose();
     });
 
+    it('asks the skeleton for the echo of an edit before laying it out, and draws it at once, outside a composition', () => {
+        const { compositionEnd$, compositionStart$, controller, skeletonManager } = createControllerFixture({ supportsIncrementalLayout: true });
+        const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+        const order: string[] = [];
+        skeleton.echoTextEdit = vi.fn(() => {
+            order.push('echo');
+            return { applied: true, reason: '' };
+        });
+        skeleton.startIncrementalLayout.mockImplementation(() => {
+            order.push('layout');
+            return 1;
+        });
+        const mainComponent = (controller as unknown as { _context: { mainComponent: { makeDirty: ReturnType<typeof vi.fn>; layer?: { makeDirty: ReturnType<typeof vi.fn> } } } })._context.mainComponent;
+        const layer = { makeDirty: vi.fn() };
+        mainComponent.layer = layer;
+
+        controller.reRender('doc-unit', 12, { oldStart: 12, oldEnd: 12, newEnd: 13 });
+        expect(skeleton.echoTextEdit).toHaveBeenCalledWith({ oldStart: 12, oldEnd: 12, newEnd: 13 });
+        expect(order.slice(0, 2)).toEqual(['echo', 'layout']);
+        expect(layer.makeDirty).toHaveBeenCalledWith(true);
+
+        // a composition (IME, dead keys) keeps the way of the layout alone
+        skeleton.echoTextEdit.mockClear();
+        compositionStart$.next({});
+        controller.reRender('doc-unit', 13, { oldStart: 13, oldEnd: 13, newEnd: 14 });
+        expect(skeleton.echoTextEdit).not.toHaveBeenCalled();
+        compositionEnd$.next({});
+
+        // an edit without an invalidation has no echo
+        controller.reRender('doc-unit');
+        expect(skeleton.echoTextEdit).not.toHaveBeenCalled();
+        controller.dispose();
+    });
+
     it('lays a disabled document out again through its executor, and leaves it alone without one', () => {
         for (const supportsIncrementalLayout of [true, false]) {
             const { controller, skeletonManager } = createControllerFixture({ supportsIncrementalLayout });
