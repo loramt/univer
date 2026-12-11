@@ -767,8 +767,6 @@ function clonePageFlowForPublish(source: IDocumentSkeletonPage): IDocumentSkelet
             groupId,
             { ...group },
         ])),
-        // a copy shifted for a preview of the edit moves its own notes, not those of the page it copies
-        ...(source.notes == null ? {} : { notes: source.notes.map((note) => ({ ...note })) }),
         parent: undefined,
     };
 
@@ -947,11 +945,23 @@ function clonePageLayoutPlaceholderForPublish(source: IDocumentSkeletonPage): ID
     };
 }
 
+/**
+ * A copy of a page whose offsets will be shifted by an edit: it has its own notes, so that shifting their references
+ * does not shift those of the page it copies (each publication of the page shifted them again).
+ */
+function clonePageFlowForShift(source: IDocumentSkeletonPage): IDocumentSkeletonPage {
+    const page = clonePageFlowForPublish(source);
+    if (source.notes != null) {
+        page.notes = source.notes.map((note) => ({ ...note }));
+    }
+    return page;
+}
+
 function clonePageLayoutPreviewForPublish(
     source: IDocumentSkeletonPage,
     mutationDelta: number
 ): IDocumentSkeletonPage {
-    const preview = clonePageFlowForPublish(source);
+    const preview = clonePageFlowForShift(source);
     preview.isLayoutPlaceholder = true;
     shiftPageCharacterOffsets(preview, mutationDelta);
     return preview;
@@ -2392,7 +2402,7 @@ export class DocumentSkeleton extends Skeleton {
             if (page.st < invalidation.oldEnd) {
                 return clonePageLayoutPlaceholderForPublish(page);
             }
-            const retainedPage = clonePageFlowForPublish(page);
+            const retainedPage = clonePageFlowForShift(page);
             shiftPageCharacterOffsets(retainedPage, invalidation.newEnd - invalidation.oldEnd);
             return retainedPage;
         });
@@ -3108,7 +3118,7 @@ export class DocumentSkeleton extends Skeleton {
         const retainedInteractionPages = canRetainInteractionPages
             ? interactionPageSources
                 .map((page) => {
-                    const retainedPage = clonePageFlowForPublish(page);
+                    const retainedPage = clonePageFlowForShift(page);
                     shiftPageCharacterOffsets(retainedPage, mutationDelta);
                     return retainedPage;
                 })
@@ -5187,7 +5197,7 @@ export class DocumentSkeleton extends Skeleton {
             return false;
         }
 
-        const shiftedPreviousPage = clonePageFlowForPublish(candidate.previousPage);
+        const shiftedPreviousPage = clonePageFlowForShift(candidate.previousPage);
         shiftPageCharacterOffsets(
             shiftedPreviousPage,
             candidate.pageEnd - getLastBodyFlowCharIndex(candidate.previousPage)
