@@ -1,0 +1,185 @@
+/**
+ * Copyright 2023-present DreamNum Co., Ltd.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import type { IDocumentData, ITable } from '@univerjs/core';
+import {
+    BooleanNumber,
+    DataStreamTreeTokenType,
+    DocumentDataModel,
+    DocumentFlavor,
+    LocaleService,
+    LocaleType,
+    ObjectRelativeFromH,
+    ObjectRelativeFromV,
+    SpacingRule,
+    TableAlignmentType,
+    TableLayoutType,
+    TableRowHeightRule,
+    TableSizeType,
+    TableTextWrapType,
+    Univer,
+} from '@univerjs/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DocumentViewModel } from '../../view-model/document-view-model';
+import { DocumentSkeleton } from '../doc-skeleton';
+import { FontCache } from '../shaping-engine/font-cache';
+
+const T = DataStreamTreeTokenType;
+const P = T.PARAGRAPH;
+
+function normalize(value: unknown, seen = new Set<unknown>()): unknown {
+    if (value == null || typeof value !== 'object') {
+        return typeof value === 'number' && Object.is(value, -0) ? 0 : value;
+    }
+    if (seen.has(value)) {
+        return '[cycle]';
+    }
+    seen.add(value);
+    try {
+        if (value instanceof Map) {
+            return [...value.entries()].map(([key, entry]) => [key, normalize(entry, seen)]);
+        }
+        if (Array.isArray(value)) {
+            return value.map((entry) => normalize(entry, seen));
+        }
+        return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'parent').map(([key, entry]) => [key, normalize(entry, seen)]));
+    } finally {
+        seen.delete(value);
+    }
+}
+
+/** A paragraph, a table of `rows` rows of `lines` lines each, and text after it. */
+function document(rows: number, lines: (row: number) => number, after: number): IDocumentData {
+    const margin = { start: { v: 4 }, end: { v: 4 }, top: { v: 0 }, bottom: { v: 0 } };
+    const border = { color: { rgb: '#000000' }, width: { v: 1 }, dashStyle: 1 };
+    const table = `${T.TABLE_START}${Array.from({ length: rows }, (_, row) =>
+        `${T.TABLE_ROW_START}${T.TABLE_CELL_START}${Array.from({ length: lines(row) }, (_, line) => `r${row}l${line}${P}`).join('')}${T.SECTION_BREAK}${T.TABLE_CELL_END}${T.TABLE_ROW_END}`).join('')}${T.TABLE_END}`;
+    const before = `Before${P}`;
+    const text = Array.from({ length: after }, (_, line) => `line ${line} of the text${P}`).join('');
+    const dataStream = `${before}${table}After${P}${text}${T.SECTION_BREAK}`;
+    return {
+        id: 'anchor-publication',
+        body: {
+            dataStream,
+            paragraphs: Array.from(dataStream).flatMap((token, startIndex) => token === P
+                ? [{ startIndex, paragraphId: `p-${startIndex}`, paragraphStyle: { lineSpacing: 16, spacingRule: SpacingRule.EXACT, snapToGrid: BooleanNumber.FALSE } }]
+                : []),
+            sectionBreaks: Array.from(dataStream).flatMap((token, startIndex) => token === T.SECTION_BREAK ? [{ startIndex, sectionId: `s-${startIndex}` }] : []),
+            tables: [{ tableId: 't', startIndex: before.length, endIndex: before.length + table.length }],
+        },
+        tableSource: {
+            t: {
+                tableId: 't',
+                align: TableAlignmentType.START,
+                indent: { v: 0 },
+                textWrap: TableTextWrapType.NONE,
+                position: { positionH: { relativeFrom: ObjectRelativeFromH.PAGE }, positionV: { relativeFrom: ObjectRelativeFromV.PAGE } },
+                dist: { distT: 0, distB: 0, distL: 0, distR: 0 },
+                size: { type: TableSizeType.SPECIFIED, width: { v: 300 } },
+                layout: TableLayoutType.FIXED,
+                cellMargin: margin,
+                tableColumns: [{ size: { type: TableSizeType.SPECIFIED, width: { v: 300 } } }],
+                tableRows: Array.from({ length: rows }, () => ({
+                    cantSplit: BooleanNumber.FALSE,
+                    trHeight: { hRule: TableRowHeightRule.AUTO, val: { v: 0 } },
+                    tableCells: [{ margin, borderTop: border, borderBottom: border, borderLeft: border, borderRight: border }],
+                })),
+            } as unknown as ITable,
+        },
+        documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, textStyle: { ff: 'Arial', fs: 11 }, pageSize: { width: 400, height: 220 }, marginLeft: 20, marginRight: 20, marginTop: 20, marginBottom: 20 },
+    };
+}
+
+function insert(snapshot: IDocumentData, offset: number, text: string) {
+    const next = structuredClone(snapshot);
+    const body = next.body!;
+    body.dataStream = `${body.dataStream.slice(0, offset)}${text}${body.dataStream.slice(offset)}`;
+    for (const item of [...body.paragraphs!, ...body.sectionBreaks!]) {
+        if (item.startIndex >= offset) {
+            item.startIndex += text.length;
+        }
+    }
+    for (const table of body.tables ?? []) {
+        if (table.startIndex >= offset) {
+            table.startIndex += text.length;
+        }
+        if (table.endIndex > offset) {
+            table.endIndex += text.length;
+        }
+    }
+    return { next, invalidation: { oldStart: offset, oldEnd: offset, newEnd: offset + text.length } };
+}
+
+describe('the page of the caret published before the layout of an edit ends', () => {
+    let univer: Univer;
+    let locale: LocaleService;
+    beforeEach(() => {
+        Reflect.set(FontCache, '_context', null);
+        FontCache.invalidateMetrics(() => true);
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+            font: '',
+            measureText(this: CanvasRenderingContext2D, value: string) {
+                return { width: value.length * 4, fontBoundingBoxAscent: 8, fontBoundingBoxDescent: 2, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 };
+            },
+        } as unknown as CanvasRenderingContext2D);
+        univer = new Univer();
+        locale = univer.__getInjector().get(LocaleService);
+        locale.setLocale(LocaleType.EN_US);
+    });
+    afterEach(() => {
+        univer.dispose();
+        vi.restoreAllMocks();
+    });
+
+    for (const [name, lines, edited] of [
+        ['a row that goes on to the next page', (row: number) => (row === 1 ? 15 : 3), 'r1l12'],
+        ['rows of the table on several pages', (_row: number) => 15, 'r5l3'],
+    ] as const) {
+        for (const isolate of [false, true]) {
+            it(`are the pages calculate() lays out, offsets and all, for an edit in ${name} (${isolate ? 'isolated' : 'shared'} publications)`, () => {
+                // A row that goes on to the next page has its offsets on the page it begins on, and the caret on the page
+                // its text goes on to: the page before the caret's, of the layout before, showed the row before the edit.
+                const snapshot = document(12, lines, 120);
+                const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale, { isolateIncrementalPublications: isolate });
+                skeleton.calculate();
+                const offset = snapshot.body!.dataStream.indexOf(edited);
+                const { next, invalidation } = insert(snapshot, offset, 'xyz ');
+                skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+                const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: offset, priorityAnchor: offset + 4, invalidation, reuseUnaffectedTail: !isolate });
+                let progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+                for (let slice = 0; slice < 10_000 && !progress.didPublishAnchor && !progress.complete; slice++) {
+                    progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+                }
+                expect(progress.complete).toBe(false);
+                const shown = skeleton.getSkeletonData()!.pages;
+                const fresh = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(next))), locale);
+                fresh.calculate();
+                const pages = fresh.getSkeletonData()!.pages;
+                const caret = pages.findIndex((page) => [...page.skeTables.values()].some((table) => table.rows.some((row) => row.cells.some((cell) =>
+                    cell.sections.some((section) => section.columns.some((column) => column.lines.some((line) => line.st <= offset + 4 && offset + 4 <= line.ed)))))));
+                expect(caret).toBeGreaterThan(0);
+                // every page shown up to the caret's that is not a placeholder
+                const compared = shown.slice(0, caret + 1).map((page, index) => [page, index] as const).filter(([page]) => !page.isLayoutPlaceholder);
+                expect(compared.length).toBeGreaterThan(0);
+                for (const [page, index] of compared) {
+                    expect(normalize(page)).toEqual(normalize(pages[index]));
+                }
+                skeleton.dispose();
+                fresh.dispose();
+            });
+        }
+    }
+});

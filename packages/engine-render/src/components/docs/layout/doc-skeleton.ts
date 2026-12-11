@@ -3299,21 +3299,25 @@ export class DocumentSkeleton extends Skeleton {
             // completed bridge pages and atomically replace only the physical page
             // that contains the anchor. Background layout can then reconcile the
             // complete tail without making the caret page jump in the meantime.
+            // The bridge pages are those of the layout before that end before the edit: the page of a row of a table
+            // that holds the edit and goes on to the page of the caret is laid out again, and so are the pages after it.
+            const bridgeEnd = Math.min(this._getPublicationBridgeEnd(state, previous), currentPriorityPageIndex);
             const retainedBridgePages = previous.pages
-                .slice(state.stablePageCount, state.priorityPageIndex)
+                .slice(state.stablePageCount, bridgeEnd)
                 .map(clonePageFlowForPublish);
-            const priorityPage = clonePageFlowForPublish(flowPages[currentPriorityPageIndex]);
+            const laidPages = flowPages.slice(bridgeEnd, currentPriorityPageIndex + 1).map(clonePageFlowForPublish);
             const priorityPageStartIndex = retainedBridgePages.at(-1)?.ed ?? stablePages.at(-1)?.ed ?? -1;
 
             updateBlockIndex(
-                [priorityPage],
+                laidPages,
                 priorityPageStartIndex,
                 state.ctx.docsConfig.documentCompatibilityPolicy
             );
-            if (previousPriorityPage != null) {
+            const priorityPage = laidPages[laidPages.length - 1];
+            if (previousPriorityPage != null && laidPages.length === 1) {
                 priorityPage.pageNumber = previousPriorityPage.pageNumber;
             }
-            publishedFlowPages = [...stablePages, ...retainedBridgePages, priorityPage];
+            publishedFlowPages = [...stablePages, ...retainedBridgePages, ...laidPages];
         }
         const unpublishedPageStart = Math.max(state.priorityPageIndex + 1, publishedPageCount);
         const currentPriorityPage = publishedFlowPages[state.priorityPageIndex];
@@ -3412,10 +3416,13 @@ export class DocumentSkeleton extends Skeleton {
         ) {
             const priorityPage = source.pages[currentPriorityPageIndex];
             const previousPriorityPage = previous.pages[state.priorityPageIndex];
+            // the pages of the layout before up to the first that does not end before the edit (_getPublicationBridgeEnd)
+            const bridgeEnd = Math.min(this._getPublicationBridgeEnd(state, previous), currentPriorityPageIndex);
             publishedPages = [
                 ...source.pages.slice(0, state.stablePageCount),
-                ...previous.pages.slice(state.stablePageCount, state.priorityPageIndex),
-                previousPriorityPage == null
+                ...previous.pages.slice(state.stablePageCount, bridgeEnd),
+                ...source.pages.slice(bridgeEnd, currentPriorityPageIndex),
+                previousPriorityPage == null || bridgeEnd < currentPriorityPageIndex
                     ? priorityPage
                     : { ...priorityPage, pageNumber: previousPriorityPage.pageNumber },
             ];
@@ -3427,6 +3434,24 @@ export class DocumentSkeleton extends Skeleton {
             ...source,
             pages: publishedPages,
         };
+    }
+
+    /**
+     * Where the pages of the layout before that a publication shows in front of the page of the caret end: at the first
+     * of them that does not end before the edit. The page of the caret can be a later page than the one whose offsets
+     * hold the edit: a row of a table that goes on to the next page has its offsets on the page it begins on, and the
+     * caret on the page its text goes on to. That page of the layout before shows the row before the edit.
+     */
+    private _getPublicationBridgeEnd(state: IIncrementalLayoutState, previous: IDocumentSkeletonCached): number {
+        const editStart = state.invalidation?.oldStart;
+        if (editStart == null) {
+            return state.priorityPageIndex;
+        }
+        let index = state.stablePageCount;
+        while (index < state.priorityPageIndex && previous.pages[index].ed < editStart) {
+            index++;
+        }
+        return index;
     }
 
     private _findPublishablePriorityPageIndex(state: IIncrementalLayoutState): number {
