@@ -14,9 +14,10 @@
  * limitations under the License.
  */
 
-import type { IDocumentData, ITable } from '@univerjs/core';
+import type { IDocumentData, IDocumentNote, ITable } from '@univerjs/core';
 import {
     BooleanNumber,
+    CustomRangeType,
     DataStreamTreeTokenType,
     DocumentDataModel,
     DocumentFlavor,
@@ -33,6 +34,7 @@ import {
     Univer,
 } from '@univerjs/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IDocumentSkeletonPage } from '../../../../basics/i-document-skeleton-cached';
 import { DocumentViewModel } from '../../view-model/document-view-model';
 import { DocumentSkeleton } from '../doc-skeleton';
 import { FontCache } from '../shaping-engine/font-cache';
@@ -112,6 +114,12 @@ function insert(snapshot: IDocumentData, offset: number, text: string) {
             item.startIndex += text.length;
         }
     }
+    for (const range of body.customRanges ?? []) {
+        if (range.startIndex >= offset) {
+            range.startIndex += text.length;
+            range.endIndex += text.length;
+        }
+    }
     for (const table of body.tables ?? []) {
         if (table.startIndex >= offset) {
             table.startIndex += text.length;
@@ -121,6 +129,55 @@ function insert(snapshot: IDocumentData, offset: number, text: string) {
         }
     }
     return { next, invalidation: { oldStart: offset, oldEnd: offset, newEnd: offset + text.length } };
+}
+
+/** The document with a reference to a note of two lines after each of the texts `at`. */
+function withNotes(snapshot: IDocumentData, at: string[]): IDocumentData {
+    let next = snapshot;
+    for (const [index, text] of at.entries()) {
+        const offset = next.body!.dataStream.indexOf(text) + text.length;
+        next = insert(next, offset, '\uFFFC').next;
+        next.body!.customRanges = [
+            ...(next.body!.customRanges ?? []),
+            { rangeId: `reference-${index}`, rangeType: CustomRangeType.FOOTNOTE, startIndex: offset, endIndex: offset, wholeEntity: true, properties: { noteId: `note-${index}` } },
+        ];
+        const noteStream = `Nota ${index}${P}seconda riga${P}${T.SECTION_BREAK}`;
+        next.notes = {
+            ...next.notes,
+            [`note-${index}`]: {
+                type: 'footnote',
+                noteId: `note-${index}`,
+                body: {
+                    dataStream: noteStream,
+                    paragraphs: [...noteStream.matchAll(/\r/g)].map((match, k) => ({ paragraphId: `n-${index}-${k}`, startIndex: match.index!, paragraphStyle: snapshot.body!.paragraphs![0].paragraphStyle })),
+                    sectionBreaks: [{ sectionId: `note-section-${index}`, startIndex: noteStream.length - 1 }],
+                },
+            } as IDocumentNote,
+        };
+    }
+    return next;
+}
+
+/** Whether nothing under a note's page leads back to another page or skeleton than its own (note-copies.spec.ts). */
+function selfContained(note: { page: IDocumentSkeletonPage }): boolean {
+    const inside = new Set<object>([note]);
+    const stack: unknown[] = [note.page];
+    while (stack.length > 0) {
+        const value = stack.pop();
+        if (value == null || typeof value !== 'object' || inside.has(value)) {
+            continue;
+        }
+        inside.add(value);
+        const items = value instanceof Map ? [...value.values()] : Object.entries(value as Record<string, unknown>).filter(([key]) => key !== 'parent').map(([, item]) => item);
+        stack.push(...items);
+    }
+    for (const value of inside) {
+        const parent = (value as { parent?: object }).parent;
+        if (value !== note && parent != null && !inside.has(parent)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 describe('the page of the caret published before the layout of an edit ends', () => {
@@ -144,15 +201,16 @@ describe('the page of the caret published before the layout of an edit ends', ()
         vi.restoreAllMocks();
     });
 
-    for (const [name, lines, edited] of [
-        ['a row that goes on to the next page', (row: number) => (row === 1 ? 15 : 3), 'r1l12'],
-        ['rows of the table on several pages', (_row: number) => 15, 'r5l3'],
+    for (const [name, lines, edited, notes] of [
+        ['a row that goes on to the next page', (row: number) => (row === 1 ? 15 : 3), 'r1l12', []],
+        ['rows of the table on several pages', (_row: number) => 15, 'r5l3', []],
+        ['rows of the table on several pages, with notes', (_row: number) => 15, 'r5l3', ['r4l13', 'r5l1', 'r5l9', 'r6l2']],
     ] as const) {
         for (const isolate of [false, true]) {
             it(`are the pages calculate() lays out, offsets and all, for an edit in ${name} (${isolate ? 'isolated' : 'shared'} publications)`, () => {
                 // A row that goes on to the next page has its offsets on the page it begins on, and the caret on the page
                 // its text goes on to: the page before the caret's, of the layout before, showed the row before the edit.
-                const snapshot = document(12, lines, 120);
+                const snapshot = withNotes(document(12, lines, 120), [...notes]);
                 const skeleton = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))), locale, { isolateIncrementalPublications: isolate });
                 skeleton.calculate();
                 const offset = snapshot.body!.dataStream.indexOf(edited);
@@ -166,7 +224,7 @@ describe('the page of the caret published before the layout of an edit ends', ()
                 expect(progress.complete).toBe(false);
                 // the Worker publishes the page of the caret while the table that holds it is laid out
                 const building = (skeleton as unknown as { _activeLayout: { cleanStart?: { pendingRowBuild: unknown } } | null })._activeLayout?.cleanStart?.pendingRowBuild != null;
-                expect(building).toBe(!isolate && name === 'rows of the table on several pages');
+                expect(building).toBe(!isolate && name.startsWith('rows of the table on several pages'));
                 const shown = skeleton.getSkeletonData()!.pages;
                 const fresh = DocumentSkeleton.create(new DocumentViewModel(new DocumentDataModel(structuredClone(next))), locale);
                 fresh.calculate();
@@ -179,6 +237,16 @@ describe('the page of the caret published before the layout of an edit ends', ()
                 expect(compared.length).toBeGreaterThan(0);
                 for (const [page, index] of compared) {
                     expect(normalize(page)).toEqual(normalize(pages[index]));
+                    // the notes of a published page are its own: nothing in them leads to the copy of the layout the
+                    // page was laid out on
+                    for (const note of page.notes ?? []) {
+                        expect(note.parent).toBe(page);
+                        expect(note.page.parent).toBe(note);
+                        expect(selfContained(note)).toBe(true);
+                    }
+                }
+                if (notes.length > 0) {
+                    expect(compared.some(([page]) => (page.notes?.length ?? 0) > 0)).toBe(true);
                 }
                 skeleton.dispose();
                 fresh.dispose();
