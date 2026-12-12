@@ -1872,6 +1872,11 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         const offsetConfig = docsComponent.getOffsetConfig();
         const convertor = new NodePositionConvertToCursor(offsetConfig, skeleton);
         const { contentBoxPointGroup } = convertor.getRangePointData(position, position);
+        if (contentBoxPointGroup[0]?.[2] == null) {
+            // no box for the offset: the page shows an echo (its offsets are those after the edit, the offset is one
+            // before it), and the place is taken again from the pages the layout publishes
+            return null;
+        }
         const anchor = getAnchorBounding(contentBoxPointGroup);
         const viewBound = viewport.calcViewportInfo().viewBound;
         return {

@@ -34,6 +34,7 @@ import { BehaviorSubject, Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 import { DOCS_VIEW_KEY } from '../../basics/docs-view-key';
 import { DocLayoutInteractionService } from '../../services/doc-layout-interaction.service';
+import { NodePositionConvertToCursor } from '../../services/selection/convert-text-range';
 import { DocBackScrollRenderController } from '../render-controllers/back-scroll.render-controller';
 import { DocRenderController } from '../render-controllers/doc.render-controller';
 
@@ -596,6 +597,19 @@ describe('doc render controller', () => {
         expect(layoutExecutorService.useWholeLayout).toHaveBeenCalledWith('doc-unit');
         expect(order).toEqual(['release', 'recalculate']);
         expect(skeleton.startIncrementalLayout).not.toHaveBeenCalled();
+        controller.dispose();
+    });
+
+    it('takes no place for the viewport from an offset the page shows no box for (an echo shown), instead of failing', () => {
+        const { controller, skeletonManager } = createControllerFixture({ supportsIncrementalLayout: true });
+        const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+        skeleton.findNodePositionByCharIndex = vi.fn(() => ({ page: 0 }));
+        const capture = (Reflect.get(controller, '_captureViewportAnchor') as (...args: unknown[]) => unknown).bind(controller);
+        // a box: a place
+        expect(capture(skeleton, 12, { oldStart: 11, oldEnd: 11, newEnd: 12 })).toEqual(expect.objectContaining({ offset: 12 }));
+        // none (the offset before the edit on a page that shows the echo, with the offsets after it): no place
+        vi.spyOn(NodePositionConvertToCursor.prototype, 'getRangePointData').mockReturnValueOnce({ borderBoxPointGroup: [], contentBoxPointGroup: [], cursorList: [] } as never);
+        expect(capture(skeleton, 12, { oldStart: 11, oldEnd: 11, newEnd: 12 })).toBeNull();
         controller.dispose();
     });
 
