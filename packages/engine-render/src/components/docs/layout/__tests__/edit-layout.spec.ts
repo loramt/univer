@@ -38,6 +38,7 @@ import {
     Univer,
 } from '@univerjs/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DocumentLayoutSession } from '../../../../worker-layout';
 import { DocumentViewModel } from '../../view-model/document-view-model';
 import { DocumentSkeleton, shiftPageCharacterOffsets } from '../doc-skeleton';
 import { FontCache } from '../shaping-engine/font-cache';
@@ -723,6 +724,162 @@ describe('the layout of an edit', () => {
             fresh.dispose();
         });
     }
+
+    /** Stop after the caret was published and the old layout started releasing pages, as a second key can. */
+    function interruptAfterRelease(skeleton: DocumentSkeleton, { next, invalidation }: ReturnType<typeof insert>) {
+        skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(next)));
+        const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: invalidation.oldStart, priorityAnchor: invalidation.newEnd, invalidation });
+        let published = false;
+        for (let step = 0; step < 10_000 && skeleton.hasCompleteLayout(); step++) {
+            const progress = skeleton.stepIncrementalLayout(generation, 0, 1);
+            published ||= progress.didPublishAnchor === true;
+            if (progress.complete) {
+                break;
+            }
+        }
+        expect(published).toBe(true);
+        expect(skeleton.hasCompleteLayout()).toBe(false);
+        expect(skeleton.getLayoutProgress()?.complete).toBe(false);
+        skeleton.cancelIncrementalLayout(generation);
+    }
+
+    for (const [name, second] of [
+        ['next to the first', 'r6l4'],
+        ['in a row before it', 'r2l2'],
+        ['in the text after the table', 'line 20 of'],
+    ] as const) {
+        it(`keeps lists in table cells when another edit interrupts pagination (${name})`, () => {
+            const initial = withText(document(12, () => 15, 0, false, true), 400);
+            const stream = initial.body!.dataStream;
+            const breakAt = stream.indexOf(P, stream.indexOf('line 300 of'));
+            const opening = initial.body!.paragraphs!.find((paragraph) => paragraph.startIndex === breakAt)!;
+            opening.paragraphStyle = { ...opening.paragraphStyle, pageBreakBefore: BooleanNumber.TRUE };
+            const skeleton = skeletonOf(initial);
+            skeleton.calculate();
+            // The added lines move the pages up to the forced break.
+            const first = addLines(initial, 'r6l3', 2);
+            for (const paragraph of first.next.body!.paragraphs!) {
+                if (paragraph.startIndex >= first.offset && paragraph.startIndex < first.invalidation.newEnd) {
+                    paragraph.bullet = { listType: PresetListType.ORDER_LIST, listId: 'cells', nestingLevel: 0 };
+                }
+            }
+            interruptAfterRelease(skeleton, first);
+            const { next, invalidation } = insert(first.next, first.next.body!.dataStream.indexOf(second), 'xyz ');
+            edit(skeleton, next, invalidation);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
+    for (const second of [82, 36, 118]) {
+        it(`keeps numbered paragraphs when a key cancels the layout and resumes at line ${second}`, () => {
+            // The first edit starts partway through a numbered list. Its publication only knows the last
+            // counter before that page. Rewinding from it to an earlier page used to restart the list at 1.
+            const initial = withText(document(1, () => 1), 165);
+            for (const paragraph of initial.body!.paragraphs!.slice(3)) {
+                paragraph.bullet = { listType: PresetListType.ORDER_LIST, listId: 'lines', nestingLevel: 0 };
+            }
+            const skeleton = skeletonOf(initial);
+            skeleton.calculate();
+            const first = addLines(initial, 'line 80 of', 2);
+            interruptAfterRelease(skeleton, first);
+            const { next, invalidation } = insert(first.next, first.next.body!.dataStream.indexOf(`line ${second} of`), 'x');
+            const changed = edit(skeleton, next, invalidation);
+            const fresh = skeletonOf(next);
+            fresh.calculate();
+            expect(changed).toBeLessThan(fresh.getSkeletonData()!.pages.length);
+            expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+            expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+            skeleton.dispose();
+            fresh.dispose();
+        });
+    }
+
+    it('rebuilds in Worker slices after cancellation without a clean checkpoint', () => {
+        const initial = withPageHeader(withText(document(1, () => 1), 100));
+        // A numbered header excludes clean starts from the map.
+        initial.headers!.header.body!.paragraphs![0].bullet = { listType: PresetListType.ORDER_LIST, listId: 'header', nestingLevel: 0 };
+        const skeleton = skeletonOf(initial);
+        skeleton.calculate();
+        expect(skeleton.getLayoutMap()!.pages.every((page) => page.start == null)).toBe(true);
+        const first = addLines(initial, 'line 22 of', 2);
+        skeleton.getViewModel().reset(new DocumentDataModel(structuredClone(first.next)));
+        const generation = skeleton.startIncrementalLayout({ reason: 'edit', anchor: first.offset, priorityAnchor: first.invalidation.newEnd, invalidation: first.invalidation });
+        expect(skeleton.stepIncrementalLayout(generation, 0, 1).complete).toBe(false);
+        const { next, invalidation } = insert(first.next, first.next.body!.dataStream.indexOf('line 70 of'), 'x');
+        const fresh = skeletonOf(next);
+        fresh.calculate();
+        expect(edit(skeleton, next, invalidation)).toBe(fresh.getSkeletonData()!.pages.length);
+        expect(normalize(skeleton.getSkeletonData()!.pages)).toEqual(normalize(fresh.getSkeletonData()!.pages));
+        expect(skeleton.getLayoutMap()).toEqual(fresh.getLayoutMap());
+        skeleton.dispose();
+        fresh.dispose();
+    });
+
+    it.each([false, true])('keeps disjoint edits across Worker cancellations (after release: %s)', (afterRelease) => {
+        let snapshot = withText(document(1, () => 1), 180);
+        const session = new DocumentLayoutSession(new DocumentDataModel(structuredClone(snapshot)), locale);
+        const published = new Map<number, ReturnType<typeof DocumentLayoutSession.hydratePage>>();
+        const stepOnce = (generation: number) => {
+            const { progress, publication } = session.step(generation, 0, 1);
+            if (publication?.kind === 'page') {
+                for (const patch of publication.pages) {
+                    published.set(patch.pageIndex, DocumentLayoutSession.hydratePage(patch, snapshot));
+                }
+            }
+            return progress;
+        };
+        const finish = (generation: number) => {
+            for (let step = 0; step < 1000; step++) {
+                if (stepOnce(generation).complete) {
+                    return;
+                }
+            }
+            throw new Error('Layout did not complete');
+        };
+        finish(session.start({ reason: 'initial' }));
+        const start = (change: ReturnType<typeof insert>) => {
+            const { next, invalidation } = change;
+            snapshot = next;
+            session.resetDataModel(new DocumentDataModel(structuredClone(next)));
+            return session.start({ reason: 'edit', anchor: invalidation.oldStart, priorityAnchor: invalidation.newEnd, invalidation });
+        };
+        if (afterRelease) {
+            const first = start(addLines(snapshot, 'line 70 of', 2));
+            let progress = stepOnce(first);
+            for (let step = 0; step < 1000 && !progress.didPublishAnchor; step++) {
+                progress = stepOnce(first);
+            }
+            expect(progress.didPublishAnchor).toBe(true);
+            // Let the layout pass the next page, then interrupt it. The next edit itself gets only a single slice.
+            const count = progress.publishedPageCount;
+            for (let step = 0; step < 1000 && progress.publishedPageCount === count; step++) {
+                progress = stepOnce(first);
+            }
+            expect(progress.complete).toBe(false);
+            expect(progress.publishedPageCount).toBeGreaterThan(count);
+        }
+        const second = start(insert(snapshot, snapshot.body!.dataStream.indexOf('line 35 of'), 'before '));
+        expect(stepOnce(second).didPublish).toBe(false);
+        const third = start(insert(snapshot, snapshot.body!.dataStream.indexOf('line 140 of'), 'after '));
+        expect(stepOnce(second).cancelled).toBe(true);
+        expect(session.getLayoutMap()).toBeNull();
+        finish(third);
+        const fresh = skeletonOf(snapshot);
+        fresh.calculate();
+        expect(session.getLayoutMap()).toEqual(fresh.getLayoutMap());
+        for (const [index, page] of fresh.getSkeletonData()!.pages.entries()) {
+            const received = DocumentLayoutSession.hydratePage(session.getPage(index)!, snapshot);
+            expect(normalize(received)).toEqual(normalize(page));
+            expect(normalize(published.get(index)), `published page ${index}`).toEqual(normalize(page));
+        }
+        session.dispose();
+        fresh.dispose();
+    });
 
     it('ends as calculate() after edits one after the other, each started before the last one ended', () => {
         const snapshot = document(60, () => 1);

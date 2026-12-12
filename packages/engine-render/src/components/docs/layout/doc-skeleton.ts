@@ -430,6 +430,8 @@ interface IIncrementalLayoutState {
     reason: DocumentLayoutReason;
     mode: DocumentLayoutMode;
     publicationBaseSkeleton: Nullable<IDocumentSkeletonCached>;
+    /** A cancelled edit gives us a start, but no suffix known to contain all outstanding edits. */
+    resumingEdit?: boolean;
     ctx: ILayoutContext;
     sectionIndex: number;
     paragraphIndex: number;
@@ -1663,6 +1665,8 @@ export class DocumentSkeleton extends Skeleton {
     private _mapExtent: IDocumentLayoutMap | null = null;
 
     private _lastCompleteSkeletonData: Nullable<IDocumentSkeletonCached> = null;
+    /** The Worker's finalized pages and their block states, distinct from the partial publication on screen. */
+    private _cancelledEditPrefix?: { skeleton: IDocumentSkeletonCached; pageCount: number };
     private _completedHeadingCollapseSignature = '[]';
     private _publishedHeadingCollapseSignature = '[]';
 
@@ -1724,6 +1728,7 @@ export class DocumentSkeleton extends Skeleton {
 
     override dispose(): void {
         this.cancelIncrementalLayout();
+        this._cancelledEditPrefix = undefined;
         super.dispose();
         this._layoutProgress$.complete();
         this._layoutStepProgress$.complete();
@@ -1765,6 +1770,7 @@ export class DocumentSkeleton extends Skeleton {
         }
 
         this.cancelIncrementalLayout();
+        this._cancelledEditPrefix = undefined;
         this._mapLayout = null;
         this._externalLayoutProgress = null;
         this._externalProtectedPages = null;
@@ -1964,13 +1970,19 @@ export class DocumentSkeleton extends Skeleton {
                     ? mutationDelta
                     : 0
             );
+        // A second key can arrive before the first edit has finished. The latest invalidation alone need not cover
+        // the first edit. Start no later than either of them, and never take a tail from the interrupted layout.
+        if (mode !== 'paginated' || reason !== 'edit') {
+            this._cancelledEditPrefix = undefined;
+        }
+        const resumingEdit = this._cancelledEditPrefix != null;
         // An edit of a paginated document starts at the clean start of the page before it, as calculate() would lay
         // that page out: the layout map's data of that start (_prepareCleanEditStart).
         let cleanStart = mode === 'paginated' && invalidation != null && layoutOptions?.allowMetadataOnlyStructuralTailReuse !== true
-            ? this._prepareCleanEditStart(invalidation)
+            ? this._prepareCleanEditStart(invalidation.oldStart, resumingEdit ? invalidationAnchor : undefined)
             : null;
         let incrementalStart = cleanStart?.incrementalStart;
-        if (cleanStart != null) {
+        if (cleanStart != null && !resumingEdit) {
             // The page of the edit keeps its lines before the edited paragraph and, when that paragraph keeps its
             // geometry, those after it (_tryReuseInteractionPageTail): that start is the clean start's when the
             // page holds lines that a layout from its start would give, none moved across its boundaries.
@@ -2003,8 +2015,10 @@ export class DocumentSkeleton extends Skeleton {
             }
         }
         if (incrementalStart == null) {
+            // Without a checkpoint the partial publication has neither the list history nor the block states
+            // needed to rewind. Start at the beginning, still cooperatively in the Worker.
             incrementalStart = this._prepareIncrementalLayoutStart(
-                invalidationAnchor,
+                resumingEdit ? undefined : invalidationAnchor,
                 mode,
                 invalidation,
                 layoutOptions?.preserveInteractionWindow === true,
@@ -2042,6 +2056,7 @@ export class DocumentSkeleton extends Skeleton {
             reason,
             mode,
             publicationBaseSkeleton: previousSkeleton,
+            resumingEdit,
             ctx: incrementalStart.ctx,
             sectionIndex: incrementalStart.sectionIndex,
             paragraphIndex: incrementalStart.paragraphIndex,
@@ -2078,7 +2093,7 @@ export class DocumentSkeleton extends Skeleton {
                 : 0,
             lastPublishedBlockCount: incrementalStart.processedBlockCount,
             publicationRevision: 0,
-            reuseUnaffectedTail: layoutOptions?.reuseUnaffectedTail !== false,
+            reuseUnaffectedTail: !resumingEdit && layoutOptions?.reuseUnaffectedTail !== false,
             paginationRevision: 0,
             fieldRestartShownPageCount: 0,
             allowMetadataOnlyStructuralTailReuse: layoutOptions?.allowMetadataOnlyStructuralTailReuse === true,
@@ -2190,25 +2205,33 @@ export class DocumentSkeleton extends Skeleton {
      * there; the pages before it are those of the layout before. The fields start as in a first layout, so that the
      * end of the layout settles them as calculate() does. Null when the layout before has no such start.
      */
-    private _prepareCleanEditStart(invalidation: IDocumentLayoutInvalidation): {
+    private _prepareCleanEditStart(oldStart: number, pendingAnchor = oldStart): {
         incrementalStart: ReturnType<DocumentSkeleton['_prepareIncrementalLayoutStart']>;
         sectionBreakConfig: ISectionBreakConfig;
         start: ICleanEditStart;
     } | null {
-        const previous = this._lastCompleteSkeletonData;
-        if (previous == null || previous.pages.length === 0 || this._skeletonData !== previous) {
+        const checkpoint = this._cancelledEditPrefix;
+        const previous = checkpoint?.skeleton ?? this._lastCompleteSkeletonData;
+        if (previous == null || previous.pages.length === 0 || (checkpoint == null && this._skeletonData !== previous)) {
             return null;
         }
-        let editPage = previous.pages.findIndex((page) => page.ed >= invalidation.oldStart);
-        if (editPage < 0) {
-            editPage = previous.pages.length - 1;
+        const offset = Math.min(oldStart, pendingAnchor);
+        const last = Math.min(checkpoint?.pageCount ?? previous.pages.length, previous.pages.length) - 1;
+        const found = previous.pages.findIndex((page) => page.ed >= offset);
+        let editPage = found < 0 ? last : Math.min(found, last);
+        // A bounded map serializes the list counters of its last clean start only.
+        while (editPage >= 0 && previous.pages[editPage].st > offset) {
+            editPage--;
         }
-        const map = this._layoutMapUpTo(editPage);
+        if (editPage < 0) {
+            return null;
+        }
+        const map = this._layoutMapUpTo(editPage, previous);
         if (map == null) {
             return null;
         }
         let startPageIndex = editPage;
-        while (startPageIndex >= 0 && (map.pages[startPageIndex].start == null || map.pages[startPageIndex].st > invalidation.oldStart)) {
+        while (startPageIndex >= 0 && map.pages[startPageIndex].start == null) {
             startPageIndex--;
         }
         if (startPageIndex < 0) {
@@ -2865,6 +2888,20 @@ export class DocumentSkeleton extends Skeleton {
 
         state.cancelled = true;
         this._activeLayout = null;
+        if (!this._isolateIncrementalPublications && state.mode === 'paginated' && state.reason === 'edit' && state.fromMap == null) {
+            // The caret can be past the first change. With no range we cannot prove any prefix unchanged.
+            const start = state.invalidation?.oldStart ?? 0;
+            this._pendingInvalidationAnchor = Math.min(this._pendingInvalidationAnchor ?? start, start);
+            // A shared publication mixes pages of two generations and placeholders. Only the layout that produced it
+            // owns the counters at each block. Before publishing, keep the same checkpoint across rapid keystrokes.
+            if (this._cancelledEditPrefix == null) {
+                const complete = this._lastCompleteSkeletonData;
+                const finalized = state.ctx.fieldCountCandidates == null ? state.finalizedPageCount : 0;
+                this._cancelledEditPrefix = complete != null
+                    ? { skeleton: complete, pageCount: complete.pages.length }
+                    : { skeleton: state.ctx.skeleton, pageCount: finalized };
+            }
+        }
         this._layoutProgress$.next(this._getLayoutProgress(state));
     }
 
@@ -3046,6 +3083,7 @@ export class DocumentSkeleton extends Skeleton {
                 : !this._isolateIncrementalPublications && state.mode === 'paginated'
                     ? this._createSharedPublishablePartialSkeleton(state, publishedPageCount)
                     : this._createPublishablePartialSkeleton(state, publishedPageCount);
+            this._cancelledEditPrefix = undefined;
             if (isFinalPublication) {
                 this._mapExtent = null;
             } else if (state.mode === 'paginated') {
@@ -3289,14 +3327,12 @@ export class DocumentSkeleton extends Skeleton {
         ) {
             return { ...source, pages: publishedPages };
         }
-        const currentPriorityPageIndex = this._findBodyPageIndex(
-            source.pages,
-            state.priorityAnchor
-        );
-        if (
-            currentPriorityPageIndex >= 0 &&
-            publishedPageCount <= state.priorityPageIndex + 1
-        ) {
+        // On recovery, even pages between the restart and the caret can contain uncommitted changes. Send
+        // the pages we just finalized, which are also the ones recorded for the revision check.
+        const currentPriorityPageIndex = !state.resumingEdit && publishedPageCount <= state.priorityPageIndex + 1
+            ? this._findBodyPageIndex(source.pages, state.priorityAnchor)
+            : -1;
+        if (currentPriorityPageIndex >= 0) {
             const priorityPage = source.pages[currentPriorityPageIndex];
             const previousPriorityPage = previous.pages[state.priorityPageIndex];
             publishedPages = [
@@ -3402,6 +3438,7 @@ export class DocumentSkeleton extends Skeleton {
         protectedRange?: IDocumentLayoutProtectedRange;
     }): void {
         this.cancelIncrementalLayout();
+        this._cancelledEditPrefix = undefined;
         // the executor publishes the extent of the document from now on (the map, when it has one)
         this._mapExtent = null;
         const pages = this._skeletonData?.pages ?? [];
@@ -3497,6 +3534,7 @@ export class DocumentSkeleton extends Skeleton {
      */
     releaseLayout(): void {
         this.cancelIncrementalLayout();
+        this._cancelledEditPrefix = undefined;
         this._mapLayout = null;
         this._mapExtent = null;
         this._externalLayoutProgress = null;
@@ -6160,7 +6198,7 @@ export class DocumentSkeleton extends Skeleton {
         const delta = invalidation.newEnd - invalidation.oldEnd;
         // the pages of the layout before that end before this page cannot meet it any more
         this._releasePassedPreviousPages(state, (offset) => (offset >= invalidation.oldEnd ? offset + delta : offset) < start);
-        if (start <= invalidation.newEnd) {
+        if ((state.resumingEdit && state.fieldPassBase == null) || start <= invalidation.newEnd) {
             return false;
         }
         const oldStart = start - delta;
@@ -6782,8 +6820,7 @@ export class DocumentSkeleton extends Skeleton {
      * The layout map of the last complete layout, or of its pages up to `limit` only, with the counters of the lists
      * written for its last clean start only (the start an edit lays out again from).
      */
-    private _layoutMapUpTo(limit?: number): IDocumentLayoutMap | null {
-        const data = this._lastCompleteSkeletonData;
+    private _layoutMapUpTo(limit?: number, data = this._lastCompleteSkeletonData): IDocumentLayoutMap | null {
         const fields = this._completedFieldState;
         const viewModel = this.getViewModel();
         const model = viewModel.getDataModel();
@@ -6987,6 +7024,7 @@ export class DocumentSkeleton extends Skeleton {
         }
 
         this.cancelIncrementalLayout();
+        this._cancelledEditPrefix = undefined;
         this._externalLayoutProgress = null;
         this._externalProtectedPages = null;
         this._externalProtectedContinuousLayout = null;
