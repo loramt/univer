@@ -40,8 +40,10 @@ const P = T.PARAGRAPH;
 const LIST = '§';
 const margin = { start: { v: 4 }, end: { v: 4 }, top: { v: 2 }, bottom: { v: 2 } };
 
-function table(rows: number): ITable {
+function table(rows: number, autoFit = false): ITable {
     return {
+        // an autofit table of Word: its columns divided by their content
+        ...(autoFit ? { wordAutoFit: { width: { type: 'auto', value: 0 }, columns: [{ type: 'auto', value: 0 }, { type: 'auto', value: 0 }] } } : {}),
         tableId: 'table',
         align: TableAlignmentType.START,
         indent: { v: 0 },
@@ -77,11 +79,12 @@ function words(seed: number, count: number): string {
  * A body with a paragraph, a table of rows of two cells (a short title, then justified paragraphs; one cell long
  * enough to cross two pages) and a paragraph after it.
  */
-function documentWith(edit?: { at: number; insert?: string }, title = 'Corta') {
+function documentWith(edit?: { at: number; insert?: string }, title = 'Corta', autoFit = false) {
     const cell = (paragraphs: string[]) => `${T.TABLE_CELL_START}${paragraphs.map((text) => `${text}${P}`).join('')}${T.SECTION_BREAK}${T.TABLE_CELL_END}`;
     const rows = [
         [['Titolo'], [words(1, 30), words(2, 12)]],
-        [['Elenco'], Array.from({ length: 12 }, (_, i) => `${LIST}${words(10 + i, 18 + i)}`)],
+        // an autofit table measures no cell with a list (table-auto-fit.ts): plain paragraphs there
+        [['Elenco'], Array.from({ length: 12 }, (_, i) => `${autoFit ? '' : LIST}${words(10 + i, 18 + i)}`)],
         [[title], ['breve testo']],
         [['Lunga'], Array.from({ length: 30 }, (_, i) => words(40 + i, 30))],
     ];
@@ -136,7 +139,7 @@ function documentWith(edit?: { at: number; insert?: string }, title = 'Corta') {
                 .map((startIndex, k) => ({ startIndex, sectionId: `s-${k}` })),
             tables: [{ tableId: 'table', startIndex: tableStart, endIndex: tableEnd }],
         },
-        tableSource: { table: table(rows.length) },
+        tableSource: { table: table(rows.length, autoFit) },
         documentStyle: {
             documentFlavor: DocumentFlavor.TRADITIONAL,
             textStyle: { ff: 'Arial', fs: 11 },
@@ -173,6 +176,8 @@ const OFFSETS = new Set(['st', 'ed', 'paragraphIndex', 'startIndexItem', 'refere
  * for a page the echo does not show (it keeps the offsets of the document before the edit until the layout comes).
  */
 function comparable(page: IDocumentSkeletonPage, offsets = true): string {
+    // the numbers as they are: the page drawn is the page the layout makes, to the last place (a top of 94.348 against
+    // 94.34799999999998 is another page for the comparison of the corpus)
     return JSON.stringify(page, (key, value) => {
         if (key === 'parent' || (!offsets && OFFSETS.has(key))) {
             return undefined;
@@ -180,7 +185,7 @@ function comparable(page: IDocumentSkeletonPage, offsets = true): string {
         if (value instanceof Map) {
             return [...value.entries()];
         }
-        return typeof value === 'number' ? Math.round(value * 1e6) / 1e6 : value;
+        return value;
     });
 }
 
@@ -205,9 +210,12 @@ function difference(a: unknown, b: unknown, path = ''): string | null {
 describe('the echo of a character typed or deleted in a table cell', () => {
     afterEach(() => vi.restoreAllMocks());
 
-    it('shows, whenever it is accepted, the pages that calculate() lays out after the edit', () => {
+    it.each([
+        ['a fixed table', false],
+        ['an autofit table of Word', true],
+    ])('shows, whenever it is accepted, the pages that calculate() lays out after the edit, in %s', (_kind, autoFit) => {
         measureGlyphs();
-        const { dataStream } = documentWith();
+        const { dataStream } = documentWith(undefined, 'Corta', autoFit);
         const letters = [...dataStream].flatMap((char, index) => /[a-z]/.test(char) ? [index] : []);
         let accepted = 0;
         let refused = 0;
@@ -215,8 +223,8 @@ describe('the echo of a character typed or deleted in a table cell', () => {
         for (let sample = 0; sample < 80; sample++) {
             const at = letters[(sample * 7919) % letters.length];
             const insert = sample % 3 === 0 ? undefined : sample % 3 === 1 ? 'x' : 'W';
-            const before = documentWith();
-            const after = documentWith({ at, insert });
+            const before = documentWith(undefined, 'Corta', autoFit);
+            const after = documentWith({ at, insert }, 'Corta', autoFit);
             const skeleton = DocumentSkeleton.create(before.bed.viewModel, before.bed.ctx.docsConfig.localeService);
             const expected = DocumentSkeleton.create(after.bed.viewModel, after.bed.ctx.docsConfig.localeService);
             try {
@@ -255,6 +263,35 @@ describe('the echo of a character typed or deleted in a table cell', () => {
         expect(accepted).toBeGreaterThan(20);
         expect(refused).toBeGreaterThan(0);
         expect([...reasons.keys()].every((reason) => reason !== 'the cell could not be laid out')).toBe(true);
+        // eighty layouts of the document twice: slow on a busy machine
+    }, 180_000);
+
+    it('leaves the key to the layout when it moves the columns of an autofit table', () => {
+        measureGlyphs();
+        // a wide letter in the title of the first column: the widest text of that column grows, and with it the column
+        const { dataStream } = documentWith(undefined, 'Corta', true);
+        const at = dataStream.indexOf('Titolo') + 3;
+        const before = documentWith(undefined, 'Corta', true);
+        const after = documentWith({ at, insert: 'W' }, 'Corta', true);
+        const skeleton = DocumentSkeleton.create(before.bed.viewModel, before.bed.ctx.docsConfig.localeService);
+        const expected = DocumentSkeleton.create(after.bed.viewModel, after.bed.ctx.docsConfig.localeService);
+        try {
+            skeleton.calculate();
+            expected.calculate();
+            const columnsOf = (target: DocumentSkeleton) => {
+                const first = [...target.getSkeletonData()!.pages[0].skeTables.values()][0];
+                return first.tableSource.tableColumns.map((column) => column.size.width.v);
+            };
+            expect(columnsOf(expected)).not.toEqual(columnsOf(skeleton));
+            const pages = skeleton.getSkeletonData();
+            before.bed.viewModel.reset(after.bed.dataModel);
+            const result = skeleton.echoTextEdit({ oldStart: at, oldEnd: at, newEnd: at + 1 });
+            expect(result).toEqual({ applied: false, reason: 'columns of an autofit table' });
+            expect(skeleton.getSkeletonData()).toBe(pages);
+        } finally {
+            skeleton.dispose();
+            expected.dispose();
+        }
     });
 
     it('leaves the key to the layout when the edited paragraph takes another room', () => {

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { ColumnSeparatorType, ICustomRange, IDocumentBody, IDocumentData, IDrawings, ISectionColumnProperties, LocaleService, Nullable } from '@univerjs/core';
+import type { ColumnSeparatorType, ICustomRange, IDocumentBody, IDocumentData, IDrawings, ISectionColumnProperties, ITable, LocaleService, Nullable } from '@univerjs/core';
 import {
     BaselineOffset,
     BooleanNumber,
@@ -103,6 +103,7 @@ import {
     cachePrecomputedSlicedTableSkeletons,
     cachePrecomputedTableSkeleton,
     getTableIdAndSliceIndex,
+    resolveTableForLayout,
     startTableSkeletonBuild,
     startTableSkeletonsBuild,
     startTableSkeletonsBuildFromRow,
@@ -131,7 +132,7 @@ import { layoutPagelessDocumentNotes } from './pageless-note-layout';
 import { projectDocumentReferenceLayout } from './reference-layout-projection';
 import { FontCache } from './shaping-engine/font-cache';
 import { layoutStoriesForFieldRetry, layoutStoriesOfMetPages, StoryRelayout } from './story-relayout';
-import { compareTextEchoCell, compareTextEchoParagraph, findTextEchoCell, findTextEchoGlyph, listLabels, paragraphLines, replaceTextEchoParagraph, shiftTextEchoOffsets } from './text-echo';
+import { adoptTextEchoCellGeometry, adoptTextEchoParagraphGeometry, compareTextEchoCell, compareTextEchoParagraph, findTextEchoCell, findTextEchoGlyph, listLabels, paragraphLines, replaceTextEchoParagraph, shiftTextEchoOffsets } from './text-echo';
 import {
     getDrawingAnchorClearCount,
     getLastLine,
@@ -3609,6 +3610,18 @@ export class DocumentSkeleton extends Skeleton {
         const t0 = performance.now();
         const ctx = this._prepareLayoutContext();
         const sectionBreakConfig = prepareSectionBreakConfig(ctx, sectionIndex);
+        if ((table.tableSource as { wordAutoFit?: unknown }).wordAutoFit != null) {
+            // an autofit table of Word divides its columns by their content: an edit can move every column, and the
+            // echo lays out one cell
+            const source = viewModel.getTableByStartIndex(tableNode!.startIndex)?.tableSource;
+            const fitted = source == null ? null : resolveTableForLayout(ctx, shown[fragments[0].pageIndex], viewModel, tableNode!, sectionBreakConfig, source);
+            const widths = (columns: ITable['tableColumns'] | undefined) => (columns ?? []).map((column) => column.size.width.v);
+            const before = widths(table.tableSource.tableColumns);
+            const after = widths(fitted?.tableColumns);
+            if (after.length !== before.length || after.some((width, index) => width !== before[index])) {
+                return refuse('columns of an autofit table');
+            }
+        }
         const t1 = performance.now();
         const before = paragraph.endIndex - delta;
         const position = cellSection.children.indexOf(paragraph);
@@ -3651,10 +3664,12 @@ export class DocumentSkeleton extends Skeleton {
             // a paragraph that goes on another part is laid out with its cell (below)
             const lines = laid != null && laid.length === 1 ? paragraphLines(laid[0], paragraph.endIndex) : null;
             if (lines != null) {
-                const reason = compareTextEchoParagraph(paragraphLines(fragment.cell, before), lines);
+                const shownLines = paragraphLines(fragment.cell, before);
+                const reason = compareTextEchoParagraph(shownLines, lines);
                 if (reason != null) {
                     return refuse(reason);
                 }
+                adoptTextEchoParagraphGeometry(shownLines, lines);
                 const t3p = performance.now();
                 const copy = clonePageFlowForShift(shown[fragment.pageIndex]);
                 shiftTextEchoOffsets(copy, oldStart, delta);
@@ -3718,6 +3733,7 @@ export class DocumentSkeleton extends Skeleton {
         if (reason != null) {
             return refuse(reason);
         }
+        adoptTextEchoCellGeometry(fragments.map((fragment) => fragment.cell), pages, { before: paragraph.endIndex - delta, after: paragraph.endIndex });
         // the pages that show the cell, each a copy of the page shown with the cell laid out again in it
         const next = new Map<number, { base: IDocumentSkeletonPage; echo: IDocumentSkeletonPage }>();
         fragments.forEach((fragment, part) => {

@@ -392,6 +392,69 @@ export function compareTextEchoParagraph(before: IDocumentSkeletonLine[], after:
     return null;
 }
 
+/**
+ * Gives the lines laid out again the numbers of the lines the page shows where the comparison found them close: the
+ * layout of the edit lays the lines whose room does not change at the very numbers it had (the same sums in the same
+ * order), while the echo, laid out from another start (the cell, or the paragraph alone), can end a few units in the
+ * last place apart (a top of 94.348 against 94.34799999999998). `lines`: the lines of the edited paragraph only, in
+ * the same order (compareTextEchoParagraph found them alike).
+ */
+export function adoptTextEchoParagraphGeometry(before: IDocumentSkeletonLine[], after: IDocumentSkeletonLine[]): void {
+    before.forEach((line, index) => {
+        const target = after[index];
+        for (const key of LINE_GEOMETRY) {
+            (target as unknown as Record<string, unknown>)[key] = line[key];
+        }
+    });
+}
+
+/**
+ * The same for a cell laid out again (compareTextEchoCell found it alike): the places of its sections and columns,
+ * the geometry of every line and, for the lines the edit did not touch, of their divides and glyphs too.
+ */
+export function adoptTextEchoCellGeometry(
+    before: IDocumentSkeletonPage[],
+    after: IDocumentSkeletonPage[],
+    edited: { before: number; after: number }
+): void {
+    before.forEach((a, part) => {
+        const b = after[part];
+        a.sections.forEach((x, sectionIndex) => {
+            const y = b.sections[sectionIndex];
+            y.top = x.top;
+            y.height = x.height;
+            x.columns.forEach((p, columnIndex) => {
+                const q = y.columns[columnIndex];
+                q.left = p.left;
+                q.width = p.width;
+                q.height = p.height;
+                p.lines.forEach((l, lineIndex) => {
+                    const m = q.lines[lineIndex];
+                    for (const key of LINE_GEOMETRY) {
+                        (m as unknown as Record<string, unknown>)[key] = l[key];
+                    }
+                    if (l.paragraphIndex === edited.before) {
+                        return;
+                    }
+                    m.width = l.width;
+                    l.divides.forEach((d, divideIndex) => {
+                        const e = m.divides[divideIndex];
+                        e.left = d.left;
+                        e.width = d.width;
+                        e.paddingLeft = d.paddingLeft;
+                        d.glyphGroup.forEach((g, glyphIndex) => {
+                            const h = e.glyphGroup[glyphIndex];
+                            h.left = g.left;
+                            h.width = g.width;
+                            h.xOffset = g.xOffset;
+                        });
+                    });
+                });
+            });
+        });
+    });
+}
+
 /** Puts the lines of a paragraph laid out again in place of its lines in a part of a cell: false when they are apart. */
 export function replaceTextEchoParagraph(cell: IDocumentSkeletonPage, paragraphEnd: number, lines: IDocumentSkeletonLine[]): boolean {
     for (const section of cell.sections) {
