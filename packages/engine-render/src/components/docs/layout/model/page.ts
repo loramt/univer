@@ -1174,6 +1174,57 @@ export interface ICellSkeletonBuildState {
     passStartPageIndex: number;
 }
 
+/**
+ * A paragraph of a cell laid out again after the lines of the cell before it, as `page` (a part of the cell, rolled
+ * back to the paragraph) holds them: the echo of a key (text-echo.ts). The pages it ends on, the first being `page`, or
+ * null when the layout goes back to an earlier paragraph (a floating object).
+ */
+export function layoutCellParagraphAgain(
+    parentContext: ILayoutContext,
+    viewModel: DocumentViewModel,
+    cellNode: DataStreamTreeNode,
+    sectionBreakConfig: ISectionBreakConfig,
+    tableConfig: ITable,
+    row: number,
+    col: number,
+    page: IDocumentSkeletonPage,
+    paragraphIndex: number,
+    startIndex: number
+): IDocumentSkeletonPage[] | null {
+    const ctx = { ...parentContext, isDirty: false, layoutStartPointer: { ...parentContext.layoutStartPointer } };
+    const sectionNode = cellNode.children[0];
+    const { enableDocumentTableLineGrid, inheritDocumentLinePitch } = getCellLineGridOptions(sectionBreakConfig);
+    const { sectionBreakConfig: cellSectionBreakConfig } = createNullCellPage(
+        ctx,
+        sectionBreakConfig,
+        tableConfig,
+        row,
+        col,
+        page.pageHeight,
+        page.pageHeight,
+        inheritDocumentLinePitch,
+        enableDocumentTableLineGrid
+    );
+    const hiddenEndMarkIndex = getCellHiddenEndMarkIndex(viewModel, sectionNode, tableConfig.tableRows[row].tableCells[col], sectionBreakConfig);
+    if (hiddenEndMarkIndex != null) {
+        cellSectionBreakConfig.cellHiddenEndMarkIndex = hiddenEndMarkIndex;
+    }
+    const result = dealWithSection(ctx, viewModel, sectionNode, page, cellSectionBreakConfig, null, {
+        startParagraphIndex: paragraphIndex,
+        maxParagraphs: 1,
+    });
+    if (ctx.isDirty) {
+        return null;
+    }
+    const pages = result.pages.length > 0 ? result.pages : [page];
+    for (const p of pages) {
+        p.type = DocumentSkeletonPageType.CELL;
+        p.segmentId = tableConfig.tableId;
+    }
+    updateBlockIndex(pages, startIndex, sectionBreakConfig.documentCompatibilityPolicy ?? getDocumentCompatibilityPolicy());
+    return pages;
+}
+
 export function startSkeletonCellPagesBuild(
     parentContext: ILayoutContext,
     viewModel: DocumentViewModel,

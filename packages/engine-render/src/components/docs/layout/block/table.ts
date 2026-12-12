@@ -2558,7 +2558,8 @@ function getTableAvailableWidth(page: IDocumentSkeletonPage): number {
     return Math.max(0, page.pageWidth - (page.marginLeft ?? 0) - (page.marginRight ?? 0));
 }
 
-function resolveTableForLayout(
+/** The table as its layout takes it: an autofit table of Word with its columns divided by their content. */
+export function resolveTableForLayout(
     ctx: ILayoutContext,
     page: IDocumentSkeletonPage,
     viewModel: DocumentViewModel,

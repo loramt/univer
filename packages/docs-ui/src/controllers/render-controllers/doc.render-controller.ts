@@ -287,6 +287,14 @@ function doesMutationScheduleLocalSelectionUpdate(
 }
 
 const EDIT_WORKER_RESUME_DELAY_MS = 150;
+/**
+ * How many pages before the page of an edit its window on the page may start (_startsFarFromEdit). Farther, the
+ * Worker lays the edit out alone: on the Mosaico a page of table costs the page about 25-30 ms of layout and tens of
+ * megabytes of short-lived objects.
+ */
+const FAR_EDIT_WINDOW_PAGES = 2;
+/** The characters of a page of text, for the distance of an edit from the start of its block when pages are not known. */
+const FAR_EDIT_PAGE_CHARACTERS = 3_000;
 const MATERIALIZED_PAGE_WINDOW_SIZE = 5;
 
 function resolveMaterializedPageAxis(
@@ -333,6 +341,17 @@ interface IDocLayoutWorkerEditBatch {
 
 export interface IDocLayoutScheduleOptions {
     deferForeground?: boolean;
+    /**
+     * The page already shows the edit (an echo, DocumentSkeleton.echoTextEdit): with a layout Worker its window is not
+     * laid out on the page again, the Worker lays the edit out and publishes the page in its place.
+     */
+    echoed?: boolean;
+    /**
+     * The edit has no echo (DocumentSkeleton.echoTextEdit) to show: its window on the page is laid out in slices one
+     * after the other, yielding between them but not waiting for a frame, so that the page shows the edit (and the
+     * next keys can be echoed again) before the next key.
+     */
+    eagerForeground?: boolean;
     reuseMainBaseline?: boolean;
     allowMetadataOnlyStructuralTailReuse?: boolean;
     reason: 'initial' | 'edit';
@@ -345,6 +364,22 @@ export interface IDocLayoutScheduleOptions {
     layoutMap?: IDocumentLayoutMap;
     layoutMapPageIndex?: number;
 }
+
+/**
+ * Whether a page knows where it starts: a placeholder of a layout has -1, and the pages of the Worker before the start of
+ * the layout of an edit arrive as placeholders with 0 and an end of -1.
+ */
+function hasOwnStart(page: { st: number; ed: number }): boolean {
+    return page.st >= 0 && page.ed >= 0;
+}
+
+/** The refusals of an echo (DocumentSkeleton.echoTextEdit) of an edit that is not a character in a cell of a table. */
+const ECHO_OUTSIDE_A_CELL = new Set([
+    'no paginated layout',
+    'not one character',
+    'not a character of text',
+    'not in a cell of a table of the body laid out on the page',
+]);
 
 /** A publication of pages that carries none, and no header, footer or reset of the resources. */
 function isEmptyPagePublication(publication: Parameters<DocumentSkeleton['applyLayoutPublication']>[0]): boolean {
@@ -656,7 +691,8 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         priorityAnchor?: number,
         refreshMainSelection = true,
         preserveInactiveViewportAnchor = false,
-        deferForeground = false
+        deferForeground = false,
+        allowEcho = true
     ) {
         const docSkeletonManagerService = this._renderManagerService.getRenderUnitById(unitId)?.with(DocSkeletonManagerService);
         if (!docSkeletonManagerService) {
@@ -702,6 +738,24 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             return;
         }
 
+        let echoed = false;
+        let refused = false;
+        if (invalidation != null && allowEcho && !this._isImeComposing && !disabled) {
+            // A character typed or deleted in a table cell is drawn in the next frame from the cell laid out again
+            // (DocumentSkeleton.echoTextEdit), while the layout of the edit, which may start from far before it, runs.
+            const echo = skeleton.echoTextEdit?.(invalidation);
+            echoed = echo?.applied === true;
+            // refused in a cell of a table (its lines changed, a wrap): the page has to show the edit before the next
+            // key, whose echo starts from the page
+            refused = echo != null && !echo.applied && !ECHO_OUTSIDE_A_CELL.has(echo.reason);
+            if (echoed) {
+                this._markDocumentRenderDirty();
+                // now, not after the macrotask that gathers the dirty components: the slices of the layout of the edit
+                // come first and the echo would wait for them
+                this._context.mainComponent?.layer?.makeDirty(true);
+            }
+        }
+
         const layoutOptions: IDocLayoutScheduleOptions = !skeleton.hasCompleteLayout() && !hasExplicitEditAnchor
             ? { reason: 'initial' }
             : {
@@ -710,6 +764,8 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                 priorityAnchor,
                 invalidation,
                 ...(deferForeground ? { deferForeground: true } : {}),
+                ...(echoed ? { echoed: true } : {}),
+                ...(refused ? { eagerForeground: true } : {}),
             };
         this._scheduleLayout(
             unitId,
@@ -864,6 +920,45 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             return;
         }
 
+        if (options.echoed === true) {
+            // The page shows the edit already: no window of it laid out on the page (in a long table, seconds of
+            // layout and gigabytes of short-lived objects on the page), the Worker lays it out after its resume delay
+            // and publishes the page in place of the echo.
+            this._layoutCoordinator.cancel();
+            this._queueWorkerHandoff(layoutRequestId, () => {
+                this._scheduleWorkerLayout(
+                    layoutRequestId,
+                    unitId,
+                    skeleton,
+                    options,
+                    workerOptions,
+                    undefined,
+                    mainThreadCallbacks,
+                    preserveInactiveViewportAnchor
+                );
+            });
+            return;
+        }
+
+        if (this._startsFarFromEdit(skeleton, options)) {
+            // The page has no start of its own near the edit (the pages around it come from the Worker): its window
+            // would be laid out from the start of the block that holds the edit, a long table pages before it
+            // (seconds of layout and gigabytes of short-lived objects on the page). The Worker lays the edit out at
+            // once and publishes the page of the caret.
+            this._layoutCoordinator.cancel();
+            this._scheduleWorkerLayout(
+                layoutRequestId,
+                unitId,
+                skeleton,
+                options,
+                workerOptions,
+                undefined,
+                mainThreadCallbacks,
+                preserveInactiveViewportAnchor
+            );
+            return;
+        }
+
         this._scheduleMainInteractionWindow(
             layoutRequestId,
             unitId,
@@ -874,6 +969,69 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
             refreshMainSelection,
             preserveInactiveViewportAnchor
         );
+    }
+
+    /**
+     * Whether the window of an edit on the page would start more than FAR_EDIT_WINDOW_PAGES pages before the page of
+     * the edit: the block of the body that holds the edit (a table) begins that far before it. The pages are found by
+     * the offsets they keep, placeholders included.
+     */
+    /** Where each page started in the last complete layout (_completeLayoutPresentation), for _startsFarFromEdit. */
+    private _completedPageStarts: number[] | null = null;
+
+    private _startsFarFromEdit(skeleton: DocumentSkeleton, options: IDocLayoutScheduleOptions): boolean {
+        const invalidation = options.invalidation;
+        if (options.reason !== 'edit' || invalidation == null || this._context.unit.documentStyle.documentFlavor !== DocumentFlavor.TRADITIONAL) {
+            return false;
+        }
+        const offset = invalidation.oldStart;
+        let blockStart: number | null = null;
+        const sections = skeleton.getViewModel()?.getChildren?.();
+        if (!Array.isArray(sections)) {
+            return false;
+        }
+        for (const section of sections) {
+            if (offset < section.startIndex || offset > section.endIndex) {
+                continue;
+            }
+            const block = section.children.find((child) => child.startIndex <= offset && offset <= child.endIndex);
+            blockStart = block?.startIndex ?? null;
+            break;
+        }
+        const pages = skeleton.getSkeletonData()?.pages;
+        if (blockStart == null || pages == null) {
+            return false;
+        }
+        // the start of a page: its own, or, for a page a layout turned back into a placeholder, the one it had in the
+        // last complete layout (the offsets before the edits since: a few characters off at most while one types)
+        const completed = this._completedPageStarts;
+        const startOf = (index: number) => (hasOwnStart(pages[index]) ? pages[index].st : completed?.[index] ?? -1);
+        // the page that holds an offset: the last page that starts at or before it, if the page after it starts after
+        // it (or is the last); when the page after has no start, the offset may be on a page with none: unknown
+        const pageOf = (at: number) => {
+            let found = -1;
+            for (let index = 0; index < pages.length; index++) {
+                const start = startOf(index);
+                if (start >= 0 && start <= at) {
+                    found = index;
+                } else if (start > at) {
+                    break;
+                }
+            }
+            if (found < 0 || found === pages.length - 1) {
+                return found;
+            }
+            const next = startOf(found + 1);
+            return next > at ? found : -1;
+        };
+        const editPage = pageOf(offset);
+        const startPage = pageOf(blockStart);
+        if (editPage >= 0 && startPage >= 0) {
+            return editPage - startPage > FAR_EDIT_WINDOW_PAGES;
+        }
+        // A page that a layout of the Worker has turned back into a placeholder keeps no offsets: the distance in
+        // characters from the start of the block, as many as FAR_EDIT_WINDOW_PAGES pages of text hold
+        return offset - blockStart > FAR_EDIT_WINDOW_PAGES * FAR_EDIT_PAGE_CHARACTERS;
     }
 
     private _waitForConfiguredFonts(layoutRequestId: number): boolean {
@@ -1240,6 +1398,11 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         didReplaceProtectedPages: boolean
     ): void {
         this._docLayoutExecutorService.completeRecovery(unitId);
+        // where each page starts, as the complete layout has it: a later layout turns pages back into placeholders
+        // without offsets (_startsFarFromEdit)
+        // (a page without its own start keeps the one it had)
+        const previousStarts = this._completedPageStarts;
+        this._completedPageStarts = skeleton.getSkeletonData()?.pages.map((page, index) => (hasOwnStart(page) ? page.st : previousStarts?.[index] ?? -1)) ?? null;
         if (refreshCompleteSelection || didReplaceProtectedPages || this._docSelectionRenderService.hasPendingSelection) {
             const isEditing = preserveEditingSelection ||
                 didReplaceProtectedPages ||
@@ -1709,6 +1872,11 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
         const offsetConfig = docsComponent.getOffsetConfig();
         const convertor = new NodePositionConvertToCursor(offsetConfig, skeleton);
         const { contentBoxPointGroup } = convertor.getRangePointData(position, position);
+        if (contentBoxPointGroup[0]?.[2] == null) {
+            // no box for the offset: the page shows an echo (its offsets are those after the edit, the offset is one
+            // before it), and the place is taken again from the pages the layout publishes
+            return null;
+        }
         const anchor = getAnchorBounding(contentBoxPointGroup);
         const viewBound = viewport.calcViewportInfo().viewBound;
         return {
@@ -2050,7 +2218,10 @@ export class DocRenderController extends RxDisposable implements IRenderModule {
                 priorityAnchor,
                 !hasPendingLocalSelectionUpdate,
                 isRemoteMutation,
-                Array.isArray(params.actions) && params.actions.length > 0 && bodyRanges.length === 0 && invalidation == null
+                Array.isArray(params.actions) && params.actions.length > 0 && bodyRanges.length === 0 && invalidation == null,
+                // the edits of a composition (IME, dead keys), its commit included, and the remote ones have no echo:
+                // the composition draws its text itself
+                params.isCompositionEnd === undefined && !isRemoteMutation
             );
         }));
     }

@@ -34,6 +34,7 @@ import { BehaviorSubject, Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 import { DOCS_VIEW_KEY } from '../../basics/docs-view-key';
 import { DocLayoutInteractionService } from '../../services/doc-layout-interaction.service';
+import { NodePositionConvertToCursor } from '../../services/selection/convert-text-range';
 import { DocBackScrollRenderController } from '../render-controllers/back-scroll.render-controller';
 import { DocRenderController } from '../render-controllers/doc.render-controller';
 
@@ -596,6 +597,97 @@ describe('doc render controller', () => {
         expect(layoutExecutorService.useWholeLayout).toHaveBeenCalledWith('doc-unit');
         expect(order).toEqual(['release', 'recalculate']);
         expect(skeleton.startIncrementalLayout).not.toHaveBeenCalled();
+        controller.dispose();
+    });
+
+    it('takes no place for the viewport from an offset the page shows no box for (an echo shown), instead of failing', () => {
+        const { controller, skeletonManager } = createControllerFixture({ supportsIncrementalLayout: true });
+        const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+        skeleton.findNodePositionByCharIndex = vi.fn(() => ({ page: 0 }));
+        const capture = (Reflect.get(controller, '_captureViewportAnchor') as (...args: unknown[]) => unknown).bind(controller);
+        // a box: a place
+        expect(capture(skeleton, 12, { oldStart: 11, oldEnd: 11, newEnd: 12 })).toEqual(expect.objectContaining({ offset: 12 }));
+        // none (the offset before the edit on a page that shows the echo, with the offsets after it): no place
+        vi.spyOn(NodePositionConvertToCursor.prototype, 'getRangePointData').mockReturnValueOnce({ borderBoxPointGroup: [], contentBoxPointGroup: [], cursorList: [] } as never);
+        expect(capture(skeleton, 12, { oldStart: 11, oldEnd: 11, newEnd: 12 })).toBeNull();
+        controller.dispose();
+    });
+
+    it('gives no echo to the commit of a composition (a dead key on a Mac) nor to a remote edit, after the composition ends', () => {
+        const { commandCallbacks, compositionEnd$, compositionStart$, controller, skeletonManager } = createControllerFixture({ supportsIncrementalLayout: true });
+        const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+        skeleton.echoTextEdit = vi.fn(() => ({ applied: true, reason: '' }));
+        const edit = (at: number, extra: Record<string, unknown> = {}, options?: Record<string, unknown>) => (commandCallbacks[0] as (command: ICommandInfo, options?: unknown) => void)({
+            id: RichTextEditingMutation.id,
+            params: {
+                unitId: 'doc-unit',
+                textRanges: [{ startOffset: at + 1, endOffset: at + 1, collapsed: true, isActive: true }],
+                actions: ['body', { et: 'text-x', e: [{ t: 'r', len: at }, { t: 'i', len: 1, body: { dataStream: 'é' } }] }],
+                ...extra,
+            },
+        } as ICommandInfo, options);
+        // the dead key: its accent is marked text of the composition, then the composition ends and its commit (the
+        // accented letter, isCompositionEnd) arrives after the end
+        compositionStart$.next({});
+        edit(12, { isCompositionEnd: false });
+        compositionEnd$.next({});
+        edit(12, { isCompositionEnd: true });
+        expect(skeleton.echoTextEdit).not.toHaveBeenCalled();
+        // a remote edit
+        edit(20, { isSync: true });
+        expect(skeleton.echoTextEdit).not.toHaveBeenCalled();
+        // a key typed as such has its echo
+        edit(30);
+        expect(skeleton.echoTextEdit).toHaveBeenCalledTimes(1);
+        controller.dispose();
+    });
+
+    it('lays the edit out to its anchor at once when the echo refuses it in a cell, not when it is outside a cell', () => {
+        for (const [reason, eager] of [['lines 3 → 4', true], ['not in a cell of a table of the body laid out on the page', false]] as const) {
+            const { controller, skeletonManager } = createControllerFixture({ supportsIncrementalLayout: true });
+            const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+            skeleton.echoTextEdit = vi.fn(() => ({ applied: false, reason }));
+            const coordinator = Reflect.get(controller, '_layoutCoordinator') as { schedule: (...args: unknown[]) => unknown };
+            const schedule = vi.spyOn(coordinator, 'schedule');
+            controller.reRender('doc-unit', 12, { oldStart: 12, oldEnd: 12, newEnd: 13 });
+            expect(schedule).toHaveBeenCalled();
+            const options = schedule.mock.calls.at(-1)![1] as { eagerForeground?: boolean };
+            expect(options.eagerForeground === true).toBe(eager);
+            controller.dispose();
+        }
+    });
+
+    it('asks the skeleton for the echo of an edit before laying it out, and draws it at once, outside a composition', () => {
+        const { compositionEnd$, compositionStart$, controller, skeletonManager } = createControllerFixture({ supportsIncrementalLayout: true });
+        const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+        const order: string[] = [];
+        skeleton.echoTextEdit = vi.fn(() => {
+            order.push('echo');
+            return { applied: true, reason: '' };
+        });
+        skeleton.startIncrementalLayout.mockImplementation(() => {
+            order.push('layout');
+            return 1;
+        });
+        const mainComponent = (controller as unknown as { _context: { mainComponent: { makeDirty: ReturnType<typeof vi.fn>; layer?: { makeDirty: ReturnType<typeof vi.fn> } } } })._context.mainComponent;
+        const layer = { makeDirty: vi.fn() };
+        mainComponent.layer = layer;
+
+        controller.reRender('doc-unit', 12, { oldStart: 12, oldEnd: 12, newEnd: 13 });
+        expect(skeleton.echoTextEdit).toHaveBeenCalledWith({ oldStart: 12, oldEnd: 12, newEnd: 13 });
+        expect(order.slice(0, 2)).toEqual(['echo', 'layout']);
+        expect(layer.makeDirty).toHaveBeenCalledWith(true);
+
+        // a composition (IME, dead keys) keeps the way of the layout alone
+        skeleton.echoTextEdit.mockClear();
+        compositionStart$.next({});
+        controller.reRender('doc-unit', 13, { oldStart: 13, oldEnd: 13, newEnd: 14 });
+        expect(skeleton.echoTextEdit).not.toHaveBeenCalled();
+        compositionEnd$.next({});
+
+        // an edit without an invalidation has no echo
+        controller.reRender('doc-unit');
+        expect(skeleton.echoTextEdit).not.toHaveBeenCalled();
         controller.dispose();
     });
 
@@ -1863,6 +1955,140 @@ describe('doc render controller', () => {
             });
 
             controller.dispose();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('hands an edit far from the start of its block to the Worker at once, and lays a near one out on the page', async () => {
+        vi.useFakeTimers();
+        try {
+            for (const [blockStart, far, placeholders, completed] of [
+                [100, true, false, false],
+                [1_900, false, false, false],
+                [100, true, true, false],
+                [8_500, false, true, false],
+                // placeholders, and the page starts of the last complete layout: the pages decide again (an edit 5,400
+                // characters from its block, near by the characters, is on the sixth page after it)
+                [100, true, true, true],
+                // only the first and the last pages with a start: the edit at 9,500 is on a page without one, and is
+                // far by the characters (not near, as two offsets found on the same last known page would say)
+                [100, true, 'middle', false],
+                // the pages before the start of the last layout of an edit of the Worker: placeholders with a start of
+                // 0 and an end of -1, which is no start (the edit at 9,500 is far by the characters, not on the same
+                // page as its block)
+                [100, true, 'prefix', false],
+            ] as const) {
+                const at = placeholders && !completed ? 9_500 : 5_500;
+                // twelve pages of 1,000 characters; the edit at 5,500 is on page 6, in a block (a table) that starts at
+                // `blockStart`: on page 1, four pages before it, or on page 2... the same page for the second
+                const { commandCallbacks, controller, layoutExecutorService, skeletonManager } = createControllerFixture({
+                    useWorker: true,
+                    // with `placeholders`, pages a layout of the Worker turned back into placeholders: no offsets, and the
+                    // distance in characters decides (an edit at 9,500 is far from a block at 100, near one at 8,500)
+                    pages: Array.from({ length: 12 }, (_, index) => ({
+                        pageWidth: 640,
+                        pageHeight: 900,
+                        st: placeholders === 'prefix' ? (index < 10 ? 0 : index * 1_000) : placeholders === 'middle' ? (index === 0 || index === 11 ? index * 1_000 : -1) : placeholders ? -1 : index * 1_000,
+                        ed: placeholders === 'prefix' ? (index < 10 ? -1 : index * 1_000 + 999) : placeholders === 'middle' ? (index === 0 || index === 11 ? index * 1_000 + 999 : -1) : placeholders ? -1 : index * 1_000 + 999,
+                        skeDrawings: new Map(),
+                        skeTables: new Map(),
+                    })),
+                    layoutProgress: Array.from({ length: 3 }, () => ({
+                        complete: false,
+                        anchorReady: true,
+                        didPublishAnchor: true,
+                        interactionWindowComplete: true,
+                        elapsedTime: 1,
+                        pageCount: 12,
+                        publishedPageCount: 5,
+                    })),
+                });
+                const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+                expect(far).toBe(blockStart === 100);
+                if (completed) {
+                    Reflect.set(controller, '_completedPageStarts', Array.from({ length: 12 }, (_, index) => index * 1_000));
+                }
+                skeleton.getViewModel.mockReturnValue({
+                    getDataModel: vi.fn(() => ({ getSnapshot: vi.fn(() => ({ disabled: false })) })),
+                    getChildren: () => [{ startIndex: 0, endIndex: 11_999, children: [{ startIndex: blockStart === 1_900 ? 5_100 : blockStart, endIndex: 11_000 }] }],
+                });
+                commandCallbacks[0]({
+                    id: RichTextEditingMutation.id,
+                    params: {
+                        unitId: 'doc-unit',
+                        textRanges: [{ startOffset: at + 1, endOffset: at + 1, collapsed: true, isActive: true }],
+                        actions: ['body', { et: 'text-x', e: [{ t: 'r', len: at }, { t: 'i', len: 1, body: { dataStream: 'x' } }] }],
+                    },
+                } satisfies ICommandInfo);
+                if (far) {
+                    // no window on the page, the Worker at once (no resume delay)
+                    expect(skeleton.startIncrementalLayout).not.toHaveBeenCalled();
+                    await vi.advanceTimersByTimeAsync(0);
+                    expect(layoutExecutorService.startLayout).toHaveBeenCalledTimes(1);
+                } else {
+                    expect(skeleton.startIncrementalLayout).toHaveBeenCalledWith(expect.objectContaining({ reason: 'edit' }));
+                }
+                controller.dispose();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('lays out no window on the page for an edit the echo shows, and hands it to the Worker after its delay', async () => {
+        vi.useFakeTimers();
+        try {
+            for (const echoed of [true, false]) {
+                // an edit near the start of its block (a window on the page without the echo)
+                const { commandCallbacks, controller, layoutExecutorService, skeletonManager } = createControllerFixture({
+                    useWorker: true,
+                    pages: Array.from({ length: 12 }, (_, index) => ({
+                        pageWidth: 640,
+                        pageHeight: 900,
+                        st: index * 1_000,
+                        ed: index * 1_000 + 999,
+                        skeDrawings: new Map(),
+                        skeTables: new Map(),
+                    })),
+                    layoutProgress: Array.from({ length: 3 }, () => ({
+                        complete: false,
+                        anchorReady: true,
+                        didPublishAnchor: true,
+                        interactionWindowComplete: true,
+                        elapsedTime: 1,
+                        pageCount: 12,
+                        publishedPageCount: 5,
+                    })),
+                });
+                const skeleton = skeletonManager.getSkeleton() as unknown as Record<string, ReturnType<typeof vi.fn>>;
+                skeleton.echoTextEdit = vi.fn(() => ({ applied: echoed }));
+                skeleton.getViewModel.mockReturnValue({
+                    getDataModel: vi.fn(() => ({ getSnapshot: vi.fn(() => ({ disabled: false })) })),
+                    getChildren: () => [{ startIndex: 0, endIndex: 11_999, children: [{ startIndex: 5_100, endIndex: 11_000 }] }],
+                });
+                commandCallbacks[0]({
+                    id: RichTextEditingMutation.id,
+                    params: {
+                        unitId: 'doc-unit',
+                        textRanges: [{ startOffset: 5_501, endOffset: 5_501, collapsed: true, isActive: true }],
+                        actions: ['body', { et: 'text-x', e: [{ t: 'r', len: 5_500 }, { t: 'i', len: 1, body: { dataStream: 'x' } }] }],
+                    },
+                } satisfies ICommandInfo);
+                expect(skeleton.echoTextEdit).toHaveBeenCalledTimes(1);
+                if (echoed) {
+                    expect(skeleton.startIncrementalLayout).not.toHaveBeenCalled();
+                    await vi.advanceTimersByTimeAsync(0);
+                    // the Worker after its resume delay, not at once
+                    expect(layoutExecutorService.startLayout).not.toHaveBeenCalled();
+                    await vi.advanceTimersByTimeAsync(5_000);
+                    expect(layoutExecutorService.startLayout).toHaveBeenCalledTimes(1);
+                    expect(skeleton.startIncrementalLayout).not.toHaveBeenCalled();
+                } else {
+                    expect(skeleton.startIncrementalLayout).toHaveBeenCalledWith(expect.objectContaining({ reason: 'edit' }));
+                }
+                controller.dispose();
+            }
         } finally {
             vi.useRealTimers();
         }
